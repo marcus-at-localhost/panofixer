@@ -23,7 +23,7 @@ Panoramas with a GPS position can be published to Google Street View straight fr
 | --- | --- | --- |
 | Repair tags or change the opening view | 360° metadata, Starting view | Lossless. The compressed image data stays byte-for-byte identical. |
 | Move the seam or level the horizon | Turn, Tilt, Roll | Re-encodes the panorama. Even **Same as original** involves JPEG compression. |
-| Change colours and light | Color: Enhance, Adjust, presets | Re-encodes the panorama on save, like Turn. Bypassed or all-zero groups keep the lossless path. |
+| Change colors and light | Color: Enhance, Adjust, presets | Re-encodes the panorama on save, like Turn. Bypassed or all-zero groups keep the lossless path. |
 | Make a regular picture from the scene | Choose a lens and frame, then press Ctrl+E | Exports a separate flat JPEG without 360° tags. |
 
 <details>
@@ -39,7 +39,7 @@ Panoramas with a GPS position can be published to Google Street View straight fr
   - Pan, tilt and *rotate* (turns the picture around the viewing axis, view only) as exact values.
   - *Frame*: Free, 1:1, 9:16, 16:9, 4:3, 3:4, 2.35:1 – the viewer shows exactly that shape.
 - **Export** (`Ctrl+E`): a *flat photo* of the current view in the chosen frame, at any resolution up to 8000 px
-  (HD, 4K and "Sharpest" = one panorama pixel per photo pixel), JPEG quality 50–100, keeping EXIF and the colour
+  (HD, 4K and "Sharpest" = one panorama pixel per photo pixel), JPEG quality 50–100, keeping EXIF and the color
   profile but no 360° tags; or a *360° panorama* copy with the current edits (same as Save as copy).
 - **Foldable side panel**: click a section title to fold it; the button at the top right hides the whole panel.
   Folds are remembered.
@@ -61,10 +61,10 @@ Panoramas with a GPS position can be published to Google Street View straight fr
     data is copied byte for byte.
   - **Re-encodes image** (amber): Turn, Tilt or Roll is set. The button reads "Save – re-encode image" and the
     JPEG quality choices appear:
-    - *Same as original* (default): reuses the file's own quantization tables, colour sampling (4:2:0, 4:4:4 …)
+    - *Same as original* (default): reuses the file's own quantization tables, color sampling (4:2:0, 4:4:4 …)
       and baseline/progressive layout, so quality and size stay as close as possible. The estimated original
       quality (libjpeg 1–100 scale) is shown next to it.
-    - *Custom*: quality 50–100 (default 92) and "Full colour detail (4:4:4)", with a warning when you go below the
+    - *Custom*: quality 50–100 (default 92) and an option to preserve full color detail (4:4:4), with a warning when you go below the
       original's quality.
 - **Undo / Redo**: Ctrl+Z and Ctrl+Y (or the arrows next to the save badge) step through the unsaved edits. A slider
   drag or a typed value counts as one step. Looking around and lens changes are not part of the history. Opening
@@ -76,7 +76,7 @@ Panoramas with a GPS position can be published to Google Street View straight fr
 
 </details>
 
-## Colour grading
+## Color grading
 
 The **Color** section grades the photo without touching the original until you save: presets, a one-slider
 **Enhance**, and **Adjust** sliders (Exposure, Highlights, Shadows, Contrast, Brightness, Black point, Saturation,
@@ -163,7 +163,7 @@ with the actual path to your copy.
 rustflags = ["-C", "dlltool=C:/mingw64/bin/dlltool.exe"]
 ```
 Tests: `cargo test` (GPano read/write, JPEG segment round-trip, XMP padding trim, quality estimate, re-encoding with
-the original's tables, recenter maths, a full open → tag → turn → save cycle, EXIF/XMP GPS reading, PKCE, the
+the original's tables, recentering calculations, a full open → tag → turn → save cycle, EXIF/XMP GPS reading, PKCE, the
 sign-in redirect and the Street View request body). Tests and automated checks never contact Google.
 
 Automated checks (they open the window without focus, behind other windows, and change no settings):
@@ -175,7 +175,7 @@ Automated checks (they open the window without focus, behind other windows, and 
   `%TEMP%\pano360-auto-out` and verifies each one: image data untouched / compression reused / columns shifted /
   rating and comment kept. It also checks the Street View list for the demo photo (GPS, heading and date read;
   missing tags and unsaved changes block publishing) and writes a sample Street View ID into a copy of the demo
-  (read back, image data and other tags unchanged, photo recognised as published). Finally it presses Ctrl+Z / Ctrl+Y
+  (read back, image data and other tags unchanged, photo recognized as published). Finally it presses Ctrl+Z / Ctrl+Y
   after two edits and checks each step. Results go to the JSON file.
 
 Without a file both use a generated demo panorama in `%TEMP%\pano360-auto`. All numbers behind the viewer and

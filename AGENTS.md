@@ -10,13 +10,13 @@ Read `README.md` first; `docs/MECHANICS.md` / `mechanics.json` list the numbers 
   (currently `marcus-at-localhost`). Check `gh auth status` and switch with
   `gh auth switch --hostname github.com --user marcus-at-localhost` if needed.
 - **Git: always commit.** This folder is a git repository. After every finished change (code, docs, assets),
-  run the tests and commit with a short English message describing the change. Never leave work uncommitted
+  run the tests and commit with a short American English message describing the change. Never leave work uncommitted
   at the end of a turn. Don't commit build output (`target/`, `dist/`, `shots/` are ignored).
 - Desktop app only: no website, web preview or download page.
 - Keep the native egui UI with Phosphor icons and the Windows "Open With" integration (files as arguments).
 - Keep the two save modes distinct: metadata-only saves are lossless (image data byte for byte); pixel edits
   (turn/tilt/roll) re-encode with the JPEG quality controls ("Same as original" or custom).
-- Code, comments and commit messages in English.
+- Use American English only for code, comments, UI text, documentation, and commit messages.
 
 ## Build and check
 
@@ -35,7 +35,7 @@ Toolchain: `stable-x86_64-pc-windows-gnu`; `.cargo/config.toml` is an optional l
 The icon is the header glyph (Phosphor `GLOBE_HEMISPHERE_WEST`, accent blue `#4F8CFF`).
 `cargo run --example make_icon --features icon-tool` regenerates `assets/icon-256.png` (window icon) and
 `assets/pano360.ico`; `build.rs` embeds the ICO into the exe as a COFF `.rsrc` object (no windres needed).
-If the header icon or accent colour changes, regenerate the icon too.
+If the header icon or accent color changes, regenerate the icon too.
 
 ## Releases
 
