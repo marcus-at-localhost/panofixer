@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Fixed
+
+- **Tiny planet** now looks like Insta360 Studio's: field of view 150° and distortion 0.95 give a small planet with the sky wrapped around it, instead of a planet that filled the whole frame. Zooming in grows the planet without flattening it, zooming out shrinks it.
+- Wide lenses are sharp everywhere: each pixel picks its own detail level, so the stretched sky at the edges is no longer blurry and the squeezed ground in the middle no longer flickers.
+
 ## [0.3.0] - 2026-12-19
 
 ### Added

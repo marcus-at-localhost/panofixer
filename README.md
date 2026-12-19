@@ -29,7 +29,8 @@ Panoramas with a GPS position can be published to Google Street View straight fr
 <summary>Lens presets, metadata and JPEG settings</summary>
 
 - **Lens and framing** (side panel → *View*, or the toolbar in the viewer's corner):
-  - Lens presets *Dewarp* (straight lines), *Wide*, *Fisheye* and *Tiny planet* (keys `1`–`4`), plus free
+  - Lens presets *Dewarp* (straight lines), *Wide*, *Fisheye* and *Tiny planet* (keys `1`–`4`; tiny planet uses
+    Insta360 Studio's 150° / 0.95 – a small planet with sky around it, scroll to resize), plus free
     *Field of view* (10–170°) and *Distortion* (0 = straight lines, 1 = stereographic / tiny planet, up to 1.5 =
     crystal ball). Zooming out past 120° keeps going by adding distortion; zooming in straightens the lens first.
   - Pan, tilt and *rotate* (turns the picture around the viewing axis, view only) as exact values.

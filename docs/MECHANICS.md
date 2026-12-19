@@ -31,9 +31,10 @@ editing and saving. There is no external original to measure: every value comes 
 | Dewarp preset (key 1) | 90°, distortion 0 | `LENSES` |
 | Wide preset (key 2) | 110°, distortion 0.4 | `LENSES` (estimated look) |
 | Fisheye preset (key 3) | 130°, distortion 0.8 | `LENSES` (estimated look) |
-| Tiny planet preset (key 4) | 120°, distortion 1.0, tilt −89.9° | `LENSES` |
+| Tiny planet preset (key 4) | 150°, distortion 0.95, tilt −89.9° (planet radius ≈ 0.28 of the half width) | `LENSES` (values from an Insta360 Studio screenshot) |
 | Zoom out | field of view up to 120°, then distortion +1.2 per e-fold of zoom | `App::zoom` |
-| Zoom in | distortion first, then field of view | `App::zoom` |
+| Zoom in | distortion above 1 back to 1, then a field of view above 120° back to 120° (planet grows), then distortion, then field of view | `App::zoom` |
+| Detail level | per pixel from the angle between neighbouring rays, two pyramid levels blended | `Pano::render_perspective` |
 | Drag speed with distortion | fov ÷ frame width × (1 + distortion) | `App::viewer` |
 | Frames | Free, 1:1, 9:16, 16:9, 4:3, 3:4, 2.35:1 | `Aspect` |
 | Export resolution | 16–8000 px per side; HD = short side 1080, 4K = short side 2160 | `App::export_dialog` |

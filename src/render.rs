@@ -264,19 +264,43 @@ impl Pano {
     pub fn render_perspective(&self, w: usize, h: usize, hfov_deg: f32, dist: f32, m: &Mat3, fast: bool) -> Vec<Color32> {
         let tx = (hfov_deg.to_radians() / 2.0).tan();
         let ty = tx * h as f32 / w as f32;
-        // Detail level from the camera's own field of view. Lens distortion shrinks the center
-        // and stretches the edges; this keeps the edges sharp at the cost of a little extra work.
-        let rad_per_px = 2.0 * tx / w as f32;
-        let src_per_px = self.placement.full_w * rad_per_px / (2.0 * PI);
-        let level = self.level_for(src_per_px * self.levels[0].w as f32 / self.placement.crop_w);
+        // Detail level per pixel: wide lenses squeeze the middle and stretch the edges (a tiny
+        // planet shows the ground at a fraction of the sky's scale), so one level for the whole
+        // view is either blurry at the edges or grainy in the middle. Each pixel measures how much
+        // of the sphere it covers and blends the two nearest pyramid levels (trilinear).
+        let src_per_rad = self.placement.full_w / (2.0 * PI) * self.levels[0].w as f32 / self.placement.crop_w;
+        let max_level = (self.levels.len() - 1) as f32;
+        let (dx, dy) = (2.0 / w as f32, 2.0 / h as f32);
+        let unit = |r: [f32; 3]| {
+            let n = (r[0] * r[0] + r[1] * r[1] + r[2] * r[2]).sqrt().max(1e-9);
+            [r[0] / n, r[1] / n, r[2] / n]
+        };
+        let gap = |a: [f32; 3], b: [f32; 3]| ((a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2)).sqrt();
         let mut out = vec![BACKGROUND; w * h];
         out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
             let sy = ((y as f32 + 0.5) / h as f32) * 2.0 - 1.0;
             for (x, px) in row.iter_mut().enumerate() {
                 let sx = ((x as f32 + 0.5) / w as f32) * 2.0 - 1.0;
-                if let Some(ray) = camera_ray(sx * tx, -sy * ty, dist) {
-                    *px = self.sample(level, apply(m, ray), !fast);
-                }
+                let Some(ray) = camera_ray(sx * tx, -sy * ty, dist) else { continue };
+                let r0 = unit(ray);
+                let rx = camera_ray((sx + dx) * tx, -sy * ty, dist).or_else(|| camera_ray((sx - dx) * tx, -sy * ty, dist));
+                let ry = camera_ray(sx * tx, -(sy + dy) * ty, dist).or_else(|| camera_ray(sx * tx, -(sy - dy) * ty, dist));
+                let step = rx.map(|r| gap(unit(r), r0)).unwrap_or(0.0).max(ry.map(|r| gap(unit(r), r0)).unwrap_or(0.0));
+                // About one source pixel per screen pixel on the chosen level.
+                let lf = (step * src_per_rad / 1.2).max(1e-6).log2().clamp(0.0, max_level);
+                let d = apply(m, r0);
+                *px = if fast {
+                    self.sample(lf.round() as usize, d, false)
+                } else {
+                    let l0 = lf.floor() as usize;
+                    let f = lf - l0 as f32;
+                    let a = self.sample(l0, d, true);
+                    if f < 0.02 || l0 as f32 >= max_level {
+                        a
+                    } else {
+                        a.lerp_to_gamma(self.sample(l0 + 1, d, true), f)
+                    }
+                };
             }
         });
         out

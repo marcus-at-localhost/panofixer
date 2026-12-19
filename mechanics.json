@@ -285,15 +285,15 @@
   {
    "name": "tiny planet preset field of view",
    "group": "lens",
-   "value": 120,
+   "value": 150,
    "unit": "deg",
-   "estimated": true
+   "source": "Insta360 Studio tiny planet (attachments/picture-6.png), src/app.rs LENSES"
   },
   {
    "name": "tiny planet preset distortion",
    "group": "lens",
-   "value": 1.0,
-   "source": "stereographic projection, src/render.rs camera_ray"
+   "value": 0.95,
+   "source": "Insta360 Studio tiny planet (attachments/picture-6.png), src/app.rs LENSES"
   },
   {
    "name": "tiny planet preset tilt",

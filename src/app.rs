@@ -140,7 +140,9 @@ const LENSES: [Lens; 4] = [
     Lens { name: "Dewarp", icon: ic::FRAME_CORNERS, tip: "Straight lines, like a normal camera (1)", fov: 90.0, dist: 0.0, pitch: None },
     Lens { name: "Wide", icon: ic::ARROWS_OUT_LINE_HORIZONTAL, tip: "Wide angle with gentle curve (2)", fov: 110.0, dist: 0.4, pitch: None },
     Lens { name: "Fisheye", icon: ic::APERTURE, tip: "Very wide, strongly curved (3)", fov: 130.0, dist: 0.8, pitch: None },
-    Lens { name: "Tiny planet", icon: ic::PLANET, tip: "Look straight down with a stereographic lens (4)", fov: 120.0, dist: 1.0, pitch: Some(-89.9) },
+    // Same as Insta360 Studio's tiny planet: 150° field of view, distortion 0.95, looking straight down –
+    // a small planet with the sky wrapped around it. Scroll to grow or shrink the planet.
+    Lens { name: "Tiny planet", icon: ic::PLANET, tip: "Small planet with the sky around it – scroll to resize (4)", fov: 150.0, dist: 0.95, pitch: Some(-89.9) },
 ];
 
 const FOV_MIN: f32 = 10.0;
@@ -653,8 +655,9 @@ impl App {
     }
 
     /// Zoom by `factor` (> 1 zooms out). Out: widen the field of view up to
-    /// ZOOM_WIDE_FOV, then bend the lens towards fisheye / tiny planet.
-    /// In: straighten the lens first, then narrow the field of view.
+    /// ZOOM_WIDE_FOV, then bend the lens towards fisheye / tiny planet / crystal ball.
+    /// In: undo the crystal ball, narrow a very wide view (the planet grows), then
+    /// straighten the lens, then narrow the field of view.
     fn zoom(&mut self, factor: f32) {
         let s = factor.ln();
         if s > 0.0 {
@@ -664,7 +667,13 @@ impl App {
                 self.dist = (self.dist + s * 1.2).min(DIST_MAX);
             }
         } else if s < 0.0 {
-            if self.dist > 0.0 {
+            if self.dist > 1.0 {
+                self.dist = (self.dist + s * 1.2).max(1.0);
+            } else if self.fov > ZOOM_WIDE_FOV {
+                // Very wide views (tiny planet) first narrow back to the wide limit: the planet grows
+                // and keeps its shape instead of turning into a stretched flat view.
+                self.fov = (self.fov * s.exp()).max(ZOOM_WIDE_FOV);
+            } else if self.dist > 0.0 {
                 self.dist = (self.dist + s * 1.2).max(0.0);
             } else {
                 self.fov = (self.fov * s.exp()).max(FOV_MIN);
@@ -3235,18 +3244,22 @@ impl App {
                 if a.phase_frame >= 4 {
                     let planet = self.active_lens() == Some(3);
                     let drawn = self.last_key.map(|k| k.view[3] == self.dist && k.view[1] == self.pitch).unwrap_or(false);
-                    // Zooming in straightens the lens before narrowing the view.
+                    // Zooming in grows the planet (narrower view, same lens); zooming out shrinks it.
                     let (f0, d0) = (self.fov, self.dist);
-                    self.zoom(0.8);
-                    let straightened = self.dist < d0 && self.fov == f0;
+                    self.zoom(0.9);
+                    let grows = self.fov < f0 && self.dist == d0;
+                    let f_in = self.fov;
                     self.apply_lens(3);
-                    let ok = planet && drawn && straightened;
+                    self.zoom(1.1);
+                    let shrinks = self.dist > d0 && self.fov == f0;
+                    self.apply_lens(3);
+                    let ok = planet && drawn && grows && shrinks;
                     a.record(
                         "lens",
                         ok,
                         format!(
-                            "key 4 → tiny planet (field of view {:.0}°, distortion {:.2}, tilt {:.1}°), rendered; zoom in reduced distortion to {:.2}",
-                            f0, d0, self.pitch, (d0 + 0.8f32.ln() * 1.2).max(0.0)
+                            "key 4 → tiny planet (field of view {:.0}°, distortion {:.2}, tilt {:.1}°), rendered; zoom in narrowed the view to {:.0}° with the same lens, zoom out bent it further",
+                            f0, d0, self.pitch, f_in
                         ),
                     );
                     // Export a square flat photo of this view.
@@ -3275,10 +3288,29 @@ impl App {
                             // The center of a tiny planet looks straight down: the ground colour of the demo.
                             let c = (320 * 640 + 320) * 3;
                             let (r, g, b) = (px[c] as i32, px[c + 1] as i32, px[c + 2] as i32);
-                            if !(g > b && r < 160) {
+                            let ground = |x: usize, y: usize| {
+                                let i = (y * 640 + x) * 3;
+                                (px[i + 1] as i32) > (px[i + 2] as i32) && (px[i] as i32) < 160
+                            };
+                            if !ground(320, 320) {
                                 return Err(format!("center is rgb({r},{g},{b}), expected ground"));
                             }
-                            Ok(format!("1:1 tiny planet exported at 640 × 640, ground in the center, no 360° tags (contrast σ {:.0})", var.sqrt()))
+                            // Like Insta360: a small planet, sky all around it up to the frame edges.
+                            let planet_r = (0..320).find(|k| !ground(320, 320 - k)).unwrap_or(320);
+                            if !(60..=120).contains(&planet_r) {
+                                return Err(format!("planet radius {planet_r} px of 320, expected about 90"));
+                            }
+                            for (x, y) in [(320, 6), (6, 320), (633, 320), (320, 633), (12, 12), (627, 627)] {
+                                let i = (y * 640 + x) * 3;
+                                let (r, g, b) = (px[i] as i32, px[i + 1] as i32, px[i + 2] as i32);
+                                if !(b > 200 && b >= g && b > r + 20) {
+                                    return Err(format!("frame edge at ({x},{y}) is rgb({r},{g},{b}), expected sky"));
+                                }
+                            }
+                            Ok(format!(
+                                "1:1 tiny planet exported at 640 × 640: ground in the center, planet radius {planet_r} px of 320 with sky up to every edge, no 360° tags (contrast σ {:.0})",
+                                var.sqrt()
+                            ))
                         }),
                         Some(Err(e)) => Err(e.clone()),
                         None => Err("no result".into()),
