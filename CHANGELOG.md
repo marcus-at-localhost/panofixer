@@ -1,0 +1,20 @@
+# Changelog
+
+## Unreleased
+
+## [0.1.0] - 2026-12-19
+
+First public release of Pano360 for Windows x64. Download **pano360.exe** and run it directly.
+The executable is unsigned. Use **Save as copy** to keep your original JPEG.
+
+### Added
+
+- Explore 360° JPEGs in an interactive viewer or inspect the flat image with a horizon grid.
+- Repair missing GPano tags and set the opening view without recompressing the photo.
+- Recenter a panorama or straighten its horizon with Turn, Tilt and Roll. These edits re-encode the JPEG using the original compression settings or a custom quality.
+- Export a flat JPEG with Dewarp, Wide, Fisheye or Tiny planet framing.
+- Open a selection from digiKam and step through it with Page Up and Page Down.
+
+### Known limitations
+
+- Tilt and Roll require a full 360° × 180° panorama. The embedded EXIF thumbnail can still show the previous framing after these edits.

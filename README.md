@@ -1,12 +1,32 @@
 # Pano360
 
-[Download pano360.exe for Windows x64](https://github.com/marcus-at-localhost/panofixer/releases/latest/download/pano360.exe)
-or [browse releases and SHA-256 checksums](https://github.com/marcus-at-localhost/panofixer/releases).
-Save the executable in a permanent folder and run it directly.
+Pano360 is a Windows desktop app for viewing and fixing 360° JPEG panoramas.
+If a photo opens as a stretched rectangle in a 360° viewer, its panorama tags may be missing.
+Pano360 can restore those tags and choose where the viewer looks first without recompressing the image.
 
-A small Windows desktop app for 360° equirectangular panoramas, made to sit next to digiKam:
+**[Download Pano360 for Windows x64](https://github.com/marcus-at-localhost/panofixer/releases/latest/download/pano360.exe)** · [Release notes and checksums](https://github.com/marcus-at-localhost/panofixer/releases) · [Changelog](CHANGELOG.md)
 
-- **View** a panorama in 360° (drag to look around, scroll to zoom) or as a flat image with a horizon/heading grid.
+![Pano360 showing the built-in city panorama with lens controls and a missing 360° metadata warning](docs/pano360.png)
+
+## Fix your first panorama
+
+1. Save the unsigned `pano360.exe` in a permanent folder and run it. No installer is needed.
+2. Drag an equirectangular JPEG into the window. A full panorama covers 360° horizontally and 180° vertically, usually in a 2:1 image. Adding tags to an ordinary photo cannot turn it into a panorama.
+3. If the **360° metadata** panel reports missing tags, click **Add 360° metadata**.
+4. Drag to look around and scroll to zoom. Under **Starting view**, click **Use current view** to set the opening direction for compatible viewers.
+5. Check the save indicator and choose **Save as copy**. Open the copy in your 360° viewer to check the result.
+
+## Which edits affect image quality?
+
+| Goal | Controls | Result |
+| --- | --- | --- |
+| Repair tags or change the opening view | 360° metadata, Starting view | Lossless. The compressed image data stays byte-for-byte identical. |
+| Move the seam or level the horizon | Turn, Tilt, Roll | Re-encodes the panorama. Even **Same as original** involves JPEG compression. |
+| Make a regular picture from the scene | Choose a lens and frame, then press Ctrl+E | Exports a separate flat JPEG without 360° tags. |
+
+<details>
+<summary>Lens presets, metadata and JPEG settings</summary>
+
 - **Lens and framing** (side panel → *View*, or the toolbar in the viewer's corner):
   - Lens presets *Dewarp* (straight lines), *Wide*, *Fisheye* and *Tiny planet* (keys `1`–`4`), plus free
     *Field of view* (10–170°) and *Distortion* (0 = straight lines, 1 = stereographic / tiny planet, up to 1.5 =
@@ -43,6 +63,8 @@ A small Windows desktop app for 360° equirectangular panoramas, made to sit nex
       original's quality.
 - Browse the other JPEGs in the folder (Page Up / Page Down), drag & drop, unsaved-changes prompt, optional `.bak`
   backup before the first overwrite. Saving writes a temporary file and then replaces the original.
+
+</details>
 
 ## Use it from digiKam
 
@@ -120,9 +142,10 @@ show it too (GNU toolchain only; with MSVC the window icon still works).
 
 ## Publishing a Windows release
 
+Move the Unreleased entries in CHANGELOG.md into a section headed `## [0.1.1] - YYYY-MM-DD` using the actual version and date. Keep the Unreleased heading for future changes.
 Update the package version in Cargo.toml, run `cargo test` to refresh Cargo.lock,
 commit both files with the changes and push main. Tag that commit with the matching
 version and push the tag, for example `git tag v0.1.1` followed by `git push origin v0.1.1`.
 GitHub Actions tests the code, builds the unsigned Windows x64 executable and publishes
-it with its SHA-256 checksum. Running Windows release manually in Actions only creates
+it with its SHA-256 checksum, the full changelog and the matching release notes. Running Windows release manually in Actions only creates
 a build artifact for testing.

@@ -32,3 +32,10 @@ The icon is the header glyph (Phosphor `GLOBE_HEMISPHERE_WEST`, accent blue `#4F
 `cargo run --example make_icon --features icon-tool` regenerates `assets/icon-256.png` (window icon) and
 `assets/pano360.ico`; `build.rs` embeds the ICO into the exe as a COFF `.rsrc` object (no windres needed).
 If the header icon or accent colour changes, regenerate the icon too.
+
+## Releases
+
+- After every bug fix or new feature, describe the user-visible change under Unreleased in CHANGELOG.md and explicitly offer the user a new release. Wait for authorization before tagging or publishing unless the user already requested a release.
+- For each release, update Cargo.toml and Cargo.lock, move the relevant notes into a dated version section matching the existing format, and keep an empty Unreleased heading. Run the checks above before tagging.
+- Ship CHANGELOG.md with the executable and use the matching section as GitHub release notes. See README.md for the tag workflow.
+- Refresh docs/pano360.png with the demo screenshot when the interface changes significantly.
