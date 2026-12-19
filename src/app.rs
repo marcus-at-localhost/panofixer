@@ -6,7 +6,7 @@ use crate::render::{self, Level, Pano, Placement};
 use crate::streetview::{self as sv, Account, Published};
 use crate::exif::{self, PhotoInfo};
 use crate::grade::{self, Grade};
-use crate::{clip, svmark};
+use crate::{clip, lut, svmark};
 use crate::theme::{self, ACCENT, BAD, BG, BORDER, OK, TEXT, WARN, WEAK};
 use eframe::egui::{
     self, Align, Align2, Color32, ColorImage, CornerRadius, FontId, Key, Layout, Margin, Pos2, Rect, RichText, Sense,
@@ -2314,6 +2314,7 @@ impl App {
         let before = self.grade;
         let mut open = self.settings.folds.color;
         let mut compare = false;
+        let (mut load_lut, mut save_lut) = (false, false);
         theme::fold_card(
             ui,
             &mut open,
@@ -2326,9 +2327,9 @@ impl App {
                     ui.spacing_mut().item_spacing.x = 6.0;
                     ui.label(RichText::new("Preset").size(12.5).color(WEAK));
                     for p in grade::presets() {
-                        let on = self.grade == p.grade;
+                        let on = self.grade.same_sliders(&p.grade);
                         if ui.selectable_label(on, RichText::new(p.name).size(12.5)).on_hover_text(p.tip).clicked() {
-                            self.grade = p.grade;
+                            self.grade = self.grade.with_sliders_of(&p.grade);
                         }
                     }
                 });
@@ -2360,12 +2361,50 @@ impl App {
                 if group(ui, &mut self.grade.adjust_on, "Adjust", "Manual sliders. Untick to bypass them all; the values are kept.", can) {
                     let keep = self.grade.adjust_on;
                     let (e_on, e) = (self.grade.enhance_on, self.grade.enhance);
-                    self.grade = Grade { enhance_on: e_on, enhance: e, adjust_on: keep, ..Grade::default() };
+                    let cleared = Grade { enhance_on: e_on, enhance: e, adjust_on: keep, ..Grade::default() };
+                    self.grade = self.grade.with_sliders_of(&cleared);
                 }
                 let on = self.grade.adjust_on;
                 for (label, tip, acc) in grade::ADJUST_FIELDS {
                     grade_row(ui, label, tip, acc(&mut self.grade), -100.0..=100.0, on);
                 }
+                ui.separator();
+
+                let can = self.grade.look.is_some();
+                if group(
+                    ui,
+                    &mut self.grade.look_on,
+                    "Look (LUT)",
+                    "A colour look from a .cube file (3D LUT, e.g. from DaVinci Resolve, Premiere or Photoshop), applied after                      Enhance and Adjust. Values are treated as sRGB. Untick to bypass.",
+                    can,
+                ) {
+                    self.grade.look = None;
+                    self.grade.look_amount = 100.0;
+                }
+                match self.grade.look.and_then(lut::get) {
+                    Some(l) => {
+                        theme::hint(ui, &format!("{} {} · {}", ic::SWATCHES, l.title, l.describe()));
+                        let on = self.grade.look_on;
+                        grade_row(ui, "Amount", "How strongly the look is applied: 0 = none, 100 = as in the file", &mut self.grade.look_amount, 0.0..=100.0, on);
+                    }
+                    None => theme::hint(ui, "No look loaded."),
+                }
+                ui.horizontal(|ui| {
+                    let w = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
+                    if theme::secondary(ui, true, format!("{}  Load .cube…", ic::FOLDER_OPEN), w)
+                        .on_hover_text("Load a 3D LUT (.cube) as the look")
+                        .clicked()
+                    {
+                        load_lut = true;
+                    }
+                    if theme::secondary(ui, active, format!("{}  Save as .cube…", ic::EXPORT), w)
+                        .on_hover_text("Save the whole grade (Enhance, Adjust and Look) as a 33³ 3D LUT for other apps")
+                        .clicked()
+                    {
+                        save_lut = true;
+                    }
+                });
+                ui.separator();
                 theme::hint(ui, "Definition and Clarity (local contrast, haze) are not available yet.");
                 ui.add_space(2.0);
                 let full = ui.available_width();
@@ -2377,12 +2416,62 @@ impl App {
             },
         );
         self.settings.folds.color = open;
+        if load_lut {
+            self.load_lut(ui.ctx());
+        }
+        if save_lut {
+            self.save_lut(ui.ctx());
+        }
         if compare != self.compare {
             self.compare = compare;
         }
         if self.grade != before {
             // Fast preview while dragging a slider, full quality when it settles.
             self.last_interaction = now;
+        }
+    }
+
+    fn lut_dir(&self) -> Option<PathBuf> {
+        self.doc.as_ref().and_then(|d| d.path.parent().map(|p| p.to_path_buf()))
+    }
+
+    /// Pick a `.cube` file and use it as the look.
+    fn load_lut(&mut self, ctx: &egui::Context) {
+        let mut dlg = rfd::FileDialog::new().add_filter("3D LUT", &["cube", "CUBE"]);
+        if let Some(d) = self.lut_dir() {
+            dlg = dlg.set_directory(d);
+        }
+        let Some(p) = dlg.pick_file() else { return };
+        match self.load_lut_file(&p) {
+            Ok(name) => self.toast(ctx, format!("Look loaded: {name}"), false),
+            Err(e) => self.toast(ctx, format!("Could not load {}: {e}", p.display()), true),
+        }
+    }
+
+    fn load_lut_file(&mut self, p: &Path) -> Result<String, String> {
+        let text = std::fs::read_to_string(p).map_err(|e| e.to_string())?;
+        let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let l = lut::Lut::parse(&text, &stem)?;
+        let name = format!("{} ({})", l.title, l.describe());
+        self.grade.look = Some(lut::register(l));
+        self.grade.look_on = true;
+        self.grade.look_amount = 100.0;
+        Ok(name)
+    }
+
+    /// Save the current grade as a `.cube` file.
+    fn save_lut(&mut self, ctx: &egui::Context) {
+        let Some(prep) = self.grade.prepare() else { return };
+        let stem = self.doc.as_ref().and_then(|d| d.path.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "pano360".into());
+        let mut dlg = rfd::FileDialog::new().add_filter("3D LUT", &["cube"]).set_file_name(format!("{stem}_grade.cube"));
+        if let Some(d) = self.lut_dir() {
+            dlg = dlg.set_directory(d);
+        }
+        let Some(p) = dlg.save_file() else { return };
+        let title = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        match std::fs::write(&p, prep.to_cube(&title)) {
+            Ok(()) => self.toast(ctx, format!("Saved the grade as {}", p.display()), false),
+            Err(e) => self.toast(ctx, format!("Could not save {}: {e}", p.display()), true),
         }
     }
 
@@ -3749,6 +3838,32 @@ impl App {
                         None => Err("no result".into()),
                     };
                     a.record("color grade", res.is_ok(), res.unwrap_or_else(|e| e));
+                    // LUT: save the preset as a .cube, load it back as a look and compare.
+                    let res = (|| -> Result<String, String> {
+                        let prep = grade::presets()[1].grade.prepare().ok_or("preset is neutral")?;
+                        let path = work.join("selftest-woodland.cube");
+                        std::fs::write(&path, prep.to_cube("selftest-woodland")).map_err(|e| e.to_string())?;
+                        self.grade = Grade::default();
+                        let name = self.load_lut_file(&path)?;
+                        let look = self.grade.prepare().ok_or("loaded look is neutral")?;
+                        let src = &self.doc.as_ref().ok_or("no photo")?.pano.levels[0].rgb;
+                        let (mut sum, mut max, mut n) = (0u64, 0u8, 0u64);
+                        for px in src.chunks_exact(3).step_by(5) {
+                            let (e, o) = (prep.apply([px[0], px[1], px[2]]), look.apply([px[0], px[1], px[2]]));
+                            for c in 0..3 {
+                                let d = e[c].abs_diff(o[c]);
+                                sum += d as u64;
+                                max = max.max(d);
+                                n += 1;
+                            }
+                        }
+                        let mean = sum as f64 / n.max(1) as f64;
+                        if mean > 1.0 || max > 8 {
+                            return Err(format!("look from the saved .cube differs from the grade: mean {mean:.2}, max {max} levels"));
+                        }
+                        Ok(format!("woodland grade saved as .cube and loaded back as a look ({name}): mean difference {mean:.2}, max {max} levels"))
+                    })();
+                    a.record("color lut", res.is_ok(), res.unwrap_or_else(|e| e));
                     self.reset_edits();
                     self.clear_history();
                     a.finished = true;

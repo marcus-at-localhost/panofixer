@@ -16,6 +16,9 @@
 #[path = "../src/grade.rs"]
 #[allow(dead_code)]
 mod grade;
+#[path = "../src/lut.rs"]
+#[allow(dead_code)]
+mod lut;
 
 use grade::Grade;
 

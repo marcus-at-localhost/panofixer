@@ -4,6 +4,7 @@
 
 ### Added
 
+- **Look (LUT)** in the Color section: load a `.cube` 3D LUT (from DaVinci Resolve, Premiere, Photoshop and others) as a look with an Amount slider and a bypass switch, and save the whole grade as a 33³ `.cube` for other apps. 1D shapers, `DOMAIN_MIN`/`DOMAIN_MAX` and input ranges are read; values are treated as sRGB.
 - The View section names the current look (Dewarp, Wide, Fisheye, Tiny planet, Rabbit hole, Crystal ball) and says what it is good for. Lens buttons show their exact values on hover.
 - Tiny planet tips right where you need them: turn the planet so the subject is on top, use distortion to size it, level the horizon first. One click switches to a square 1:1 frame or flips between tiny planet and rabbit hole (looking up).
 - **Color** section: non-destructive colour grading with presets, a one-slider **Enhance** (shadow lift, highlight roll-off, vibrance) and **Adjust** sliders (Exposure, Highlights, Shadows, Contrast, Brightness, Black point, Saturation, Vibrance, Temperature, Tint). Each group can be bypassed or reset; "Hold to compare" shows the original. The grade appears in the 360° and flat views, flat exports and saves, is part of undo/redo, and also works on partial panoramas. A "Woodland backlight" preset is included. Enhance, Black point, Brightness, Vibrance and Temperature are calibrated against reference exports of one backlit woodland scene (combined-preset error 5.2 levels RMS instead of 11.2); other scenes are untested.

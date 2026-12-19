@@ -9,6 +9,9 @@
 //! Neutral greys stay neutral for every control except Temperature and Tint.
 
 use rayon::prelude::*;
+use std::sync::Arc;
+
+use crate::lut::{self, Lut, LutId};
 
 /// User-facing settings. Every slider is −100…100 (Enhance 0…100); 0 means "no change".
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -26,6 +29,10 @@ pub struct Grade {
     pub vibrance: f32,
     pub temperature: f32,
     pub tint: f32,
+    /// Look: an imported `.cube` table, applied last and blended by `look_amount` (0…100).
+    pub look_on: bool,
+    pub look: Option<LutId>,
+    pub look_amount: f32,
 }
 
 impl Default for Grade {
@@ -44,6 +51,9 @@ impl Default for Grade {
             vibrance: 0.0,
             temperature: 0.0,
             tint: 0.0,
+            look_on: true,
+            look: None,
+            look_amount: 100.0,
         }
     }
 }
@@ -92,6 +102,7 @@ pub fn presets() -> [Preset; 2] {
                 vibrance: 30.0,
                 temperature: -7.0,
                 tint: 0.0,
+                ..Grade::default()
             },
         },
     ]
@@ -111,6 +122,8 @@ struct Params {
     vibrance: f32,
     temperature: f32,
     tint: f32,
+    /// Look table and its blend 0…1.
+    look: Option<(LutId, f32)>,
 }
 
 impl Params {
@@ -139,12 +152,30 @@ impl Grade {
                 vibrance: unit(self.vibrance),
                 temperature: unit(self.temperature),
                 tint: unit(self.tint),
+                look: None,
             };
         }
         if self.enhance_on {
             p.enhance = unit(self.enhance).max(0.0);
         }
+        if self.look_on {
+            let a = unit(self.look_amount).max(0.0);
+            if a > 0.0 {
+                p.look = self.look.map(|id| (id, a));
+            }
+        }
         p
+    }
+
+    /// Same Enhance and Adjust values, ignoring the Look (used to match presets).
+    pub fn same_sliders(&self, other: &Grade) -> bool {
+        let strip = |g: &Grade| Grade { look_on: true, look: None, look_amount: 100.0, ..*g };
+        strip(self) == strip(other)
+    }
+
+    /// Apply a preset's sliders, keeping the current Look.
+    pub fn with_sliders_of(&self, preset: &Grade) -> Grade {
+        Grade { look_on: self.look_on, look: self.look, look_amount: self.look_amount, ..*preset }
     }
 
     /// True when the grade changes nothing (all zero, or the active groups bypassed).
@@ -277,6 +308,8 @@ pub struct Prepared {
     gains: Option<[f32; 3]>,
     /// Saturation × vibrance factor by HSV saturation (interpolated), when either is active.
     chroma: Option<Vec<f32>>,
+    /// Look table and blend.
+    look: Option<(Arc<Lut>, f32)>,
 }
 
 impl Prepared {
@@ -313,7 +346,8 @@ impl Prepared {
                 })
                 .collect()
         });
-        Prepared { enh, tone, bright, dec, enc, gains, chroma }
+        let look = p.look.and_then(|(id, a)| lut::get(id).map(|l| (l, a)));
+        Prepared { enh, tone, bright, dec, enc, gains, chroma, look }
     }
 
     #[inline]
@@ -339,7 +373,12 @@ impl Prepared {
     /// Grade one sRGB pixel; result in 0…1 (sRGB encoded), before quantisation.
     #[inline]
     pub fn apply_f(&self, px: [u8; 3]) -> [f32; 3] {
-        let mut c = [px[0] as f32 / 255.0, px[1] as f32 / 255.0, px[2] as f32 / 255.0];
+        self.apply_rgb([px[0] as f32 / 255.0, px[1] as f32 / 255.0, px[2] as f32 / 255.0])
+    }
+
+    /// Grade one sRGB value 0…1 (any precision); used for LUT export.
+    #[inline]
+    pub fn apply_rgb(&self, mut c: [f32; 3]) -> [f32; 3] {
         let luma = |c: &[f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
 
         // 1. Enhance: curve on the brightest channel, colours scaled with it and saturated about it.
@@ -396,13 +435,26 @@ impl Prepared {
             }
         }
         c = [l + d[0] * t, l + d[1] * t, l + d[2] * t];
-        [c[0].clamp(0.0, 1.0), c[1].clamp(0.0, 1.0), c[2].clamp(0.0, 1.0)]
+        c = [c[0].clamp(0.0, 1.0), c[1].clamp(0.0, 1.0), c[2].clamp(0.0, 1.0)];
+        // 7. Look table, blended with the graded value.
+        if let Some((lut, a)) = &self.look {
+            let o = lut.apply(c);
+            for (x, o) in c.iter_mut().zip(o) {
+                *x = (*x + (o - *x) * a).clamp(0.0, 1.0);
+            }
+        }
+        c
     }
 
     #[inline]
     pub fn apply(&self, px: [u8; 3]) -> [u8; 3] {
         let c = self.apply_f(px);
         [(c[0] * 255.0 + 0.5) as u8, (c[1] * 255.0 + 0.5) as u8, (c[2] * 255.0 + 0.5) as u8]
+    }
+
+    /// The whole grade as a `.cube` 3D table (`lut::EXPORT_SIZE`³ entries).
+    pub fn to_cube(&self, title: &str) -> String {
+        lut::write_cube(title, lut::EXPORT_SIZE, |c| self.apply_rgb(c))
     }
 
     /// Grade a packed RGB8 buffer in place (all cores).
@@ -551,6 +603,58 @@ mod tests {
         for (o, i) in buf.chunks(3).zip(orig.chunks(3)) {
             assert_eq!(o, p.apply([i[0], i[1], i[2]]));
         }
+    }
+
+    #[test]
+    fn look_blend_and_bypass() {
+        // A look that inverts every channel.
+        let inv = crate::lut::Lut::parse(&crate::lut::write_cube("inv", 9, |c| [1.0 - c[0], 1.0 - c[1], 1.0 - c[2]]), "x").unwrap();
+        let id = crate::lut::register(inv);
+        let full = with(|g| g.look = Some(id));
+        let p = full.prepare().unwrap();
+        assert_eq!(p.apply([10, 128, 250]), [245, 127, 5]);
+        let half = with(|g| {
+            g.look = Some(id);
+            g.look_amount = 50.0;
+        });
+        let o = half.prepare().unwrap().apply([0, 255, 100]);
+        assert!(o.iter().all(|&v| (126..=129).contains(&v)), "{o:?}");
+        // Amount 0 or bypassed: identity, so saves stay lossless.
+        assert!(with(|g| {
+            g.look = Some(id);
+            g.look_amount = 0.0;
+        })
+        .is_identity());
+        assert!(with(|g| {
+            g.look = Some(id);
+            g.look_on = false;
+        })
+        .is_identity());
+        // Presets keep the look.
+        let w = full.with_sliders_of(&presets()[1].grade);
+        assert_eq!(w.look, Some(id));
+        assert!(w.same_sliders(&presets()[1].grade));
+    }
+
+    #[test]
+    fn exported_cube_matches_the_grade() {
+        let p = presets()[1].grade.prepare().unwrap();
+        let lut = crate::lut::Lut::parse(&p.to_cube("woodland"), "x").unwrap();
+        assert_eq!(lut.describe(), "33³");
+        let (mut sum, mut max, mut n) = (0f64, 0f32, 0);
+        for i in 0..20_000u32 {
+            let px = [(i * 37 % 256) as u8, (i * 101 % 256) as u8, (i * 59 % 256) as u8];
+            let a = p.apply_f(px);
+            let b = lut.apply([px[0] as f32 / 255.0, px[1] as f32 / 255.0, px[2] as f32 / 255.0]);
+            for c in 0..3 {
+                let d = (a[c] - b[c]).abs() * 255.0;
+                sum += d as f64;
+                max = max.max(d);
+                n += 1;
+            }
+        }
+        let mean = sum / n as f64;
+        assert!(mean < 0.5 && max < 6.0, "mean {mean:.2} max {max:.2} levels");
     }
 
     /// `cargo test --release grade_8k -- --ignored --nocapture`

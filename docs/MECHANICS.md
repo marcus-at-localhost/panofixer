@@ -70,6 +70,8 @@ editing and saving. There is no external original to measure: every value comes 
 | Temperature | linear-light R × 2^(0.151·t), B × 2^(−0.219·t) | `grade::TEMP_R`, `TEMP_B` (fitted) |
 | Vibrance | chroma × (1 + 1.406·v·(1−s)^6.27) | `grade::VIB_GAIN`, `VIB_POW` (fitted) |
 | Reference match (RMS, 8-bit) | Black point 1.24, Enhance 4.77, Adjust 2.47, combined preset 5.18 (was 2.21 / 8.49 / 4.54 / 11.15) | `examples/grade_eval.rs` |
+| Look (LUT) | `.cube` 3D up to 129³, 1D up to 65 536, tetrahedral, applied last, Amount 0…100 | `lut::Lut`, `grade::Prepared::apply_rgb` |
+| LUT export | 33³ `.cube` of the whole grade; round trip mean 0.06, max 3 levels | `lut::EXPORT_SIZE`, self-test "color lut" |
 | Identity | all active groups zero or bypassed → lossless save path | `Grade::is_identity` |
 | 8K speed | 8192 × 4096 graded in 0.52–0.57 s with the Woodland preset (measured, release, all cores) | test `grade_8k_benchmark` |
 

@@ -8,6 +8,7 @@ mod demo;
 mod exif;
 mod gpano;
 mod grade;
+mod lut;
 mod jpeg;
 mod quality;
 mod render;

@@ -33,7 +33,8 @@ Each group has a bypass switch. A grade whose active groups are all zero (or byp
    amount, so colourfulness is kept. The tables are forced to be non-decreasing.
 4. Brightness per channel.
 5. Saturation and vibrance about the pixel's luma.
-6. Gamut compression towards the pixel's own luma (keeps hue and luma), then 8-bit rounding.
+6. Gamut compression towards the pixel's own luma (keeps hue and luma).
+7. Look (LUT), blended with the result by its Amount, then 8-bit rounding.
 
 The transform is global (the same input colour always gives the same output). It runs after sampling
 in the 360° view, the flat view and flat exports, and on the original pixel grid for saves. With
@@ -91,6 +92,23 @@ Not verified: other scenes (daylight, backlit faces, indoor mixed light, night),
 point side, Exposure, Highlights, Shadows, Contrast, Saturation and Tint shapes, and Enhance strengths
 other than 43.
 
+## Look (LUT)
+
+**Load .cube…** reads an Adobe/Resolve `.cube` file: a 3D table (2…129 per side), a 1D table (up to
+65 536 entries), or both (the 1D shaper runs first). `TITLE`, `DOMAIN_MIN`, `DOMAIN_MAX`,
+`LUT_1D_INPUT_RANGE`, `LUT_3D_INPUT_RANGE` and `#` comments are understood; other keywords are
+ignored. 3D tables use tetrahedral interpolation. Input and output are the photo's sRGB values 0…1,
+so LUTs meant for log footage (S-Log, V-Log, …) will look wrong on JPEGs. Amount 0…100 blends the
+look with the graded picture; Amount 0 or the bypass switch keep saves lossless.
+
+**Save as .cube…** samples the whole grade (Enhance, Adjust and Look) on a 33³ grid. Loading that
+file back reproduces the grade within 0.06 levels on average and 3 levels at most on the demo
+panorama (self-test "color lut"). Imported tables stay in memory for the session and are not stored
+in the photo.
+
+The reader is Pano360's own (`src/lut.rs`); the `.cube` crates checked on crates.io (oximedia-lut
+0.2, filmcraft_color 0.9) were very new when this was written.
+
 ## Not available yet
 
 Definition, clarity, haze reduction and colour noise reduction need local (spatial) processing and
@@ -106,6 +124,7 @@ are not implemented.
 
 - `examples/grade_eval.rs` – the before/after numbers above, and `--crops out.png x,y …` for side-by-side
   crops (original | Pano360 | reference).
+- `src/lut.rs` – `.cube` reader/writer and tetrahedral interpolation.
 - `examples/grade_pairs.rs` – test chart and a generic comparison of two aligned exports (tone
   mapping, percentiles, clipping, chroma gain, same-input spread).
 

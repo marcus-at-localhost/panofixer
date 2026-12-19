@@ -264,6 +264,33 @@
    "source": "reference export settings (one backlit woodland scene); calibrated on that scene only (docs/GRADING.md)"
   },
   {
+   "name": "LUT 3D maximum size",
+   "group": "colour",
+   "value": 129,
+   "unit": "entries per side",
+   "source": "src/lut.rs MAX_3D"
+  },
+  {
+   "name": "LUT interpolation",
+   "group": "colour",
+   "value": "tetrahedral",
+   "source": "src/lut.rs Table3::sample"
+  },
+  {
+   "name": "LUT export size",
+   "group": "colour",
+   "value": 33,
+   "unit": "entries per side",
+   "source": "src/lut.rs EXPORT_SIZE"
+  },
+  {
+   "name": "LUT export round-trip error",
+   "group": "colour",
+   "value": 0.06,
+   "unit": "8-bit levels mean (max 3)",
+   "source": "measured: self-test step 'color lut' on the demo panorama"
+  },
+  {
    "name": "8K grade time",
    "group": "colour",
    "value": 0.55,
