@@ -3341,7 +3341,7 @@ impl App {
                     // Dragging left looks right (yaw grows).
                     let ok = drag_turn > 5.0;
                     let key_ok = a.steps.iter().any(|s| s.step == "move: arrow keys" && s.passed);
-                    a.record("move", ok && key_ok, format!("mouse drag of 200 px turned the view {drag_turn:.1}° (yaw now {:.1}°)", wrap360(self.yaw as f64)));
+                    a.record("move", ok && key_ok, format!("mouse drag of 200 px turned the view {drag_turn:.1}° (yaw now {:.1}°, view {:.0} × {:.0} pt)", wrap360(self.yaw as f64), self.viewer_rect.width(), self.viewer_rect.height()));
                     a.tap(Key::F);
                     a.next_phase();
                 }
@@ -3764,6 +3764,18 @@ impl eframe::App for App {
         if let Some(a) = &mut self.auto {
             // The window never takes focus during checks; treat it as focused so input is handled.
             raw_input.focused = true;
+            // Ignore the real mouse: only scripted pointer events may drive the checks.
+            raw_input.events.retain(|e| {
+                !matches!(
+                    e,
+                    egui::Event::PointerMoved(_)
+                        | egui::Event::MouseMoved(_)
+                        | egui::Event::PointerButton { .. }
+                        | egui::Event::PointerGone
+                        | egui::Event::MouseWheel { .. }
+                        | egui::Event::Touch { .. }
+                )
+            });
             if std::mem::take(&mut a.release_ctrl) {
                 raw_input.events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
             }
@@ -3776,6 +3788,12 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        if self.auto.is_some() && ctx.content_rect().width() < 900.0 {
+            // Windows may start a background window minimised (e.g. while the screen is locked):
+            // restore the normal size so the checks measure a real layout.
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(1280.0, 760.0)));
+        }
         self.hud = HudSeen::default();
         self.poll_job(&ctx);
         self.sv_poll(&ctx);

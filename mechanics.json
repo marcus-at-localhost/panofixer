@@ -213,29 +213,62 @@
    "source": "src/grade.rs Prepared::new"
   },
   {
-   "name": "enhance vibrance weight",
+   "name": "enhance saturation gain at 43",
    "group": "colour",
-   "value": 0.4,
-   "estimated": true
+   "value": 1.172,
+   "source": "src/grade.rs ENH_SAT, fitted to reference exports (docs/GRADING.md)"
   },
   {
-   "name": "enhance shadow lift weight",
+   "name": "enhance value curve",
    "group": "colour",
-   "value": 0.35,
-   "estimated": true
+   "value": "Bernstein degree 8 on max(R,G,B), weights -0.0699 -0.0572 0.2021 -0.1712 0.1207 0.0216 0.0808 at 43",
+   "source": "src/grade.rs ENH_CURVE, fitted to reference exports (docs/GRADING.md)"
+  },
+  {
+   "name": "black point lift at -41",
+   "group": "colour",
+   "value": 12.9,
+   "unit": "8-bit levels at black, fading as (1-L)^2",
+   "source": "src/grade.rs BP_LIFT, fitted"
+  },
+  {
+   "name": "brightness gain",
+   "group": "colour",
+   "value": 1.095,
+   "unit": "x slider, shape c^1.764 (1-c)",
+   "source": "src/grade.rs BR_GAIN, BR_POW, fitted"
+  },
+  {
+   "name": "temperature gains",
+   "group": "colour",
+   "value": "R 2^(0.151 t), B 2^(-0.219 t), linear light",
+   "source": "src/grade.rs TEMP_R, TEMP_B, fitted"
+  },
+  {
+   "name": "vibrance gain",
+   "group": "colour",
+   "value": "1 + 1.406 v (1-s)^6.27",
+   "source": "src/grade.rs VIB_GAIN, VIB_POW, fitted"
+  },
+  {
+   "name": "combined preset error vs reference",
+   "group": "colour",
+   "value": 5.18,
+   "unit": "8-bit RMS (was 11.15)",
+   "source": "examples/grade_eval.rs"
   },
   {
    "name": "woodland preset",
    "group": "colour",
    "value": "Enhance 43; Highlights -1, Contrast +1, Brightness +19, Black point -41, Saturation +5, Vibrance +30, Temperature -7",
-   "source": "reference screenshot transcription; scales uncalibrated (docs/GRADING.md)"
+   "source": "reference export settings (one backlit woodland scene); calibrated on that scene only (docs/GRADING.md)"
   },
   {
    "name": "8K grade time",
    "group": "colour",
-   "value": 0.31,
+   "value": 0.55,
    "unit": "s",
-   "source": "measured: cargo test --release grade_8k -- --ignored"
+   "source": "measured 0.52-0.57 s: cargo test --release grade_8k -- --ignored"
   },
   {
    "name": "toggle flat view key",

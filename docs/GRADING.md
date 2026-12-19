@@ -5,39 +5,91 @@ grade is a settings snapshot that is part of the undo history.
 
 ## Controls and scales
 
-All scales are Pano360's own. They are **not calibrated** against any other editor.
+Sliders run −100…100 (Enhance 0…100). "Calibrated" means fitted to reference exports (see
+Calibration); the others use Pano360's own shapes.
 
-| Group | Control | Range | What it does |
+| Group | Control | Model | Status |
 | --- | --- | --- | --- |
-| Enhance | Strength | 0…100 | Fixed blend: shadows +0.35, highlights −0.30, contrast +0.10, vibrance +0.40, saturation +0.05 (each × strength/100), added to Adjust |
-| Adjust | Exposure | −100…100 | Linear-light gain, ±100 = ±2 stops |
-| | Highlights | −100…100 | Bump peaking at 2/3 luma, ±0.14 × 6.75·L²(1−L) |
-| | Shadows | −100…100 | Bump peaking at 1/3 luma, ±0.14 × 6.75·L(1−L)² |
-| | Contrast | −100…100 | S-curve, slope 1 ± 0.6 at mid grey |
-| | Brightness | −100…100 | Midtone gamma L^(2^(−0.8·b)), ends fixed |
-| | Black point | −100…100 | + raises the input black by up to 0.12 (crush); − raises the output black by up to 0.10 (lift) |
-| | Saturation | −100…100 | Chroma × (1 + s); −100 = monochrome |
-| | Vibrance | −100…100 | Chroma × (1 + v·(1 − sat)²) for v > 0; greys unchanged |
-| | Temperature | −100…100 | Red/blue gains 2^(±0.25·t), luminance-normalised; − = cooler |
-| | Tint | −100…100 | Green gain 2^(−0.2·t); + = magenta |
+| Enhance | Strength | Curve on the brightest channel (HSV value), colours scaled with it, saturation × (1 + 0.172·s) about it; s = strength / 43 | calibrated at 43, linear beyond |
+| Adjust | Exposure | Linear-light gain, ±100 = ±2 stops | own |
+| | Highlights | Luma-additive bump peaking at 2/3, ±0.14 × 6.75·L²(1−L) | own |
+| | Shadows | Luma-additive bump peaking at 1/3, ±0.14 × 6.75·L(1−L)² | own |
+| | Contrast | Luma-additive S-curve, slope 1 ± 0.6 at mid grey | own |
+| | Brightness | Per channel: c + A·c^1.764·(1−c), A = 1.095 × slider (capped at 0.95) | calibrated |
+| | Black point | Luma-additive: −0.1237 × slider × (1−L)²; − lifts, + deepens | calibrated (− side) |
+| | Saturation | Chroma × (1 + slider) about luma; −100 = monochrome | own |
+| | Vibrance | Chroma × (1 + 1.406·v·(1−s)^6.27), s = HSV saturation; greys unchanged | calibrated |
+| | Temperature | Linear-light gains R × 2^(0.151·t), B × 2^(−0.219·t); − = cooler | calibrated |
+| | Tint | Green gain 2^(−0.2·t); + = magenta | own |
 
 Each group has a bypass switch. A grade whose active groups are all zero (or bypassed) is treated as
 "no change": saves then keep the lossless metadata-only path, byte for byte.
 
 ## Processing order
 
-1. White balance and exposure in linear RGB (sRGB decode table).
-2. Tone curve on luma (Rec. 709 weights on the encoded values): black point → shadows → highlights →
-   contrast → brightness. The 1024-entry table is forced to be non-decreasing.
-3. Chroma follows the tone change with √(L′/L), limited to 0.6…1.6.
-4. Saturation and vibrance around the pixel's luma.
-5. Gamut compression towards the pixel's own luma (keeps hue and luma), then 8-bit rounding.
+1. Enhance on the encoded values.
+2. White balance and exposure in linear RGB.
+3. Luma-additive tone (black point, shadows, highlights, contrast): every channel moves by the same
+   amount, so colourfulness is kept. The tables are forced to be non-decreasing.
+4. Brightness per channel.
+5. Saturation and vibrance about the pixel's luma.
+6. Gamut compression towards the pixel's own luma (keeps hue and luma), then 8-bit rounding.
 
 The transform is global (the same input colour always gives the same output). It runs after sampling
 in the 360° view, the flat view and flat exports, and on the original pixel grid for saves. With
 Turn/Tilt/Roll the panorama is re-projected first and graded once before a single JPEG encode.
 Missing areas and the black outside the sphere are not graded. A partial panorama can be graded even
 though it can't be rotated.
+
+## Calibration
+
+Reference: five aligned full-resolution exports (11968 × 5984) of one backlit woodland panorama from
+another editor, with its clarity effect off: neutral, enhance-type effect at 43, manual adjustments
+(Highlights −1, Contrast +1, Brightness +19, Black point −41, Saturation +5, Vibrance +30,
+Temperature −7), both combined, and Black point −41 alone. The original photo matches the neutral
+export to within 0.5 levels on average.
+
+Findings:
+
+- Black point, brightness, temperature and vibrance are **global**: after the best possible global
+  colour lookup the residual (1.6–1.8 levels RMS) equals the JPEG baseline between two neutral
+  exports.
+- Black point −41 lifts black by 12.9 levels and fades as (1−L)² (fit residual 0.4 levels on the grey
+  curve); colourfulness unchanged, so it is applied luma-additively.
+- Brightness fits best per channel (it compresses colour in bright tones and expands it in dark ones).
+- Temperature −7 mainly raises blue (+2 levels on mid greys) and lowers red slightly.
+- Vibrance weights muted colours strongly ((1−s)^6.3).
+- The enhance-type effect is **mostly global but partly local**: after a global lookup 3.7 levels RMS
+  remain, about +2 levels in dark surroundings and −0.8 in bright ones. Its global part behaves like
+  a curve on the brightest channel with a saturation boost about it (blue sky gets darker at equal
+  luma). An HSV-style model reaches 4.8 levels RMS against 10.7 for a luma-preserving one. The local
+  part is not modelled.
+- Enhance before Adjust fits the combined export better than the reverse (4.76 vs 4.85 levels RMS in
+  the prototype).
+
+Before/after, RMS error against each export in 8-bit levels (every 8th row and column, Pano360 grading
+the original photo; `cargo run --release --example grade_eval -- <original> <reference-dir>`):
+
+| Export | No grade | Before | After |
+| --- | ---: | ---: | ---: |
+| Black point −41 | 4.68 | 2.21 | 1.24 |
+| Enhance 43 | 8.82 | 8.49 | 4.77 |
+| Adjust values | 9.60 | 4.54 | 2.47 |
+| Combined preset (check only, not fitted) | 12.08 | 11.15 | 5.18 |
+
+Mean luma change by luma range for the combined preset — reference: +6.40 / +7.42 / +11.80 / +10.11 /
++2.69, Pano360 after: +6.13 / +6.94 / +11.75 / +9.85 / +0.97 (ranges 0–32, 32–64, 64–128, 128–192,
+192–256). RGB spread (mean max − min): reference 57.42, Pano360 56.68.
+
+Visual check (sky, branches against sky, stone, deep shadow): no halos; Pano360's sky is slightly
+lighter than the reference. Black clipping stays at the reference level (0.00 %; Enhance alone 0.14 %
+against 0.12 %). The original already has a
+clipped blue channel in 37 % of the samples (bright sky); Pano360 keeps that, while the reference pulls
+those values down by a few levels — clipped pixels have no texture to recover either way.
+
+Not verified: other scenes (daylight, backlit faces, indoor mixed light, night), the positive Black
+point side, Exposure, Highlights, Shadows, Contrast, Saturation and Tint shapes, and Enhance strengths
+other than 43.
 
 ## Not available yet
 
@@ -47,40 +99,19 @@ are not implemented.
 ## Presets
 
 - **Neutral** – no change.
-- **Woodland backlight (approx.)** – slider positions transcribed from one reference screenshot of
-  another editor: Enhance 43; Highlights −1, Contrast +1, Brightness +19, Black point −41,
-  Saturation +5, Vibrance +30, Temperature −7, the rest 0. The other editor's scales, curves and
-  operation order are unknown, so the result is only an approximate look. The direction of its Black
-  point slider is unverified; here −41 lifts the blacks.
+- **Woodland backlight** – the reference settings: Enhance 43; Highlights −1, Contrast +1,
+  Brightness +19, Black point −41, Saturation +5, Vibrance +30, Temperature −7.
 
-## Calibrating against another editor
+## Tools
 
-`examples/grade_pairs.rs` measures aligned exports (same image, projection, size and export quality;
-avoid UI screenshots):
+- `examples/grade_eval.rs` – the before/after numbers above, and `--crops out.png x,y …` for side-by-side
+  crops (original | Pano360 | reference).
+- `examples/grade_pairs.rs` – test chart and a generic comparison of two aligned exports (tone
+  mapping, percentiles, clipping, chroma gain, same-input spread).
 
-```
-cargo run --release --example grade_pairs -- chart chart.jpg
-cargo run --release --example grade_pairs -- compare neutral.jpg graded.jpg --preset 1
-```
+## Measured speed
 
-`compare` reports the tone mapping per luma bin, luma percentiles, clipped fractions, chroma gain by
-starting saturation, the spread of outputs for identical inputs (a global transform keeps this at the
-JPEG noise level; compare with two neutral exports) and, with `--preset`, the residual of a Pano360
-preset against the graded export.
-
-Suggested export set, all from the same source, with clarity-type effects off:
-
-1. All effects off (neutral baseline), exported twice to measure JPEG noise.
-2. Enhance-type effect alone at the reference strength, and at maximum; enabled at zero separately.
-3. Manual adjustments alone with the reference values; then the combined reference.
-4. Single-slider sweeps (for example Black point, Brightness, Vibrance at −100, −50, +50, +100).
-
-Without such pairs, the presets ship as explicitly approximate looks.
-
-## Measured
-
-- 8192 × 4096 RGB buffer graded in about 0.31 s (release build, all cores, `cargo test --release
-  grade_8k -- --ignored --nocapture`); the full-resolution save holds one extra copy of the image
-  (about 100 MB at 8K) while grading.
-- Self-test: the saved copy matches the preview transform with a mean difference of 0.3 levels after
-  JPEG encoding.
+- 8192 × 4096 RGB buffer graded with the Woodland backlight preset in 0.52–0.57 s (release build,
+  all cores, `cargo test --release grade_8k -- --ignored --nocapture`); the uncalibrated first
+  version took about 0.3 s. The full-resolution save holds one extra copy of the image (about 100 MB
+  at 8K) while grading.

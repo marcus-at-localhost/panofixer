@@ -64,10 +64,14 @@ editing and saving. There is no external original to measure: every value comes 
 | --- | --- | --- |
 | Slider ranges | Adjust −100…100, Enhance 0…100, step 1 | `grade::ADJUST_FIELDS`, `App::color_card` |
 | Exposure scale | ±100 = ±2 stops (linear light) | `grade::Prepared::new` |
-| Enhance blend | shadows +0.35, highlights −0.30, contrast +0.10, vibrance +0.40, saturation +0.05 per full strength | `Grade::params` (first guess, not fitted) |
-| Black point | + crush up to 0.12 of input, − lift up to 0.10 of output | `grade::tone` |
+| Enhance | curve on the brightest channel + saturation × 1.172 about it at strength 43, linear in strength | `grade::ENH_CURVE`, `ENH_SAT` (fitted to one reference scene) |
+| Black point | luma-additive −0.1237 × slider × (1−L)²; −41 lifts black by 12.9 levels | `grade::BP_LIFT` (fitted, − side) |
+| Brightness | per channel c + 1.095·b·c^1.764·(1−c) | `grade::BR_GAIN`, `BR_POW` (fitted) |
+| Temperature | linear-light R × 2^(0.151·t), B × 2^(−0.219·t) | `grade::TEMP_R`, `TEMP_B` (fitted) |
+| Vibrance | chroma × (1 + 1.406·v·(1−s)^6.27) | `grade::VIB_GAIN`, `VIB_POW` (fitted) |
+| Reference match (RMS, 8-bit) | Black point 1.24, Enhance 4.77, Adjust 2.47, combined preset 5.18 (was 2.21 / 8.49 / 4.54 / 11.15) | `examples/grade_eval.rs` |
 | Identity | all active groups zero or bypassed → lossless save path | `Grade::is_identity` |
-| 8K speed | 8192 × 4096 graded in ≈0.31 s (measured, release, all cores) | test `grade_8k_benchmark` |
+| 8K speed | 8192 × 4096 graded in 0.52–0.57 s with the Woodland preset (measured, release, all cores) | test `grade_8k_benchmark` |
 
 Full description: docs/GRADING.md.
 

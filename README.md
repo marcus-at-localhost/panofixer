@@ -82,8 +82,9 @@ The **Color** section grades the photo without touching the original until you s
 **Enhance**, and **Adjust** sliders (Exposure, Highlights, Shadows, Contrast, Brightness, Black point, Saturation,
 Vibrance, Temperature, Tint). Each group has an on/off switch and a reset; double-click a slider to reset it;
 press and hold **Hold to compare** to see the original. The grade shows in both views, in flat exports and in saves
-(on the original pixel grid, so partial panoramas keep their size) and is part of undo/redo. Scales are Pano360's
-own and approximate; Definition/Clarity are not available yet. Details, processing order and a calibration tool:
+(on the original pixel grid, so partial panoramas keep their size) and is part of undo/redo. Black point, Brightness,
+Vibrance, Temperature and Enhance are calibrated against reference exports of one backlit scene; the other
+sliders use Pano360's own scales. Definition/Clarity are not available yet. Details, processing order and a calibration tool:
 [docs/GRADING.md](docs/GRADING.md).
 
 ## Publish to Google Street View

@@ -2,12 +2,10 @@
 //! viewer, flat exports and full-resolution saves. The original pixels are never changed; a
 //! `Grade` is a small settings snapshot that is compiled into lookup tables (`Prepared`).
 //!
-//! Scales are Pano360's own (sliders −100…100, Enhance 0…100). They are an approximate look and
-//! are not calibrated against any other program. See docs/GRADING.md.
+//! Sliders are −100…100 (Enhance 0…100). Black point, Brightness, Temperature, Vibrance and
+//! Enhance are calibrated against reference exports of one scene; Exposure, Highlights, Shadows,
+//! Contrast, Saturation and Tint use Pano360's own uncalibrated shapes. See docs/GRADING.md.
 //!
-//! Order: white balance and exposure in linear RGB → tone curve on luma (black point, shadows,
-//! highlights, contrast, brightness) with hue-preserving chroma handling → saturation and
-//! vibrance around neutral → gamut compression towards the pixel's own luma → 8-bit output.
 //! Neutral greys stay neutral for every control except Temperature and Tint.
 
 use rayon::prelude::*;
@@ -77,9 +75,9 @@ pub fn presets() -> [Preset; 2] {
     [
         Preset { name: "Neutral", tip: "No colour changes", grade: Grade::default() },
         Preset {
-            name: "Woodland backlight (approx.)",
-            tip: "Transcribed slider positions from a reference screenshot of another editor (Enhance 43 and the Adjust values). \
-                  The scales are not calibrated, so the result is only an approximate look.",
+            name: "Woodland backlight",
+            tip: "Enhance 43 with Highlights −1, Contrast +1, Brightness +19, Black point −41, Saturation +5, Vibrance +30, \
+                  Temperature −7. Calibrated against reference exports of one backlit woodland scene; other scenes may differ.",
             grade: Grade {
                 enhance_on: true,
                 enhance: 43.0,
@@ -99,9 +97,10 @@ pub fn presets() -> [Preset; 2] {
     ]
 }
 
-/// Effective strengths, each −1…1, after bypass switches and Enhance are folded in.
+/// Effective strengths, each −1…1 (Enhance 0…1), after the bypass switches.
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 struct Params {
+    enhance: f32,
     exposure: f32,
     highlights: f32,
     shadows: f32,
@@ -129,6 +128,7 @@ impl Grade {
         let mut p = Params::default();
         if self.adjust_on {
             p = Params {
+                enhance: 0.0,
                 exposure: unit(self.exposure),
                 highlights: unit(self.highlights),
                 shadows: unit(self.shadows),
@@ -142,14 +142,7 @@ impl Grade {
             };
         }
         if self.enhance_on {
-            // Enhance: a fixed blend of gentle shadow lift, highlight roll-off and selective vibrance,
-            // scaled linearly from identity by its strength (a first guess, not a fitted model).
-            let e = unit(self.enhance).max(0.0);
-            p.shadows = (p.shadows + 0.35 * e).clamp(-1.0, 1.0);
-            p.highlights = (p.highlights - 0.30 * e).clamp(-1.0, 1.0);
-            p.contrast = (p.contrast + 0.10 * e).clamp(-1.0, 1.0);
-            p.vibrance = (p.vibrance + 0.40 * e).clamp(-1.0, 1.0);
-            p.saturation = (p.saturation + 0.05 * e).clamp(-1.0, 1.0);
+            p.enhance = unit(self.enhance).max(0.0);
         }
         p
     }
@@ -177,6 +170,33 @@ impl Grade {
     }
 }
 
+// ---- Calibrated constants (docs/GRADING.md, "Calibration") -------------------------------------
+//
+// Fitted to aligned full-resolution reference exports of one backlit woodland panorama
+// (11968 × 5984): black point from the black-point-only export, Enhance from the enhance-only
+// export, brightness / temperature / vibrance jointly from the adjust-only export. The combined
+// export was used only to choose the stage order and to check the result.
+
+/// Black point: output change = −BP_LIFT × slider × (1 − luma)²; −41 lifts black by ≈12.9 levels.
+const BP_LIFT: f32 = 0.1237;
+/// Brightness, per channel: c + A·c^BR_POW·(1 − c), A = BR_GAIN × slider (capped for monotonicity).
+const BR_GAIN: f32 = 1.095;
+const BR_POW: f32 = 1.764;
+const BR_CAP: f32 = 0.95;
+/// Temperature: linear-light gains R × 2^(TEMP_R·t), B × 2^(TEMP_B·t), G unchanged.
+const TEMP_R: f32 = 0.151;
+const TEMP_B: f32 = -0.219;
+/// Vibrance: chroma × (1 + VIB_GAIN·v·(1 − s)^VIB_POW), s = HSV saturation (v > 0).
+const VIB_GAIN: f32 = 1.406;
+const VIB_POW: f32 = 6.27;
+/// Enhance is measured at strength 0.43 and scaled linearly from there (extrapolated above).
+const ENH_REF: f32 = 0.43;
+/// Enhance tone curve on the brightest channel (HSV value): V + Σ w_i·B_i(V), Bernstein degree 8
+/// with both ends fixed, at the reference strength.
+const ENH_CURVE: [f32; 7] = [-0.06991, -0.05724, 0.20214, -0.17115, 0.12070, 0.02160, 0.08075];
+/// Enhance saturation gain (HSV, about the brightest channel) at the reference strength.
+const ENH_SAT: f32 = 0.17177;
+
 const TONE_N: usize = 1024;
 const ENC_N: usize = 4096;
 
@@ -188,82 +208,112 @@ fn linear_to_srgb(l: f32) -> f32 {
     if l <= 0.0031308 { l * 12.92 } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 }
 }
 
-/// Tone curve on luma in 0…1. Every step keeps 0 → 0 and 1 → 1 (except the black point) and is
-/// monotonic for all slider values; the table is additionally forced to be non-decreasing.
+fn enhance_curve(v: f32, s: f32) -> f32 {
+    // Bernstein basis of degree 8, terms 1…7 (ends stay put).
+    let v = v.clamp(0.0, 1.0);
+    let binom = [8.0, 28.0, 56.0, 70.0, 56.0, 28.0, 8.0];
+    let mut d = 0.0;
+    for (i, w) in ENH_CURVE.iter().enumerate() {
+        let k = (i + 1) as i32;
+        d += w * binom[i] * v.powi(k) * (1.0 - v).powi(8 - k);
+    }
+    v + s * d
+}
+
+/// Luma-additive tone change (black point, shadows, highlights, contrast) for luma `l` in 0…1.
 fn tone(l: f32, p: &Params) -> f32 {
-    let mut l = l.clamp(0.0, 1.0);
-    // Black point: + raises the input black (crush), − raises the output black (lift).
-    if p.black_point > 0.0 {
-        let b = 0.12 * p.black_point;
-        l = ((l - b) / (1.0 - b)).max(0.0);
-    } else if p.black_point < 0.0 {
-        let lift = 0.10 * -p.black_point;
-        l = lift + (1.0 - lift) * l;
-    }
-    // Shadows and highlights: bumps peaking at 1/3 and 2/3, zero at both ends.
-    l += 0.14 * p.shadows * 6.75 * l * (1.0 - l) * (1.0 - l);
-    l += 0.14 * p.highlights * 6.75 * l * l * (1.0 - l);
-    // Contrast: slope 1 + 0.6c in the middle, 1 − 0.6c at the ends.
+    let l = l.clamp(0.0, 1.0);
+    let mut d = -BP_LIFT * p.black_point * (1.0 - l) * (1.0 - l);
+    // Shadows / highlights: bumps peaking at 1/3 and 2/3 (not calibrated).
+    d += 0.14 * p.shadows * 6.75 * l * (1.0 - l) * (1.0 - l);
+    d += 0.14 * p.highlights * 6.75 * l * l * (1.0 - l);
+    // Contrast: slope 1 ± 0.6 at mid grey (not calibrated).
     let tau = std::f32::consts::TAU;
-    l -= p.contrast * 0.6 * (tau * l).sin() / tau;
-    // Brightness: midtone gamma, ends fixed.
-    if p.brightness != 0.0 {
-        l = l.clamp(0.0, 1.0).powf(2f32.powf(-0.8 * p.brightness));
+    d -= p.contrast * 0.6 * (tau * l).sin() / tau;
+    l + d
+}
+
+fn monotonic(mut t: Vec<f32>) -> Vec<f32> {
+    for i in 1..t.len() {
+        if t[i] < t[i - 1] {
+            t[i] = t[i - 1];
+        }
     }
-    l.clamp(0.0, 1.0)
+    t
+}
+
+fn table(f: impl Fn(f32) -> f32) -> Vec<f32> {
+    monotonic((0..=TONE_N).map(|i| f(i as f32 / TONE_N as f32)).collect())
+}
+
+#[inline]
+fn lookup(t: &[f32], x: f32) -> f32 {
+    if x >= 1.0 {
+        return t[TONE_N] + (x - 1.0);
+    }
+    let x = x.max(0.0) * TONE_N as f32;
+    let i = x as usize;
+    let f = x - i as f32;
+    t[i] + (t[(i + 1).min(TONE_N)] - t[i]) * f
 }
 
 /// A compiled grade. Apply per pixel (`apply`) or to whole RGB buffers (`apply_buffer`).
+///
+/// Stages: Enhance (HSV value curve + saturation) → white balance and exposure (linear light) →
+/// luma-additive tone (black point, shadows, highlights, contrast) → brightness per channel →
+/// saturation and vibrance about luma → gamut compression → 8-bit.
 pub struct Prepared {
-    p: Params,
-    tone: Vec<f32>,
+    /// Enhance: value curve table and saturation gain, when active.
+    enh: Option<(Vec<f32>, f32)>,
+    /// Luma tone table, when any luma-additive control is active.
+    tone: Option<Vec<f32>>,
+    /// Per-channel brightness table, when active.
+    bright: Option<Vec<f32>>,
     /// sRGB byte → linear.
     dec: [f32; 256],
     /// Linear 0…1 → sRGB (interpolated).
     enc: Vec<f32>,
     /// Linear-light gains (white balance × exposure); `None` when neutral.
     gains: Option<[f32; 3]>,
-    sat: f32,
+    /// Saturation × vibrance factor by HSV saturation (interpolated), when either is active.
+    chroma: Option<Vec<f32>>,
 }
 
 impl Prepared {
     fn new(p: &Params) -> Prepared {
-        let mut tone: Vec<f32> = (0..=TONE_N).map(|i| tone(i as f32 / TONE_N as f32, p)).collect();
-        for i in 1..tone.len() {
-            if tone[i] < tone[i - 1] {
-                tone[i] = tone[i - 1];
-            }
-        }
+        let enh = (p.enhance > 0.0).then(|| {
+            let s = p.enhance / ENH_REF;
+            (table(|v| enhance_curve(v, s)), 1.0 + ENH_SAT * s)
+        });
+        let tone_on = p.black_point != 0.0 || p.shadows != 0.0 || p.highlights != 0.0 || p.contrast != 0.0;
+        let tone = tone_on.then(|| table(|l| tone(l, p)));
+        let bright = (p.brightness != 0.0).then(|| {
+            let a = (BR_GAIN * p.brightness).clamp(-BR_GAIN, BR_CAP);
+            table(|c| c + a * c.powf(BR_POW) * (1.0 - c))
+        });
         let mut dec = [0f32; 256];
         for (i, d) in dec.iter_mut().enumerate() {
             *d = srgb_to_linear(i as f32 / 255.0);
         }
         let enc = (0..=ENC_N).map(|i| linear_to_srgb(i as f32 / ENC_N as f32)).collect();
         let gains = if p.temperature != 0.0 || p.tint != 0.0 || p.exposure != 0.0 {
-            // Temperature tilts red against blue, tint moves green; normalised so a grey keeps its
-            // luminance before exposure (±2 stops at ±1).
-            let r = 2f32.powf(0.25 * p.temperature);
-            let b = 2f32.powf(-0.25 * p.temperature);
-            let g = 2f32.powf(-0.20 * p.tint);
-            let y = 0.2126 * r + 0.7152 * g + 0.0722 * b;
             let e = 2f32.powf(2.0 * p.exposure);
-            Some([r / y * e, g / y * e, b / y * e])
+            let g = 2f32.powf(-0.20 * p.tint);
+            Some([2f32.powf(TEMP_R * p.temperature) * e, g * e, 2f32.powf(TEMP_B * p.temperature) * e])
         } else {
             None
         };
-        Prepared { p: *p, tone, dec, enc, gains, sat: 1.0 + p.saturation }
-    }
-
-    #[inline]
-    fn tone_at(&self, l: f32) -> f32 {
-        if l >= 1.0 {
-            // Above white (positive exposure): keep the white end's slope, gamut step clips.
-            return self.tone[TONE_N] + (l - 1.0);
-        }
-        let x = l.max(0.0) * TONE_N as f32;
-        let i = x as usize;
-        let f = x - i as f32;
-        self.tone[i] + (self.tone[(i + 1).min(TONE_N)] - self.tone[i]) * f
+        let chroma = (p.saturation != 0.0 || p.vibrance != 0.0).then(|| {
+            let (sat, v) = (1.0 + p.saturation, p.vibrance);
+            (0..=TONE_N)
+                .map(|i| {
+                    let w = (1.0 - i as f32 / TONE_N as f32).powf(VIB_POW);
+                    let vib = if v >= 0.0 { 1.0 + VIB_GAIN * v * w } else { 1.0 + v * w };
+                    (sat * vib).max(0.0)
+                })
+                .collect()
+        });
+        Prepared { enh, tone, bright, dec, enc, gains, chroma }
     }
 
     #[inline]
@@ -277,45 +327,75 @@ impl Prepared {
         self.enc[i] + (self.enc[(i + 1).min(ENC_N)] - self.enc[i]) * f
     }
 
+    #[inline]
+    fn decode(&self, c: f32) -> f32 {
+        // Exact for 8-bit values; interpolated in between (after Enhance).
+        let x = c.clamp(0.0, 1.0) * 255.0;
+        let i = x as usize;
+        let f = x - i as f32;
+        if i >= 255 { self.dec[255] } else { self.dec[i] + (self.dec[i + 1] - self.dec[i]) * f }
+    }
+
     /// Grade one sRGB pixel; result in 0…1 (sRGB encoded), before quantisation.
     #[inline]
     pub fn apply_f(&self, px: [u8; 3]) -> [f32; 3] {
-        let mut c = match self.gains {
-            Some(g) => [
-                self.encode(self.dec[px[0] as usize] * g[0]),
-                self.encode(self.dec[px[1] as usize] * g[1]),
-                self.encode(self.dec[px[2] as usize] * g[2]),
-            ],
-            None => [px[0] as f32 / 255.0, px[1] as f32 / 255.0, px[2] as f32 / 255.0],
-        };
+        let mut c = [px[0] as f32 / 255.0, px[1] as f32 / 255.0, px[2] as f32 / 255.0];
         let luma = |c: &[f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
-        let l = luma(&c);
-        let l2 = self.tone_at(l);
-        // Chroma follows the tone change gently (square root of the luma ratio) so lifted shadows
-        // don't turn neon and darkened highlights don't turn grey.
-        let k = if l > 1e-4 { (l2 / l).sqrt().clamp(0.6, 1.6) } else { 1.0 };
-        let mut d = [(c[0] - l) * k, (c[1] - l) * k, (c[2] - l) * k];
-        // Saturation and vibrance around the pixel's own luma: greys (d = 0) never change.
-        let max = d[0].max(d[1]).max(d[2]) + l2;
-        let min = d[0].min(d[1]).min(d[2]) + l2;
-        let s0 = if max > 1e-4 { ((max - min) / max).clamp(0.0, 1.0) } else { 0.0 };
-        let v = self.p.vibrance;
-        let vib = if v >= 0.0 { 1.0 + v * (1.0 - s0) * (1.0 - s0) } else { 1.0 + v * (1.0 - 0.5 * s0) };
-        let f = (self.sat * vib).max(0.0);
-        for x in d.iter_mut() {
-            *x *= f;
-        }
-        // Gamut: shrink chroma towards the luma until every channel fits (keeps hue and luma).
-        let l2 = l2.clamp(0.0, 1.0);
-        let mut t = 1.0f32;
-        for x in d {
-            if x > 1e-6 && l2 + x > 1.0 {
-                t = t.min((1.0 - l2) / x);
-            } else if x < -1e-6 && l2 + x < 0.0 {
-                t = t.min(l2 / -x);
+
+        // 1. Enhance: curve on the brightest channel, colours scaled with it and saturated about it.
+        if let Some((curve, k)) = &self.enh {
+            let v = c[0].max(c[1]).max(c[2]);
+            if v > 1e-4 {
+                let v2 = lookup(curve, v);
+                let r = v2 / v * k;
+                for x in c.iter_mut() {
+                    *x = (v2 - (v - *x) * r).max(0.0);
+                }
             }
         }
-        c = [l2 + d[0] * t, l2 + d[1] * t, l2 + d[2] * t];
+        // 2. White balance and exposure in linear light.
+        if let Some(g) = self.gains {
+            for (x, g) in c.iter_mut().zip(g) {
+                *x = self.encode(self.decode(*x) * g);
+            }
+        }
+        // 3. Luma-additive tone: every channel moves by the same amount (colourfulness kept).
+        if let Some(t) = &self.tone {
+            let l = luma(&c);
+            let d = lookup(t, l.clamp(0.0, 1.0)) - l.clamp(0.0, 1.0);
+            for x in c.iter_mut() {
+                *x += d;
+            }
+        }
+        // 4. Brightness per channel.
+        if let Some(t) = &self.bright {
+            for x in c.iter_mut() {
+                *x = lookup(t, *x);
+            }
+        }
+        // 5. Saturation and vibrance about the pixel's luma: greys never change.
+        let l = luma(&c);
+        let mut d = [c[0] - l, c[1] - l, c[2] - l];
+        if let Some(t) = &self.chroma {
+            let max = c[0].max(c[1]).max(c[2]);
+            let min = c[0].min(c[1]).min(c[2]);
+            let s = if max > 1e-4 { ((max - min) / max).clamp(0.0, 1.0) } else { 0.0 };
+            let f = lookup(t, s);
+            for x in d.iter_mut() {
+                *x *= f;
+            }
+        }
+        // 6. Gamut: shrink chroma towards the luma until every channel fits (keeps hue and luma).
+        let l = l.clamp(0.0, 1.0);
+        let mut t = 1.0f32;
+        for x in d {
+            if x > 1e-6 && l + x > 1.0 {
+                t = t.min((1.0 - l) / x);
+            } else if x < -1e-6 && l + x < 0.0 {
+                t = t.min(l / -x);
+            }
+        }
+        c = [l + d[0] * t, l + d[1] * t, l + d[2] * t];
         [c[0].clamp(0.0, 1.0), c[1].clamp(0.0, 1.0), c[2].clamp(0.0, 1.0)]
     }
 
@@ -445,7 +525,7 @@ mod tests {
         let strong = [200u8, 60, 40];
         let gain_muted = chroma(p.apply(muted)) / chroma(muted);
         let gain_strong = chroma(p.apply(strong)) / chroma(strong);
-        assert!(gain_muted > 1.5 && gain_muted > gain_strong + 0.3, "{gain_muted} vs {gain_strong}");
+        assert!(gain_muted > 1.3 && gain_muted > gain_strong + 0.25, "{gain_muted} vs {gain_strong}");
         // Saturation −100 gives grey.
         let bw = with(|g| g.saturation = -100.0).prepare().unwrap();
         let o = bw.apply(strong);
