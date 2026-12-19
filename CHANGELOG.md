@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.3.0] - 2026-12-19
+
 ### Added
 
 - Maintainers can double-click publish.cmd to review and publish a Windows release with Git and Rust. No local GitHub CLI login is required.
