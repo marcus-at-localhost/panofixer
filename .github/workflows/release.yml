@@ -12,14 +12,19 @@ jobs:
     runs-on: windows-2025
     steps:
       - uses: actions/checkout@v4
-      - name: Configure Rust and MinGW
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          install: mingw-w64-x86_64-binutils
+      - name: Locate MinGW
+        shell: msys2 {0}
         run: |
-          $bin = 'C:\msys64\mingw64\bin'
-          if (!(Test-Path "$bin\dlltool.exe") -or !(Test-Path "$bin\as.exe")) {
-            throw 'Missing MinGW binutils'
-          }
-          $bin >> $env:GITHUB_PATH
-          "RUSTFLAGS=-C dlltool=$bin\dlltool.exe" >> $env:GITHUB_ENV
+          test -x /mingw64/bin/as.exe
+          test -x /mingw64/bin/dlltool.exe
+          cygpath -w /mingw64/bin >> "$GITHUB_PATH"
+          echo "RUSTFLAGS=-C dlltool=$(cygpath -m /mingw64/bin/dlltool.exe)" >> "$GITHUB_ENV"
+      - name: Configure Rust
+        run: |
           rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
           rustup override set stable-x86_64-pc-windows-gnu
       - name: Check release version
