@@ -10,6 +10,7 @@ mod jpeg;
 mod quality;
 mod render;
 mod streetview;
+mod svmark;
 mod theme;
 
 use eframe::egui;

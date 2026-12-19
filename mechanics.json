@@ -373,6 +373,12 @@
    "source": "src/exif.rs PhotoInfo::taken_rfc3339"
   },
   {
+   "name": "Street View ID saved in photo",
+   "group": "publishing",
+   "value": "XMP Pano360SV:PhotoId, ShareLink, PublishedAt (UTC); image data unchanged",
+   "source": "src/svmark.rs write_file"
+  },
+  {
    "name": "publish needs confirmation",
    "group": "publishing",
    "value": true,

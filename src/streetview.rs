@@ -6,7 +6,9 @@
 //! - Client and refresh token live in %APPDATA%\Pano360\google-account.json (private per user),
 //!   never next to the photos or in the program folder.
 //! - Upload: photo:startUpload → raw bytes to the upload URL → photo (pose + capture time).
+//! - Afterwards the returned photo ID is written into the file's XMP (see svmark.rs).
 
+use crate::svmark::Marker;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -123,7 +125,8 @@ pub fn now_secs() -> u64 {
 pub enum Msg {
     Progress(String),
     SignedIn(Account),
-    Published(Published),
+    /// The upload worked; the second part says whether the ID was written into the file.
+    Published(Published, Result<Marker, String>),
     Failed(String),
 }
 
@@ -373,7 +376,7 @@ pub fn photo_body(upload_url: &str, pose: &Pose) -> serde_json::Value {
     body
 }
 
-pub fn publish(account: &Account, file: PathBuf, pose: Pose, tx: &Sender<Msg>) -> Result<Published, String> {
+pub fn publish(account: &Account, file: PathBuf, pose: Pose, backup: bool, tx: &Sender<Msg>) -> Result<(Published, Result<Marker, String>), String> {
     let bytes = std::fs::read(&file).map_err(|e| format!("Could not read the file: {e}"))?;
     let agent = agent()?;
     let _ = tx.send(Msg::Progress("Connecting to Google…".into()));
@@ -408,15 +411,30 @@ pub fn publish(account: &Account, file: PathBuf, pose: Pose, tx: &Sender<Msg>) -
         .map_err(google_error)?
         .into_json()
         .map_err(|e| e.to_string())?;
-    let published = Published {
+    let mut published = Published {
         file: file.display().to_string(),
         size: bytes.len() as u64,
         photo_id: photo["photoId"]["id"].as_str().unwrap_or_default().to_string(),
         share_link: photo["shareLink"].as_str().unwrap_or_default().to_string(),
         at: now_secs(),
     };
+    // Mark the file itself (lossless metadata write), so it is recognised later anywhere.
+    let marker = if published.photo_id.is_empty() {
+        Err("Google sent no photo ID.".to_string())
+    } else {
+        let _ = tx.send(Msg::Progress("Saving the Street View ID into the photo…".into()));
+        let m = Marker {
+            photo_id: published.photo_id.clone(),
+            share_link: published.share_link.clone(),
+            published_at: crate::svmark::rfc3339_utc(published.at),
+        };
+        crate::svmark::write_file(&file, &m, backup).map(|size| {
+            published.size = size;
+            m
+        })
+    };
     add_history(published.clone());
-    Ok(published)
+    Ok((published, marker))
 }
 
 /// Run sign-in or publishing on a worker thread and report through `tx`.
@@ -431,10 +449,10 @@ pub fn spawn_sign_in(account: Account, cancel: Arc<AtomicBool>, tx: Sender<Msg>,
     });
 }
 
-pub fn spawn_publish(account: Account, file: PathBuf, pose: Pose, tx: Sender<Msg>, ctx: eframe::egui::Context) {
+pub fn spawn_publish(account: Account, file: PathBuf, pose: Pose, backup: bool, tx: Sender<Msg>, ctx: eframe::egui::Context) {
     std::thread::spawn(move || {
-        let msg = match publish(&account, file, pose, &tx) {
-            Ok(p) => Msg::Published(p),
+        let msg = match publish(&account, file, pose, backup, &tx) {
+            Ok((p, marker)) => Msg::Published(p, marker),
             Err(e) => Msg::Failed(e),
         };
         let _ = tx.send(msg);

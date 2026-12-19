@@ -5,6 +5,7 @@ use crate::quality::{self, EncodeChoice, SourceInfo};
 use crate::render::{self, Level, Pano, Placement};
 use crate::streetview::{self as sv, Account, Published};
 use crate::exif::{self, PhotoInfo};
+use crate::svmark;
 use crate::theme::{self, ACCENT, BAD, BG, BORDER, OK, TEXT, WARN, WEAK};
 use eframe::egui::{
     self, Align, Align2, Color32, ColorImage, CornerRadius, FontId, Key, Layout, Margin, Pos2, Rect, RichText, Sense,
@@ -230,6 +231,8 @@ struct Doc {
     src_info: SourceInfo,
     /// GPS, direction and capture time (for Street View).
     photo: PhotoInfo,
+    /// Street View photo ID stored in the file after an earlier upload.
+    sv_mark: Option<svmark::Marker>,
 }
 
 impl Doc {
@@ -372,7 +375,8 @@ fn load(path: PathBuf) -> Result<Doc, String> {
     let pano = Pano::new(Level { w: w as usize, h: h as usize, rgb: img.into_raw() }, placement);
     let src_info = SourceInfo::read(&jpeg);
     let photo = exif::read(&jpeg, xmp.as_deref());
-    Ok(Doc { path, file_size: bytes.len() as u64, jpeg, xmp, found, pano: Arc::new(pano), w, h, src_info, photo })
+    let sv_mark = svmark::read(xmp.as_deref());
+    Ok(Doc { path, file_size: bytes.len() as u64, jpeg, xmp, found, pano: Arc::new(pano), w, h, src_info, photo, sv_mark })
 }
 
 struct SaveTask {
@@ -415,7 +419,7 @@ fn save(t: SaveTask) -> Result<PathBuf, String> {
 }
 
 /// Write to a temporary file next to `target`, then replace `target` with it.
-fn write_atomic(target: &Path, bytes: &[u8]) -> Result<(), String> {
+pub(crate) fn write_atomic(target: &Path, bytes: &[u8]) -> Result<(), String> {
     let mut tmp = target.to_path_buf().into_os_string();
     tmp.push(".pano360-tmp");
     let tmp = PathBuf::from(tmp);
@@ -1483,8 +1487,15 @@ impl App {
             c.push((Check::Block, "Unsaved changes".into(), "The file on disk is uploaded – save first.".into()));
         }
         let path = doc.path.display().to_string();
-        if let Some(p) = self.sv.history.iter().rev().find(|p| p.file == path && p.size == doc.file_size) {
-            c.push((Check::Warn, "Already published".into(), format!("This file was uploaded before (photo {}).", p.photo_id)));
+        if let Some(m) = &doc.sv_mark {
+            let when = m.published_at.get(..10).map(|d| format!(" on {d}")).unwrap_or_default();
+            c.push((
+                Check::Warn,
+                "Already on Street View".into(),
+                format!("Published{when} (ID {}). Publishing again creates a second copy.", m.photo_id),
+            ));
+        } else if let Some(p) = self.sv.history.iter().rev().find(|p| p.file == path && p.size == doc.file_size) {
+            c.push((Check::Warn, "Already on Street View".into(), format!("This file was uploaded before (ID {}).", p.photo_id)));
         }
         c
     }
@@ -1507,12 +1518,29 @@ impl App {
                     done = true;
                     self.toast(ctx, format!("{} Google account connected", ic::CHECK_CIRCLE), false);
                 }
-                sv::Msg::Published(p) => {
+                sv::Msg::Published(p, marker) => {
                     self.sv.error = None;
+                    done = true;
+                    match marker {
+                        Ok(m) => {
+                            // Keep the open photo in step with the file on disk (metadata only).
+                            if let Some(doc) = self.doc.as_mut().filter(|d| d.path.display().to_string() == p.file) {
+                                let xmp = svmark::write(doc.xmp.as_deref(), &m);
+                                if doc.jpeg.set_xmp(Some(&xmp)).is_ok() {
+                                    doc.xmp = Some(xmp);
+                                    doc.file_size = p.size;
+                                    doc.sv_mark = Some(m);
+                                }
+                            }
+                            self.toast(ctx, format!("{} Published – Street View ID saved in the photo", ic::CHECK_CIRCLE), false);
+                        }
+                        Err(e) => {
+                            self.sv.error = Some(format!("Published, but the Street View ID could not be saved in the photo: {e}"));
+                            self.toast(ctx, format!("{} Published to Street View", ic::CHECK_CIRCLE), false);
+                        }
+                    }
                     self.sv.history.push(p.clone());
                     self.sv.result = Some(p);
-                    done = true;
-                    self.toast(ctx, format!("{} Published to Street View", ic::CHECK_CIRCLE), false);
                 }
                 sv::Msg::Failed(e) => {
                     self.sv.error = Some(e);
@@ -1559,7 +1587,7 @@ impl App {
         self.sv.error = None;
         self.sv.result = None;
         self.sv.progress = "Starting…".into();
-        sv::spawn_publish(self.sv.account.clone(), doc.path.clone(), pose, tx, ctx.clone());
+        sv::spawn_publish(self.sv.account.clone(), doc.path.clone(), pose, self.settings.keep_backup, tx, ctx.clone());
         self.sv.rx = Some(rx);
     }
 
@@ -1674,14 +1702,38 @@ impl App {
                 if let Some(e) = &self.sv.error {
                     ui.add(egui::Label::new(RichText::new(format!("{} {e}", ic::WARNING_CIRCLE)).size(12.5).color(BAD)).wrap());
                 }
-                if let Some(p) = self.sv.result.clone() {
+                let mark = self.doc.as_ref().and_then(|d| d.sv_mark.clone());
+                let fresh = self.sv.result.clone();
+                if fresh.is_some() || mark.is_some() {
+                    let (id, link) = match (&mark, &fresh) {
+                        (Some(m), _) => (m.photo_id.clone(), m.share_link.clone()),
+                        (None, Some(p)) => (p.photo_id.clone(), p.share_link.clone()),
+                        _ => unreachable!(),
+                    };
                     ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(format!("{} Published", ic::CHECK_CIRCLE)).size(12.5).color(OK));
-                        if !p.share_link.is_empty() && ui.link(RichText::new("Open in Google Maps").size(12.5)).clicked() {
-                            let _ = open::that(&p.share_link);
+                        let title = if fresh.is_some() { "Published" } else { "On Street View" };
+                        ui.label(RichText::new(format!("{} {title}", ic::CHECK_CIRCLE)).size(12.5).color(OK));
+                        if !link.is_empty() && ui.link(RichText::new("Open in Google Maps").size(12.5)).clicked() {
+                            let _ = open::that(&link);
                         }
                     });
-                    theme::hint(ui, "Google reviews new photos; it can take a while until they show on the map.");
+                    if !id.is_empty() {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let short = if id.chars().count() > 26 { format!("{}…", id.chars().take(26).collect::<String>()) } else { id.clone() };
+                            ui.label(RichText::new(format!("ID {short}")).size(12.0).color(WEAK).monospace()).on_hover_text(&id);
+                            let b = egui::Button::new(RichText::new(ic::COPY).size(13.0).color(ACCENT)).frame_when_inactive(false).min_size(Vec2::new(22.0, 22.0));
+                            if ui.add(b).on_hover_text("Copy the Street View photo ID").clicked() {
+                                ui.ctx().copy_text(id.clone());
+                            }
+                        });
+                        if mark.is_some() {
+                            theme::hint(ui, "The ID is stored in the photo's metadata, so Pano360 recognises it even after renaming or moving.");
+                        }
+                    }
+                    if fresh.is_some() {
+                        theme::hint(ui, "Google reviews new photos; it can take a while until they show on the map.");
+                    }
                 }
             },
         );
@@ -1848,6 +1900,7 @@ impl App {
             });
             ui.add_space(6.0);
             theme::hint(ui, "The photo becomes public on Google Maps under your Google account. You can remove it later in Google Maps (Contribute → Photos).");
+            theme::hint(ui, "Afterwards the Street View ID is saved into the photo's metadata (image data untouched).");
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -3122,7 +3175,34 @@ impl App {
                         if !unsaved {
                             return Err("unsaved changes not reported".into());
                         }
-                        Ok(format!("GPS {lat:.4}, {lng:.4}, heading and date read; blocks on missing tags and unsaved changes; no upload without sign-in"))
+                        // The ID Google returns is written into a copy of the photo (as after an upload).
+                        let doc = self.doc.as_ref().ok_or("no photo")?;
+                        let copy = std::env::temp_dir().join("pano360-auto").join("pano360-svmark.jpg");
+                        std::fs::copy(&doc.path, &copy).map_err(|e| e.to_string())?;
+                        let m = svmark::Marker {
+                            photo_id: "CAoSSelfTestPhotoId".into(),
+                            share_link: "https://www.google.com/maps/@?api=1&map_action=pano&pano=CAoSSelfTest".into(),
+                            published_at: svmark::rfc3339_utc(1_798_000_000),
+                        };
+                        svmark::write_file(&copy, &m, false)?;
+                        let marked = load(copy.clone())?;
+                        let _ = std::fs::remove_file(&copy);
+                        if marked.sv_mark.as_ref() != Some(&m) {
+                            return Err("Street View ID not read back from the file".into());
+                        }
+                        if marked.jpeg.rest != doc.jpeg.rest || marked.photo.gps != doc.photo.gps {
+                            return Err("writing the Street View ID changed image data or EXIF".into());
+                        }
+                        if !marked.xmp.as_deref().unwrap_or("").contains("xmp:Rating=\"4\"") {
+                            return Err("writing the Street View ID dropped other XMP tags".into());
+                        }
+                        let orig = self.doc.replace(marked);
+                        let flagged = self.sv_checks().iter().any(|c| c.0 == Check::Warn && c.1 == "Already on Street View");
+                        self.doc = orig;
+                        if !flagged {
+                            return Err("published photo not recognised from its metadata".into());
+                        }
+                        Ok(format!("GPS {lat:.4}, {lng:.4}, heading and date read; blocks on missing tags and unsaved changes; no upload without sign-in; Street View ID saved into the file losslessly and recognised"))
                     })();
                     a.record("street view checks", sv_res.is_ok(), sv_res.unwrap_or_else(|e| e));
                     self.settings = Settings::default();

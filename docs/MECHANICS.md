@@ -77,6 +77,8 @@ editing and saving. There is no external original to measure: every value comes 
 | Heading sent | PoseHeadingDegrees, else EXIF GPSImgDirection | `App::sv_heading` |
 | Capture time without UTC offset | treated as UTC | `PhotoInfo::taken_rfc3339` |
 | Blocks publishing | missing/incomplete 360° tags, no GPS, unsaved changes, not signed in | `App::sv_checks` |
+| After upload | photo ID, share link, UTC time written to XMP (`Pano360SV:*`), lossless, `.bak` per setting | `svmark::write_file` |
+| Already-published warning | XMP marker in the file, else history entry with same path and size | `App::sv_checks` |
 
 ## Keys
 

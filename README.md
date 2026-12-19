@@ -86,8 +86,15 @@ under **Connect Google account…**):
    opens Google's sign-in; allow access and return to Pano360.
 
 The client and the sign-in are stored only on your PC in `%APPDATA%\Pano360\google-account.json`; **Sign out**
-deletes the sign-in there and revokes it at Google. Uploaded photos are listed in
-`%APPDATA%\Pano360\streetview-history.json`, so the panel warns before the same file is published twice. Google
+deletes the sign-in there and revokes it at Google.
+
+After a successful upload Pano360 writes the Street View photo ID into the photo itself, as a metadata-only
+change (image data byte for byte, `.bak` backup per the save setting). The values live in the XMP packet next to the
+360° tags, namespace `http://ns.pano360.app/streetview/1.0/` (`Pano360SV:PhotoId`, `Pano360SV:ShareLink`,
+`Pano360SV:PublishedAt` in UTC); EXIF has no field for an external photo ID. ExifTool shows them with
+`exiftool -XMP:all photo.jpg`. When such a photo is opened, the Street View section shows "On Street View" with the
+Google Maps link and warns before a second upload. Uploads are also listed in
+`%APPDATA%\Pano360\streetview-history.json` as a fallback. Google
 reviews new photos, so they can take a while to appear on the map; remove them in Google Maps under
 Contribute → Photos.
 
@@ -142,7 +149,8 @@ Automated checks (they open the window without focus, behind other windows, and 
   tiny planet export into
   `%TEMP%\pano360-auto-out` and verifies each one: image data untouched / compression reused / columns shifted /
   rating and comment kept. It also checks the Street View list for the demo photo (GPS, heading and date read;
-  missing tags and unsaved changes block publishing). Results go to the JSON file.
+  missing tags and unsaved changes block publishing) and writes a sample Street View ID into a copy of the demo
+  (read back, image data and other tags unchanged, photo recognised as published). Results go to the JSON file.
 
 Without a file both use a generated demo panorama in `%TEMP%\pano360-auto`. All numbers behind the viewer and
 editor are listed in the [mechanics reference](docs/MECHANICS.md).

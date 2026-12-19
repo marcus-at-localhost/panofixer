@@ -5,6 +5,7 @@
 ### Added
 
 - **Publish to Google Street View** from the new Street View section: it reads the photo's GPS position, compass heading and capture date, shows what is missing, and uploads after a confirmation. Sign-in happens in your browser with your own Google Cloud project; the one-time setup is explained step by step in the app.
+- After publishing, the **Street View photo ID** and Google Maps link are saved into the photo's own metadata (XMP, image data untouched). Pano360 then shows "On Street View" with the link for that photo – even after renaming or moving it – and warns before publishing it a second time.
 
 ### Changed
 
