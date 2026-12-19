@@ -38,6 +38,11 @@ pub fn apply(ctx: &egui::Context) {
         s.slider_width = 150.0;
         s.window_margin = Margin::same(16);
 
+        // Desktop-app behaviour: labels and headings are not selectable text, and everything
+        // clickable shows the pointing hand.
+        style.interaction.selectable_labels = false;
+        style.visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
+
         let v = &mut style.visuals;
         *v = egui::Visuals::dark();
         v.panel_fill = PANEL;
@@ -170,10 +175,48 @@ pub fn secondary(ui: &mut Ui, enabled: bool, text: impl Into<String>, width: f32
     ui.add_enabled(enabled, btn)
 }
 
-/// Borderless icon button with tooltip.
+/// Height of every toolbar control (icon buttons, toggles, drop-downs), so rows line up.
+pub const TOOL_H: f32 = 30.0;
+
+/// Borderless icon button with tooltip; shows a background only on hover.
 pub fn icon_button(ui: &mut Ui, enabled: bool, icon: &str, tip: &str) -> Response {
-    let btn = egui::Button::new(RichText::new(icon).size(18.0)).frame(false).min_size(Vec2::new(32.0, 30.0));
+    tool_toggle(ui, enabled, icon, false, tip)
+}
+
+/// Icon button that can be switched on: when on, the icon turns accent blue on a faint
+/// accent background (same size and shape as the plain icon buttons).
+pub fn tool_toggle(ui: &mut Ui, enabled: bool, icon: &str, on: bool, tip: &str) -> Response {
+    let btn = egui::Button::new(RichText::new(icon).size(17.0).color(if on { ACCENT } else { TEXT }))
+        .fill(if on { ACCENT.gamma_multiply(0.18) } else { Color32::TRANSPARENT })
+        .frame_when_inactive(on)
+        .corner_radius(7)
+        .min_size(Vec2::new(TOOL_H, TOOL_H));
     ui.add_enabled(enabled, btn).on_hover_text(tip)
+}
+
+/// Text button styled like the icon buttons, for drop-downs in toolbars.
+pub fn tool_text(ui: &mut Ui, enabled: bool, text: &str, tip: &str) -> Response {
+    let btn = egui::Button::new(RichText::new(text).size(13.0).color(TEXT))
+        .fill(Color32::TRANSPARENT)
+        .frame_when_inactive(false)
+        .corner_radius(7)
+        .min_size(Vec2::new(0.0, TOOL_H));
+    ui.add_enabled(enabled, btn).on_hover_text(tip)
+}
+
+/// Framed text button for the top bar, same height as the icon buttons next to it.
+pub fn bar_button(ui: &mut Ui, enabled: bool, text: &str) -> Response {
+    let btn = egui::Button::new(RichText::new(text).size(13.5).color(TEXT)).corner_radius(7).min_size(Vec2::new(0.0, TOOL_H));
+    ui.add_enabled(enabled, btn)
+}
+
+/// Thin vertical divider between toolbar groups.
+pub fn tool_divider(ui: &mut Ui) {
+    let (rect, _) = ui.allocate_exact_size(Vec2::new(9.0, TOOL_H), egui::Sense::hover());
+    ui.painter().line_segment(
+        [egui::pos2(rect.center().x, rect.top() + 7.0), egui::pos2(rect.center().x, rect.bottom() - 7.0)],
+        Stroke::new(1.0, BORDER),
+    );
 }
 
 pub fn hint(ui: &mut Ui, text: &str) {

@@ -259,6 +259,8 @@ pub struct App {
     export: Option<ExportDialog>,
     last_export: Option<Result<PathBuf, String>>,
     fullscreen: bool,
+    /// Where the viewer toolbar was drawn last frame (keeps the view from reacting under it).
+    toolbar_rect: Rect,
     velocity: Vec2,
     last_interaction: f64,
     e_yaw: f32,
@@ -417,6 +419,7 @@ impl App {
             export: None,
             last_export: None,
             fullscreen: false,
+            toolbar_rect: Rect::NOTHING,
             velocity: Vec2::ZERO,
             last_interaction: 0.0,
             e_yaw: 0.0,
@@ -968,7 +971,7 @@ impl App {
             ui.label(RichText::new(ic::GLOBE_HEMISPHERE_WEST).size(22.0).color(ACCENT));
             ui.label(RichText::new("Pano360").size(16.0).strong().color(TEXT));
             ui.add_space(10.0);
-            if theme::secondary(ui, !self.busy(), format!("{}  Open", ic::FOLDER_OPEN), 0.0)
+            if theme::bar_button(ui, !self.busy(), &format!("{}  Open", ic::FOLDER_OPEN))
                 .on_hover_text("Open a JPEG (Ctrl+O)")
                 .clicked()
             {
@@ -999,15 +1002,11 @@ impl App {
                 ui.add_space(6.0);
                 let has = self.doc.is_some();
                 let panel_tip = if self.settings.show_panel { "Hide the side panel" } else { "Show the side panel" };
-                let panel = egui::Button::new(RichText::new(ic::SIDEBAR_SIMPLE).size(18.0))
-                    .selected(self.settings.show_panel)
-                    .frame(self.settings.show_panel)
-                    .min_size(Vec2::new(32.0, 30.0));
-                if ui.add(panel).on_hover_text(panel_tip).clicked() {
+                if theme::tool_toggle(ui, true, ic::SIDEBAR_SIMPLE, self.settings.show_panel, panel_tip).clicked() {
                     self.settings.show_panel = !self.settings.show_panel;
                 }
                 ui.add_space(4.0);
-                if theme::secondary(ui, has && !self.busy(), format!("{}  Export", ic::EXPORT), 0.0)
+                if theme::bar_button(ui, has && !self.busy(), &format!("{}  Export", ic::EXPORT))
                     .on_hover_text("Export the current view as a flat photo, or the 360° image as a copy (Ctrl+E)")
                     .clicked()
                 {
@@ -1019,11 +1018,7 @@ impl App {
                     self.reset_view();
                 }
                 let tip = if self.settings.show_grid { "Hide horizon guides (G)" } else { "Show horizon guides (G)" };
-                let grid = egui::Button::new(RichText::new(ic::GRID_FOUR).size(18.0))
-                    .selected(self.settings.show_grid)
-                    .frame(self.settings.show_grid)
-                    .min_size(Vec2::new(32.0, 30.0));
-                if ui.add_enabled(has, grid).on_hover_text(tip).clicked() {
+                if theme::tool_toggle(ui, has, ic::GRID_FOUR, self.settings.show_grid, tip).clicked() {
                     self.settings.show_grid = !self.settings.show_grid;
                 }
                 ui.add_space(6.0);
@@ -1042,7 +1037,7 @@ impl App {
                             )
                             .fill(if on { ACCENT } else { Color32::TRANSPARENT })
                             .corner_radius(7)
-                            .min_size(Vec2::new(74.0, 26.0));
+                            .min_size(Vec2::new(74.0, theme::TOOL_H - 6.0));
                             if ui.add_enabled(has, btn).on_hover_text(tip).clicked() {
                                 self.mode = mode;
                             }
@@ -1257,7 +1252,8 @@ impl App {
                 theme::hint(ui, "Viewing direction");
                 egui::Grid::new("view_dir").num_columns(4).spacing([6.0, 6.0]).show(ui, |ui| {
                     let val = |ui: &mut Ui, icon: &str, tip: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>| {
-                        ui.label(RichText::new(icon).size(16.0).color(WEAK)).on_hover_text(tip);
+                        let name = tip.split(' ').next().unwrap_or("");
+                        ui.label(RichText::new(format!("{icon} {name}")).size(13.0).color(WEAK)).on_hover_text(tip);
                         ui.add(
                             egui::DragValue::new(v)
                                 .range(range)
@@ -1267,8 +1263,8 @@ impl App {
                         )
                         .on_hover_text(format!("{tip} – drag or type a value"));
                     };
-                    val(ui, ic::ARROWS_LEFT_RIGHT, "Pan (heading)", &mut self.yaw, -180.0..=180.0);
-                    val(ui, ic::ARROW_ARC_RIGHT, "Rotate the picture (view only, not saved into the image)", &mut self.view_roll, -180.0..=180.0);
+                    val(ui, ic::ARROWS_LEFT_RIGHT, "Pan – heading", &mut self.yaw, -180.0..=180.0);
+                    val(ui, ic::ARROW_ARC_RIGHT, "Rotate – turns the picture around the viewing axis (view only, not saved into the image)", &mut self.view_roll, -180.0..=180.0);
                     ui.end_row();
                     val(ui, ic::ARROWS_DOWN_UP, "Tilt", &mut self.pitch, -89.9..=89.9);
                     ui.end_row();
@@ -1295,8 +1291,10 @@ impl App {
                 });
                 let slider = |ui: &mut Ui, icon: &str, label: &str, tip: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>, deg: bool| {
                     ui.horizontal(|ui| {
-                        ui.label(RichText::new(icon).size(16.0).color(WEAK)).on_hover_text(tip);
-                        ui.add_sized(Vec2::new(70.0, 20.0), egui::Label::new(RichText::new(label).size(13.0)));
+                        ui.allocate_ui_with_layout(Vec2::new(112.0, 20.0), Layout::left_to_right(Align::Center), |ui| {
+                            ui.set_min_width(112.0);
+                            ui.label(RichText::new(format!("{icon} {label}")).size(13.0).color(WEAK)).on_hover_text(tip);
+                        });
                         ui.spacing_mut().slider_width = (ui.available_width() - 70.0).max(60.0);
                         let s = egui::Slider::new(v, range);
                         let s = if deg { s.fixed_decimals(0).suffix("°") } else { s.fixed_decimals(2) };
@@ -1322,7 +1320,7 @@ impl App {
                 ui.horizontal(|ui| {
                     theme::hint(ui, "Frame");
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        self.aspect_menu(ui);
+                        self.aspect_menu(ui, false);
                     });
                 });
                 let full = ui.available_width();
@@ -1349,31 +1347,47 @@ impl App {
         }
     }
 
-    /// Drop-down with the frame shapes (Free, 1:1, 9:16 …), as in the viewer toolbar.
-    fn aspect_menu(&mut self, ui: &mut Ui) {
+    /// Drop-down with the frame shapes (Free, 1:1, 9:16 …). `in_toolbar`: borderless and opening
+    /// upwards (viewer toolbar); otherwise a field-like button opening downwards (panel, dialog).
+    fn aspect_menu(&mut self, ui: &mut Ui, in_toolbar: bool) {
         let current = self.settings.aspect;
-        let label = format!("{} {}  {}", ic::CROP, current.label(), ic::CARET_DOWN);
-        ui.menu_button(RichText::new(label).size(13.0), |ui| {
-            ui.set_min_width(130.0);
+        let label = format!("{}  {}  {}", ic::CROP, current.label(), ic::CARET_DOWN);
+        let tip = "Frame of the view and of exported photos";
+        let resp = if in_toolbar {
+            theme::tool_text(ui, true, &label, tip)
+        } else {
+            let btn = egui::Button::new(RichText::new(&label).size(13.0).color(TEXT))
+                .corner_radius(7)
+                .min_size(Vec2::new(96.0, theme::TOOL_H));
+            ui.add(btn).on_hover_text(tip)
+        };
+        let align = if in_toolbar { egui::RectAlign::TOP_END } else { egui::RectAlign::BOTTOM_END };
+        egui::Popup::menu(&resp).align(align).gap(4.0).show(|ui| {
+            ui.spacing_mut().item_spacing.y = 2.0;
             for a in Aspect::ALL {
                 let on = a == self.settings.aspect;
-                let resp = ui
-                    .horizontal(|ui| {
-                        ui.label(RichText::new(if on { ic::CHECK } else { " " }).size(13.0).color(ACCENT));
-                        let r = ui.add(egui::Button::selectable(on, RichText::new(a.label()).size(13.0)).min_size(Vec2::new(70.0, 22.0)));
-                        a.paint_icon(ui, if on { ACCENT } else { WEAK });
-                        r
-                    })
-                    .inner;
-                if resp.clicked() {
+                // One full-width row per entry: check mark, name, frame shape.
+                let (row, r) = ui.allocate_exact_size(Vec2::new(150.0, 28.0), Sense::click());
+                if r.hovered() {
+                    ui.painter().rect_filled(row, CornerRadius::same(6), Color32::from_rgb(56, 63, 76));
+                }
+                let p = ui.painter();
+                if on {
+                    p.text(row.left_center() + Vec2::new(14.0, 0.0), Align2::CENTER_CENTER, ic::CHECK, FontId::proportional(13.0), ACCENT);
+                }
+                p.text(row.left_center() + Vec2::new(30.0, 0.0), Align2::LEFT_CENTER, a.label(), FontId::proportional(13.0), if on { ACCENT } else { TEXT });
+                let mut icon_ui = ui.new_child(
+                    egui::UiBuilder::new()
+                        .max_rect(Rect::from_center_size(row.right_center() - Vec2::new(18.0, 0.0), Vec2::new(18.0, 14.0))),
+                );
+                a.paint_icon(&mut icon_ui, if on { ACCENT } else { WEAK });
+                if r.clicked() {
                     self.settings.aspect = a;
                     self.mode = Mode::Sphere;
                     ui.close();
                 }
             }
-        })
-        .response
-        .on_hover_text("Frame of the view and of exported photos");
+        });
     }
 
     fn metadata_card(&mut self, ui: &mut Ui, status: Status, problems: &[String], found_any: bool) {
@@ -1635,6 +1649,7 @@ impl App {
             match self.mode {
                 Mode::Sphere => {
                     let frame = self.frame_rect(rect);
+                    let over_toolbar = ctx.pointer_hover_pos().map(|p| self.toolbar_rect.contains(p)).unwrap_or(false);
                     // Lens distortion magnifies the center, so drag a little faster to keep it under the cursor.
                     let deg_per_pt = self.fov / frame.width().max(1.0) * (1.0 + self.dist);
                     if resp.drag_started() {
@@ -1651,7 +1666,7 @@ impl App {
                         self.last_interaction = now;
                         ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
                     } else {
-                        if resp.hovered() {
+                        if resp.hovered() && !over_toolbar {
                             ctx.set_cursor_icon(egui::CursorIcon::Grab);
                         }
                         if self.velocity.length() > 2.0 {
@@ -1664,7 +1679,7 @@ impl App {
                             self.velocity = Vec2::ZERO;
                         }
                     }
-                    if resp.hovered() {
+                    if resp.hovered() && !over_toolbar {
                         let (scroll, zoom) = ctx.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
                         if scroll != 0.0 || zoom != 1.0 {
                             self.zoom((-scroll * 0.0015).exp() / zoom);
@@ -1941,33 +1956,40 @@ impl App {
     }
 
     /// Small floating toolbar in the viewer's bottom-right corner: frame, guides, export, full screen.
+    /// All controls share one height (theme::TOOL_H) and one hover style.
     fn view_toolbar(&mut self, ui: &mut Ui, area: Rect) {
-        let size = Vec2::new(250.0, 40.0);
-        let r = Rect::from_min_size(area.max - size - Vec2::new(12.0, 12.0), size);
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(Layout::right_to_left(Align::Center)));
-        let ui = &mut child;
+        let ctx = ui.ctx().clone();
+        // Its own layer above the view: the view below gets no hover, drag or scroll from it.
+        let shown = egui::Area::new(egui::Id::unique("viewer_toolbar"))
+            .order(egui::Order::Middle)
+            .pivot(Align2::RIGHT_BOTTOM)
+            .fixed_pos(area.max - Vec2::new(12.0, 12.0))
+            .constrain_to(area)
+            .show(&ctx, |ui| self.toolbar_contents(ui));
+        self.toolbar_rect = shown.response.rect;
+    }
+
+    fn toolbar_contents(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         egui::Frame::new()
-            .fill(theme::PANEL.gamma_multiply(0.92))
+            .fill(theme::PANEL.gamma_multiply(0.94))
             .stroke(Stroke::new(1.0, BORDER))
             .corner_radius(10)
-            .inner_margin(Margin::symmetric(6, 3))
+            .inner_margin(Margin::same(4))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 2.0;
-                    self.aspect_menu(ui);
-                    let grid = egui::Button::new(RichText::new(ic::GRID_FOUR).size(17.0))
-                        .selected(self.settings.show_grid)
-                        .frame(self.settings.show_grid)
-                        .min_size(Vec2::new(30.0, 28.0));
-                    if ui.add(grid).on_hover_text("Horizon guides (G)").clicked() {
+                    self.aspect_menu(ui, true);
+                    theme::tool_divider(ui);
+                    let tip = if self.settings.show_grid { "Hide horizon guides (G)" } else { "Show horizon guides (G)" };
+                    if theme::tool_toggle(ui, true, ic::GRID_FOUR, self.settings.show_grid, tip).clicked() {
                         self.settings.show_grid = !self.settings.show_grid;
                     }
                     if theme::icon_button(ui, !self.busy(), ic::EXPORT, "Export this view… (Ctrl+E)").clicked() {
                         self.open_export_dialog();
                     }
                     let (icon, tip) = if self.fullscreen { (ic::CORNERS_IN, "Leave full screen (F11)") } else { (ic::CORNERS_OUT, "Full screen (F11)") };
-                    if theme::icon_button(ui, true, icon, tip).clicked() {
+                    if theme::tool_toggle(ui, true, icon, self.fullscreen, tip).clicked() {
                         self.toggle_fullscreen(&ctx);
                     }
                 });
@@ -2042,7 +2064,7 @@ impl App {
                 let ratio = self.export_ratio(d.free_ratio);
                 row(ui, "Frame", &mut |ui| {
                     let before = self.settings.aspect;
-                    self.aspect_menu(ui);
+                    self.aspect_menu(ui, false);
                     if self.settings.aspect != before {
                         let r = self.export_ratio(d.free_ratio);
                         let long = d.w.max(d.h);
