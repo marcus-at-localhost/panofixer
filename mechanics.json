@@ -187,6 +187,19 @@
    "source": "src/jpeg.rs MAX_SEGMENT_PAYLOAD"
   },
   {
+   "name": "undo / redo keys",
+   "group": "controls",
+   "value": "Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z)",
+   "source": "src/app.rs App::handle_global_input"
+  },
+  {
+   "name": "undo history length",
+   "group": "editing",
+   "value": 100,
+   "unit": "steps",
+   "source": "src/app.rs HISTORY_MAX"
+  },
+  {
    "name": "toggle flat view key",
    "group": "controls",
    "value": "F",

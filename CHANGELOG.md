@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added
+
+- **Undo and redo** with Ctrl+Z and Ctrl+Y (also Ctrl+Shift+Z and two arrow buttons in the save section). Each slider drag or typed value is one step; up to 100 steps per photo. "Undo all" is now "Discard all" and can itself be undone.
+- Right-click menus on input fields: **Cut / Copy / Paste / Select all** for text, **Copy value / Paste value** for numbers.
+
+### Fixed
+
+- Copy and paste in input fields now use the Windows clipboard. Before, Ctrl+C / Ctrl+V only worked inside Pano360, so a Client ID or file name copied from the browser could not be pasted.
+
 ## [0.2.0] - 2026-12-19
 
 Publish geotagged panoramas to Google Street View. Download **pano360.exe** and run it directly; the executable is unsigned.

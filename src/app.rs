@@ -5,7 +5,7 @@ use crate::quality::{self, EncodeChoice, SourceInfo};
 use crate::render::{self, Level, Pano, Placement};
 use crate::streetview::{self as sv, Account, Published};
 use crate::exif::{self, PhotoInfo};
-use crate::svmark;
+use crate::{clip, svmark};
 use crate::theme::{self, ACCENT, BAD, BG, BORDER, OK, TEXT, WARN, WEAK};
 use eframe::egui::{
     self, Align, Align2, Color32, ColorImage, CornerRadius, FontId, Key, Layout, Margin, Pos2, Rect, RichText, Sense,
@@ -254,6 +254,34 @@ enum MetaChange {
     Remove,
 }
 
+/// The edits that a save writes (what Ctrl+Z / Ctrl+Y step through). Looking around is not part of it.
+#[derive(Clone, PartialEq)]
+struct Snapshot {
+    e_yaw: f32,
+    e_pitch: f32,
+    e_roll: f32,
+    meta: MetaChange,
+}
+
+impl Default for Snapshot {
+    fn default() -> Self {
+        Snapshot { e_yaw: 0.0, e_pitch: 0.0, e_roll: 0.0, meta: MetaChange::Keep }
+    }
+}
+
+/// Undo/redo history of the current photo's edits. A slider drag or a typed value is one step:
+/// changes are recorded once the mouse button is up and no text field is being edited.
+#[derive(Default)]
+struct History {
+    undo: Vec<Snapshot>,
+    redo: Vec<Snapshot>,
+    /// The state the last step ended in.
+    base: Snapshot,
+}
+
+/// Steps kept per photo.
+const HISTORY_MAX: usize = 100;
+
 #[derive(Clone)]
 enum Action {
     Open(PathBuf),
@@ -310,6 +338,7 @@ pub struct App {
     e_pitch: f32,
     e_roll: f32,
     meta: MetaChange,
+    history: History,
     list: Vec<PathBuf>,
     texture: Option<TextureHandle>,
     last_key: Option<RenderKey>,
@@ -474,6 +503,7 @@ impl App {
             e_pitch: 0.0,
             e_roll: 0.0,
             meta: MetaChange::Keep,
+            history: History::default(),
             list: Vec::new(),
             texture: None,
             last_key: None,
@@ -538,6 +568,74 @@ impl App {
         self.e_pitch = 0.0;
         self.e_roll = 0.0;
         self.meta = MetaChange::Keep;
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot { e_yaw: self.e_yaw, e_pitch: self.e_pitch, e_roll: self.e_roll, meta: self.meta.clone() }
+    }
+
+    fn restore(&mut self, s: Snapshot) {
+        self.e_yaw = s.e_yaw;
+        self.e_pitch = s.e_pitch;
+        self.e_roll = s.e_roll;
+        self.meta = s.meta;
+    }
+
+    /// Start a fresh history (new photo, or the file was saved and reloaded).
+    fn clear_history(&mut self) {
+        self.history = History { base: self.snapshot(), ..Default::default() };
+    }
+
+    fn commit_step(&mut self, cur: Snapshot) {
+        let prev = std::mem::replace(&mut self.history.base, cur);
+        self.history.undo.push(prev);
+        if self.history.undo.len() > HISTORY_MAX {
+            self.history.undo.remove(0);
+        }
+        self.history.redo.clear();
+    }
+
+    /// Record a finished change as one step (called every frame).
+    fn track_history(&mut self, ctx: &egui::Context) {
+        let cur = self.snapshot();
+        if cur == self.history.base {
+            return;
+        }
+        let in_progress = ctx.input(|i| i.pointer.any_down()) || ctx.egui_wants_keyboard_input();
+        if !in_progress {
+            self.commit_step(cur);
+        }
+    }
+
+    fn can_undo(&self) -> bool {
+        !self.history.undo.is_empty() || self.snapshot() != self.history.base
+    }
+
+    fn can_redo(&self) -> bool {
+        !self.history.redo.is_empty() && self.snapshot() == self.history.base
+    }
+
+    fn undo(&mut self) {
+        let cur = self.snapshot();
+        if cur != self.history.base {
+            self.commit_step(cur);
+        }
+        if let Some(prev) = self.history.undo.pop() {
+            let now = std::mem::replace(&mut self.history.base, prev.clone());
+            self.history.redo.push(now);
+            self.restore(prev);
+        }
+    }
+
+    fn redo(&mut self) {
+        if !self.can_redo() {
+            return;
+        }
+        if let Some(next) = self.history.redo.pop() {
+            let now = std::mem::replace(&mut self.history.base, next.clone());
+            self.history.undo.push(now);
+            self.restore(next);
+        }
     }
 
     fn reset_view(&mut self) {
@@ -858,6 +956,7 @@ impl App {
                         self.doc_serial += 1;
                         self.load_error = None;
                         self.reset_edits();
+                        self.clear_history();
                     }
                     Err(e) => {
                         self.load_error = Some(e.clone());
@@ -934,6 +1033,7 @@ impl App {
                     i.key_pressed(Key::PageDown),
                     i.key_pressed(Key::PageUp),
                     i.key_pressed(Key::Z),
+                    i.key_pressed(Key::Y),
                     i.key_pressed(Key::E),
                     i.key_pressed(Key::F11),
                     i.key_pressed(Key::Num1),
@@ -943,7 +1043,8 @@ impl App {
                 ],
             )
         });
-        let [o, s, f, g, r, next, prev, z, e, f11, k1, k2, k3, k4] = keys;
+        let [o, s, f, g, r, next, prev, z, y, e, f11, k1, k2, k3, k4] = keys;
+        let shift = ctx.input(|i| i.modifiers.shift);
         if f11 {
             self.toggle_fullscreen(ctx);
         }
@@ -953,8 +1054,10 @@ impl App {
             if let Some(p) = self.doc.as_ref().map(|d| d.path.clone()) {
                 self.start_save(ctx, p);
             }
-        } else if cmd && z && self.dirty() && !self.busy() {
-            self.reset_edits();
+        } else if cmd && (y || (z && shift)) && !self.busy() {
+            self.redo();
+        } else if cmd && z && !self.busy() {
+            self.undo();
         } else if cmd && e && self.doc.is_some() && !self.busy() {
             self.open_export_dialog();
         } else if !cmd && self.doc.is_some() {
@@ -1197,11 +1300,22 @@ impl App {
                     } else {
                         theme::badge(ui, ic::SPARKLE, "Lossless", OK);
                     }
-                    if dirty {
+                    let (can_undo, can_redo) = (self.can_undo(), self.can_redo());
+                    if dirty || can_undo || can_redo {
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let undo = egui::Button::new(RichText::new(format!("{} Undo all", ic::ARROW_U_UP_LEFT)).size(12.5)).frame(false);
-                            if ui.add_enabled(!busy, undo).on_hover_text("Discard all changes (Ctrl+Z)").clicked() {
-                                self.reset_edits();
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            let small = |icon: &str| egui::Button::new(RichText::new(icon).size(15.0)).frame_when_inactive(false).min_size(Vec2::new(24.0, 22.0));
+                            if ui.add_enabled(!busy && can_redo, small(ic::ARROW_U_UP_RIGHT)).on_hover_text("Redo (Ctrl+Y)").clicked() {
+                                self.redo();
+                            }
+                            if ui.add_enabled(!busy && can_undo, small(ic::ARROW_U_UP_LEFT)).on_hover_text("Undo (Ctrl+Z)").clicked() {
+                                self.undo();
+                            }
+                            if dirty {
+                                let all = egui::Button::new(RichText::new("Discard all").size(12.5)).frame(false);
+                                if ui.add_enabled(!busy, all).on_hover_text("Drop every unsaved change (Ctrl+Z brings them back)").clicked() {
+                                    self.reset_edits();
+                                }
                             }
                         });
                     }
@@ -1305,14 +1419,17 @@ impl App {
                     let val = |ui: &mut Ui, icon: &str, tip: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>| {
                         let name = tip.split(' ').next().unwrap_or("");
                         ui.label(RichText::new(format!("{icon} {name}")).size(13.0).color(WEAK)).on_hover_text(tip);
-                        ui.add(
-                            egui::DragValue::new(v)
-                                .range(range)
-                                .speed(0.2)
-                                .fixed_decimals(1)
-                                .suffix("°"),
-                        )
-                        .on_hover_text(format!("{tip} – drag or type a value"));
+                        let (lo, hi) = (*range.start() as f64, *range.end() as f64);
+                        let r = ui
+                            .add(
+                                egui::DragValue::new(v)
+                                    .range(range)
+                                    .speed(0.2)
+                                    .fixed_decimals(1)
+                                    .suffix("°"),
+                            )
+                            .on_hover_text(format!("{tip} – drag or type a value"));
+                        clip::number_menu(&r, v, lo..=hi, 1);
                     };
                     val(ui, ic::ARROWS_LEFT_RIGHT, "Pan – heading", &mut self.yaw, -180.0..=180.0);
                     val(ui, ic::ARROW_ARC_RIGHT, "Rotate – turns the picture around the viewing axis (view only, not saved into the image)", &mut self.view_roll, -180.0..=180.0);
@@ -1347,9 +1464,11 @@ impl App {
                             ui.label(RichText::new(format!("{icon} {label}")).size(13.0).color(WEAK)).on_hover_text(tip);
                         });
                         ui.spacing_mut().slider_width = (ui.available_width() - 70.0).max(60.0);
+                        let (lo, hi) = (*range.start() as f64, *range.end() as f64);
                         let s = egui::Slider::new(v, range);
                         let s = if deg { s.fixed_decimals(0).suffix("°") } else { s.fixed_decimals(2) };
-                        ui.add(s).on_hover_text(tip);
+                        let r = ui.add(s).on_hover_text(tip);
+                        clip::number_menu(&r, v, lo..=hi, if deg { 0 } else { 2 });
                     });
                 };
                 slider(ui, ic::MAGNIFYING_GLASS, "Field of view", "How much of the scene fits across the view (scroll to zoom)", &mut self.fov, FOV_MIN..=FOV_MAX, true);
@@ -1814,10 +1933,12 @@ impl App {
             }
             egui::Grid::new("sv_client").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
                 ui.label(RichText::new("Client ID").size(12.5).color(WEAK));
-                ui.add(egui::TextEdit::singleline(&mut d.client_id).hint_text("….apps.googleusercontent.com").desired_width(340.0));
+                let r = ui.add(egui::TextEdit::singleline(&mut d.client_id).hint_text("….apps.googleusercontent.com").desired_width(340.0));
+                clip::text_menu(&r, &mut d.client_id, false);
                 ui.end_row();
                 ui.label(RichText::new("Client secret").size(12.5).color(WEAK));
-                ui.add(egui::TextEdit::singleline(&mut d.client_secret).password(true).desired_width(340.0));
+                let r = ui.add(egui::TextEdit::singleline(&mut d.client_secret).password(true).desired_width(340.0));
+                clip::text_menu(&r, &mut d.client_secret, true);
                 ui.end_row();
             });
             theme::hint(ui, &format!("{} Stored only on this PC, in {}.", ic::LOCK_SIMPLE, sv::data_dir().display()));
@@ -1978,7 +2099,7 @@ impl App {
                     }
                     (MetaChange::Keep, Status::Ok) => {}
                     _ => {
-                        if theme::secondary(ui, true, format!("{}  Undo", ic::ARROW_U_UP_LEFT), full).clicked() {
+                        if theme::secondary(ui, true, format!("{}  Revert tag changes", ic::ARROW_U_UP_LEFT), full).clicked() {
                             self.meta = MetaChange::Keep;
                         }
                     }
@@ -2150,8 +2271,10 @@ impl App {
                 ui.radio_value(&mut self.settings.same_as_original, false, RichText::new("Custom").size(13.0));
                 ui.add_enabled_ui(!self.settings.same_as_original, |ui| {
                     ui.spacing_mut().slider_width = (ui.available_width() - 60.0).max(60.0);
-                    ui.add(egui::Slider::new(&mut self.settings.quality, 50..=100))
+                    let r = ui
+                        .add(egui::Slider::new(&mut self.settings.quality, 50..=100))
                         .on_hover_text("Higher is better and bigger. 90–95 is visually lossless for most photos.");
+                    clip::number_menu(&r, &mut self.settings.quality, 50.0..=100.0, 0);
                 });
             });
             if !self.settings.same_as_original && src.components != 1 {
@@ -2571,7 +2694,8 @@ impl App {
             }
             ui.separator();
             row(ui, "File name", &mut |ui| {
-                ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(ui.available_width()));
+                let r = ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(ui.available_width()));
+                clip::text_menu(&r, &mut d.name, false);
             });
             let mut pick = false;
             row(ui, "Folder", &mut |ui| {
@@ -2616,9 +2740,11 @@ impl App {
                 });
                 row(ui, "Resolution", &mut |ui| {
                     let (ow, oh) = (d.w, d.h);
-                    ui.add(egui::DragValue::new(&mut d.w).range(16..=8000).suffix(" px"));
+                    let r = ui.add(egui::DragValue::new(&mut d.w).range(16..=8000).suffix(" px"));
+                    clip::number_menu(&r, &mut d.w, 16.0..=8000.0, 0);
                     ui.label(RichText::new("×").color(WEAK));
-                    ui.add(egui::DragValue::new(&mut d.h).range(16..=8000).suffix(" px"));
+                    let r = ui.add(egui::DragValue::new(&mut d.h).range(16..=8000).suffix(" px"));
+                    clip::number_menu(&r, &mut d.h, 16.0..=8000.0, 0);
                     // Width and height stay linked to the frame.
                     if d.w != ow {
                         d.h = ((d.w as f32 / ratio).round() as u32).clamp(16, 8000);
@@ -2654,7 +2780,8 @@ impl App {
                 });
                 row(ui, "JPEG quality", &mut |ui| {
                     ui.spacing_mut().slider_width = ui.available_width() - 60.0;
-                    ui.add(egui::Slider::new(&mut self.settings.export_quality, 50..=100));
+                    let r = ui.add(egui::Slider::new(&mut self.settings.export_quality, 50..=100));
+                    clip::number_menu(&r, &mut self.settings.export_quality, 50.0..=100.0, 0);
                 });
                 let lens = match self.active_lens() {
                     Some(i) => LENSES[i].name.to_string(),
@@ -2793,6 +2920,7 @@ fn angle_row(ui: &mut Ui, icon: &str, label: &str, value: &mut f32, max: f32, en
                 .add(egui::Slider::new(value, -max..=max).step_by(0.1).fixed_decimals(1).suffix("°"))
                 .on_hover_text(tip);
             changed |= r.changed();
+            changed |= clip::number_menu(&r, value, -max as f64..=max as f64, 1);
             let reset = egui::Button::new(RichText::new(ic::ARROW_COUNTER_CLOCKWISE).size(14.0)).frame(false);
             if ui.add_enabled(value.abs() > 1e-3, reset).on_hover_text("Reset").clicked() {
                 *value = 0.0;
@@ -2823,7 +2951,8 @@ fn gpano_editor(ui: &mut Ui, g: &mut GPano) {
             ("Crop top", "CroppedAreaTopPixels", &mut g.crop_top),
         ] {
             lbl(ui, name, tip);
-            ui.add(egui::DragValue::new(v).range(0..=200_000).suffix(" px"));
+            let r = ui.add(egui::DragValue::new(v).range(0..=200_000).suffix(" px"));
+            clip::number_menu(&r, v, 0.0..=200_000.0, 0);
             ui.end_row();
         }
         let opt = |ui: &mut Ui, name: &str, tip: &str, v: &mut Option<f64>, range: std::ops::RangeInclusive<f64>| {
@@ -2834,7 +2963,8 @@ fn gpano_editor(ui: &mut Ui, g: &mut GPano) {
                     *v = if on { Some(0.0) } else { None };
                 }
                 if let Some(x) = v {
-                    ui.add(egui::DragValue::new(x).range(range).speed(0.5).fixed_decimals(1).suffix("°"));
+                    let r = ui.add(egui::DragValue::new(x).range(range.clone()).speed(0.5).fixed_decimals(1).suffix("°"));
+                    clip::number_menu(&r, x, range, 1);
                 }
             });
             ui.end_row();
@@ -3222,6 +3352,64 @@ impl App {
                             done.iter().filter(|s| s.passed).count()
                         ),
                     );
+                    // Undo/redo: two edits, then Ctrl+Z / Ctrl+Y as a person would press them.
+                    self.reset_edits();
+                    self.clear_history();
+                    self.e_yaw = 10.0;
+                    a.mark = 0.0;
+                    a.next_phase();
+                }
+            }
+            12 => {
+                if a.phase_frame >= 2 {
+                    self.e_roll = 3.0;
+                    a.next_phase();
+                }
+            }
+            13 => {
+                if a.phase_frame >= 2 {
+                    a.tap_ctrl(Key::Z);
+                    a.next_phase();
+                }
+            }
+            14 => {
+                if a.phase_frame >= 2 {
+                    // One step back: the roll is gone, the turn stays.
+                    if self.e_roll == 0.0 && self.e_yaw == 10.0 && self.can_redo() {
+                        a.mark += 1.0;
+                    }
+                    a.tap_ctrl(Key::Y);
+                    a.next_phase();
+                }
+            }
+            15 => {
+                if a.phase_frame >= 2 {
+                    if self.e_roll == 3.0 && self.e_yaw == 10.0 {
+                        a.mark += 1.0;
+                    }
+                    a.tap_ctrl(Key::Z);
+                    a.next_phase();
+                }
+            }
+            16 => {
+                if a.phase_frame >= 2 {
+                    a.tap_ctrl(Key::Z);
+                    a.next_phase();
+                }
+            }
+            17 => {
+                if a.phase_frame >= 2 {
+                    let back_to_start = !self.dirty() && !self.can_undo();
+                    let ok = a.mark == 2.0 && back_to_start;
+                    a.record(
+                        "undo/redo",
+                        ok,
+                        format!(
+                            "turn 10° then roll 3°; Ctrl+Z removed the roll, Ctrl+Y brought it back, two more Ctrl+Z left no changes ({} of 3 checks)",
+                            a.mark as u32 + back_to_start as u32
+                        ),
+                    );
+                    self.clear_history();
                     a.finished = true;
                 }
             }
@@ -3235,7 +3423,13 @@ impl eframe::App for App {
         if let Some(a) = &mut self.auto {
             // The window never takes focus during checks; treat it as focused so input is handled.
             raw_input.focused = true;
+            if std::mem::take(&mut a.release_ctrl) {
+                raw_input.events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+            }
             raw_input.events.append(&mut a.events);
+            if std::mem::take(&mut a.ctrl) {
+                a.release_ctrl = true;
+            }
         }
     }
 
@@ -3244,6 +3438,7 @@ impl eframe::App for App {
         self.hud = HudSeen::default();
         self.poll_job(&ctx);
         self.sv_poll(&ctx);
+        self.track_history(&ctx);
         self.handle_global_input(&ctx);
 
         let bar = |m: Margin| egui::Frame::new().fill(theme::PANEL).inner_margin(m).stroke(Stroke::new(1.0, BORDER));

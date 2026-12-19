@@ -93,4 +93,5 @@ editing and saving. There is no external original to measure: every value comes 
 | `G` | horizon guides |
 | `R` | reset the view |
 | Page Up / Page Down | previous / next image |
-| Ctrl+O / Ctrl+S / Ctrl+Z | open / save / undo all changes |
+| Ctrl+O / Ctrl+S | open / save |
+| Ctrl+Z / Ctrl+Y, Ctrl+Shift+Z | undo / redo (edits only, 100 steps, one step per drag or typed value) |

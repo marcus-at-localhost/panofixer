@@ -3,6 +3,7 @@
 
 mod app;
 mod auto;
+mod clip;
 mod demo;
 mod exif;
 mod gpano;

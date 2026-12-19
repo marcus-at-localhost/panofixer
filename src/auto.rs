@@ -42,6 +42,10 @@ pub struct Auto {
     pub finished: bool,
     /// Scratch values carried between phases.
     pub mark: f32,
+    /// Hold Ctrl for the next frame (keyboard shortcuts).
+    pub ctrl: bool,
+    /// Release Ctrl again in the frame after a shortcut.
+    pub release_ctrl: bool,
     pub work_dir: PathBuf,
 }
 
@@ -59,6 +63,8 @@ impl Auto {
             shot_error: Arc::new(Mutex::new(None)),
             finished: false,
             mark: 0.0,
+            ctrl: false,
+            release_ctrl: false,
             // Saved copies go next to, not into, the demo folder so browsing stays at one image.
             work_dir: std::env::temp_dir().join("pano360-auto-out"),
         }
@@ -76,6 +82,15 @@ impl Auto {
     pub fn tap(&mut self, key: Key) {
         self.key(key, true);
         self.key(key, false);
+    }
+
+    /// Ctrl + key, as one shortcut press in the next frame.
+    pub fn tap_ctrl(&mut self, key: Key) {
+        let m = Modifiers::CTRL | Modifiers::COMMAND;
+        self.ctrl = true;
+        self.events.push(Event::ModifiersChanged(m));
+        self.events.push(Event::Key { key, physical_key: Some(key), pressed: true, repeat: false, modifiers: m });
+        self.events.push(Event::Key { key, physical_key: Some(key), pressed: false, repeat: false, modifiers: m });
     }
 
     pub fn pointer_move(&mut self, pos: Pos2) {

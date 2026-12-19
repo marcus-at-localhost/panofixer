@@ -62,6 +62,11 @@ Panoramas with a GPS position can be published to Google Street View straight fr
       quality (libjpeg 1–100 scale) is shown next to it.
     - *Custom*: quality 50–100 (default 92) and "Full colour detail (4:4:4)", with a warning when you go below the
       original's quality.
+- **Undo / Redo**: Ctrl+Z and Ctrl+Y (or the arrows next to the save badge) step through the unsaved edits. A slider
+  drag or a typed value counts as one step. Looking around and lens changes are not part of the history. Opening
+  another photo or saving starts a new history.
+- **Copy & paste** works in every input with the Windows clipboard: text fields have Cut / Copy / Paste / Select all
+  on right-click, number fields have Copy value / Paste value (accepts "12,5°" or "4000 px").
 - Browse the other JPEGs in the folder (Page Up / Page Down), drag & drop, unsaved-changes prompt, optional `.bak`
   backup before the first overwrite. Saving writes a temporary file and then replaces the original.
 
@@ -116,7 +121,9 @@ to move through the selection.
 | `G` | Horizon guides |
 | `R` | Reset the view |
 | Page Up / Page Down | Previous / next image in the folder |
-| Ctrl+O / Ctrl+S / Ctrl+Z | Open / Save / Undo all changes |
+| Ctrl+O / Ctrl+S | Open / Save |
+| Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z) | Undo / Redo edits (tags, starting view, Turn/Tilt/Roll – up to 100 steps per photo) |
+| Ctrl+C / Ctrl+X / Ctrl+V / Ctrl+A | Copy, cut, paste, select all in any input field (also on right-click) |
 | Ctrl+E | Export (flat photo of the view, or 360° copy) |
 | F11 | Full screen |
 
@@ -151,7 +158,8 @@ Automated checks (they open the window without focus, behind other windows, and 
   `%TEMP%\pano360-auto-out` and verifies each one: image data untouched / compression reused / columns shifted /
   rating and comment kept. It also checks the Street View list for the demo photo (GPS, heading and date read;
   missing tags and unsaved changes block publishing) and writes a sample Street View ID into a copy of the demo
-  (read back, image data and other tags unchanged, photo recognised as published). Results go to the JSON file.
+  (read back, image data and other tags unchanged, photo recognised as published). Finally it presses Ctrl+Z / Ctrl+Y
+  after two edits and checks each step. Results go to the JSON file.
 
 Without a file both use a generated demo panorama in `%TEMP%\pano360-auto`. All numbers behind the viewer and
 editor are listed in the [mechanics reference](docs/MECHANICS.md).
