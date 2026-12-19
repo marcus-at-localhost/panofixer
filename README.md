@@ -184,7 +184,7 @@ From a Windows checkout with Git push access and the Rust build tools above, you
 without AI or a local GitHub CLI login.
 
 1. Add user-facing notes under **Unreleased** in [CHANGELOG.md](CHANGELOG.md). Commit your work on `main`.
-2. Double-click **publish.cmd** and enter a higher version such as `0.3.0`.
+2. Double-click **publish.cmd**. The script suggests the next version from the changelog.
 3. Review the destination, notes and outgoing commits. Type the exact tag (for example `v0.3.0`) to confirm. Any other input cancels.
 4. Follow [Windows release in GitHub Actions](https://github.com/marcus-at-localhost/panofixer/actions/workflows/release.yml).
    Once the push succeeds, you can close the local window.
@@ -193,9 +193,14 @@ For a local preview using the last fetched Git state, run the first command in P
 The second command starts the same interactive release as the launcher.
 
 ```powershell
-.\publish.ps1 -Version 0.3.0
-.\publish.ps1 -Version 0.3.0 -Publish
+.\publish.ps1
+.\publish.ps1 -Publish
 ```
+
+Under Unreleased, **### Breaking changes** increments the major version, **### Added**
+increments the minor version, and other changes increment the patch version. The largest
+change wins. Pass `-Version 0.3.0` to override the suggestion. For authorized automation,
+`.\publish.ps1 -Publish -NonInteractive` skips the confirmation and pushes immediately after tests.
 
 The script updates Cargo.toml, Cargo.lock and the dated changelog, checks the release notes,
 runs the Rust tests and commits those three files. It pushes main and the annotated tag together.

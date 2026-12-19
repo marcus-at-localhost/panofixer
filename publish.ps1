@@ -2,7 +2,8 @@
 param(
     [ValidatePattern('^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$')]
     [string]$Version,
-    [switch]$Publish
+    [switch]$Publish,
+    [switch]$NonInteractive
 )
 
 $ErrorActionPreference = 'Stop'
@@ -16,22 +17,33 @@ Push-Location $PSScriptRoot
 try {
     if ((Invoke-ReleaseGit branch --show-current) -ne 'main') { throw 'Switch to main first.' }
     if (Invoke-ReleaseGit status --porcelain) { throw 'Commit or stash outstanding changes first.' }
+    if ($Publish) {
+        Invoke-ReleaseGit fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
+        git merge-base --is-ancestor origin/main HEAD
+        if ($LASTEXITCODE) { throw 'Local main is behind or diverged. Reconcile with origin/main before releasing.' }
+    }
     $head = Invoke-ReleaseGit rev-parse HEAD
     $manifest = [IO.File]::ReadAllText("$PSScriptRoot/Cargo.toml")
     $lock = [IO.File]::ReadAllText("$PSScriptRoot/Cargo.lock")
     $log = [IO.File]::ReadAllText("$PSScriptRoot/CHANGELOG.md")
     if ($manifest -notmatch '(?m)^version = "(\d+\.\d+\.\d+)"\r?$') { throw 'Missing package version.' }
     $current = $Matches[1]
+    $section = [regex]::Match($log, '(?ms)^## Unreleased\r?\n(.*?)(?=^## |\z)')
+    $notes = $section.Groups[1].Value.Trim()
+    if (!$notes -or $notes -notmatch '(?m)^[^#\s]') { throw 'Add notes under ## Unreleased in CHANGELOG.md first.' }
     if (!$Version) {
-        $Version = Read-Host "Current version is $current. Enter new version (X.Y.Z)"
-        if ($Version -notmatch '^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$') { throw 'Invalid version.' }
+        $v = [version]$current
+        if ($notes -match '(?im)^### Breaking changes?\s*$|^[-*] BREAKING[ :]' ) {
+            $Version = "$($v.Major + 1).0.0"
+        } elseif ($notes -match '(?im)^### Added\s*$') {
+            $Version = "$($v.Major).$($v.Minor + 1).0"
+        } else {
+            $Version = "$($v.Major).$($v.Minor).$($v.Build + 1)"
+        }
     }
     if ([version]$Version -le [version]$current) { throw "Choose a version newer than $current." }
     $tag = "v$Version"
     if (Invoke-ReleaseGit tag --list $tag) { throw "$tag already exists locally." }
-    $section = [regex]::Match($log, '(?ms)^## Unreleased\r?\n(.*?)(?=^## |\z)')
-    $notes = $section.Groups[1].Value.Trim()
-    if (!$notes -or $notes -notmatch '(?m)^[^#\s]') { throw 'Add notes under ## Unreleased in CHANGELOG.md first.' }
     $old = 'version = "' + $current + '"'
     $new = 'version = "' + $Version + '"'
     $package = [regex]::Match($lock, '(?m)^name = "pano360"\r?\n' + [regex]::Escape($old))
@@ -45,8 +57,6 @@ try {
     Write-Host "Release $current -> $tag on $(Invoke-ReleaseGit remote get-url --push origin)"
     Write-Host $notes
     if ($Publish) {
-        Invoke-ReleaseGit fetch --no-tags origin refs/heads/main:refs/remotes/origin/main
-        Invoke-ReleaseGit merge-base --is-ancestor origin/main HEAD
         if (Invoke-ReleaseGit ls-remote --tags origin "refs/tags/$tag") { throw "$tag already exists on origin." }
     }
     Write-Host 'Local commits ahead of origin/main:'
@@ -55,7 +65,7 @@ try {
         Write-Host 'Preview only. Use -Publish to check origin, test and publish.'
         return
     }
-    if ((Read-Host "Type $tag to push main and publish") -cne $tag) { throw 'Cancelled.' }
+    if (!$NonInteractive -and (Read-Host "Type $tag to push main and publish") -cne $tag) { throw 'Cancelled.' }
     if ((Invoke-ReleaseGit rev-parse HEAD) -ne $head -or (Invoke-ReleaseGit status --porcelain)) {
         throw 'Working tree changed during preview. Start again.'
     }
