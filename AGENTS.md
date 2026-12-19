@@ -24,7 +24,7 @@ dist\pano360.exe --self-test shots\selftest.json   (all steps must pass)
 dist\pano360.exe --screenshot shots\now.png
 ```
 
-Toolchain: `stable-x86_64-pc-windows-gnu`; `.cargo/config.toml` points at a dlltool from WinLibs binutils.
+Toolchain: `stable-x86_64-pc-windows-gnu`; `.cargo/config.toml` is an optional local override for WinLibs dlltool.
 
 ## App icon
 

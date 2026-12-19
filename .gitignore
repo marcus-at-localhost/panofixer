@@ -1,3 +1,4 @@
 target/
 dist/
 shots/
+/.cargo/config.toml

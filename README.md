@@ -1,5 +1,9 @@
 # Pano360
 
+[Download pano360.exe for Windows x64](https://github.com/marcus-at-localhost/panofixer/releases/latest/download/pano360.exe)
+or [browse releases and SHA-256 checksums](https://github.com/marcus-at-localhost/panofixer/releases).
+Save the executable in a permanent folder and run it directly.
+
 A small Windows desktop app for 360° equirectangular panoramas, made to sit next to digiKam:
 
 - **View** a panorama in 360° (drag to look around, scroll to zoom) or as a flat image with a horizon/heading grid.
@@ -42,7 +46,7 @@ A small Windows desktop app for 360° equirectangular panoramas, made to sit nex
 
 ## Use it from digiKam
 
-1. Build it (below), or take `dist\pano360.exe`.
+1. Download the executable above or build it locally.
 2. In digiKam, right-click a panorama → **Open With** → **Choose another app / Other application…** → browse to
    `pano360.exe`. After that it shows up in the Open With list.
 3. After saving in Pano360, run **Item → Reread Metadata From File** in digiKam if it doesn't pick up the change
@@ -76,10 +80,14 @@ cargo build --release
 
 or double-click `build-release.cmd`. It also copies the program to `dist\pano360.exe`.
 
-The Windows crates need GNU `dlltool` **with an assembler next to it**. Rust's minimal GNU toolchain ships `dlltool`
-but no `as.exe`, so `.cargo/config.toml` points at binutils from WinLibs in `C:/Users/mo/.cargo/mingw-binutils/`.
-On another PC, change that path, or use the MSVC toolchain and delete the file.
+For GNU builds, install MinGW-w64 binutils with both dlltool.exe and as.exe.
+If Rust selects its bundled dlltool, create a local (ignored) `.cargo/config.toml`
+with the actual path to your copy.
 
+```toml
+[target.x86_64-pc-windows-gnu]
+rustflags = ["-C", "dlltool=C:/mingw64/bin/dlltool.exe"]
+```
 Tests: `cargo test` (GPano read/write, JPEG segment round-trip, XMP padding trim, quality estimate, re-encoding with
 the original's tables, recenter maths, a full open → tag → turn → save cycle).
 
