@@ -1,0 +1,58 @@
+name: Windows release
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure Rust and MinGW
+        run: |
+          $bin = 'C:\msys64\mingw64\bin'
+          if (!(Test-Path "$bin\dlltool.exe") -or !(Test-Path "$bin\as.exe")) {
+            throw 'Missing MinGW binutils'
+          }
+          $bin >> $env:GITHUB_PATH
+          "RUSTFLAGS=-C dlltool=$bin\dlltool.exe" >> $env:GITHUB_ENV
+          rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
+          rustup override set stable-x86_64-pc-windows-gnu
+      - name: Check release version
+        if: github.ref_type == 'tag'
+        run: |
+          $version = (cargo metadata --locked --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          if ($env:GITHUB_REF_NAME -cne "v$version") { throw 'Tag must match Cargo.toml' }
+      - run: cargo test --locked
+      - run: cargo build --locked --release
+      - name: Calculate SHA-256
+        working-directory: target/release
+        run: |
+          (Get-FileHash pano360.exe).Hash.ToLower() + '  pano360.exe' | Set-Content pano360.exe.sha256 -Encoding ascii
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: |
+            target/release/pano360.exe
+            target/release/pano360.exe.sha256
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.event_name == 'push'
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: windows-x64
+      - run: |
+          sha256sum --check pano360.exe.sha256
+          gh release create "$GITHUB_REF_NAME" pano360.exe pano360.exe.sha256 --repo "$GITHUB_REPOSITORY" --verify-tag --title "Pano360 $GITHUB_REF_NAME for Windows x64" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

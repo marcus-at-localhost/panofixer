@@ -117,3 +117,12 @@ show it too (GNU toolchain only; with MSVC the window icon still works).
 - Tilt/Roll need a full 360 × 180° image. Partial panoramas can be viewed and tagged, and turned when they cover
   the full 360° horizontally.
 - Main XMP packets larger than 64 KB (rare) can't be rewritten. Extended XMP segments are kept as they are.
+
+## Publishing a Windows release
+
+Update the package version in Cargo.toml, run `cargo test` to refresh Cargo.lock,
+commit both files with the changes and push main. Tag that commit with the matching
+version and push the tag, for example `git tag v0.1.1` followed by `git push origin v0.1.1`.
+GitHub Actions tests the code, builds the unsigned Windows x64 executable and publishes
+it with its SHA-256 checksum. Running Windows release manually in Actions only creates
+a build artifact for testing.
