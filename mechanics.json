@@ -200,6 +200,44 @@
    "source": "src/app.rs HISTORY_MAX"
   },
   {
+   "name": "colour slider range",
+   "group": "colour",
+   "value": "-100..100 (Enhance 0..100)",
+   "source": "src/grade.rs ADJUST_FIELDS, src/app.rs App::color_card"
+  },
+  {
+   "name": "exposure full scale",
+   "group": "colour",
+   "value": 2,
+   "unit": "stops at ±100",
+   "source": "src/grade.rs Prepared::new"
+  },
+  {
+   "name": "enhance vibrance weight",
+   "group": "colour",
+   "value": 0.4,
+   "estimated": true
+  },
+  {
+   "name": "enhance shadow lift weight",
+   "group": "colour",
+   "value": 0.35,
+   "estimated": true
+  },
+  {
+   "name": "woodland preset",
+   "group": "colour",
+   "value": "Enhance 43; Highlights -1, Contrast +1, Brightness +19, Black point -41, Saturation +5, Vibrance +30, Temperature -7",
+   "source": "reference screenshot transcription; scales uncalibrated (docs/GRADING.md)"
+  },
+  {
+   "name": "8K grade time",
+   "group": "colour",
+   "value": 0.31,
+   "unit": "s",
+   "source": "measured: cargo test --release grade_8k -- --ignored"
+  },
+  {
    "name": "toggle flat view key",
    "group": "controls",
    "value": "F",

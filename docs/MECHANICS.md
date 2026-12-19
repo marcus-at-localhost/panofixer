@@ -58,6 +58,19 @@ editing and saving. There is no external original to measure: every value comes 
 | Compass heading after a turn | PoseHeadingDegrees + turn (or InitialViewHeading − turn if there is no pose) | `App::start_save` |
 | Starting view written | heading and tilt as whole degrees, zoom rounded to 0.1° | `GPano::attributes` in src/gpano.rs |
 
+## Colour grade
+
+| Value | Number | Source |
+| --- | --- | --- |
+| Slider ranges | Adjust −100…100, Enhance 0…100, step 1 | `grade::ADJUST_FIELDS`, `App::color_card` |
+| Exposure scale | ±100 = ±2 stops (linear light) | `grade::Prepared::new` |
+| Enhance blend | shadows +0.35, highlights −0.30, contrast +0.10, vibrance +0.40, saturation +0.05 per full strength | `Grade::params` (first guess, not fitted) |
+| Black point | + crush up to 0.12 of input, − lift up to 0.10 of output | `grade::tone` |
+| Identity | all active groups zero or bypassed → lossless save path | `Grade::is_identity` |
+| 8K speed | 8192 × 4096 graded in ≈0.31 s (measured, release, all cores) | test `grade_8k_benchmark` |
+
+Full description: docs/GRADING.md.
+
 ## Saving – two modes
 
 | Value | Number | Source |

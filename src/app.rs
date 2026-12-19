@@ -5,6 +5,7 @@ use crate::quality::{self, EncodeChoice, SourceInfo};
 use crate::render::{self, Level, Pano, Placement};
 use crate::streetview::{self as sv, Account, Published};
 use crate::exif::{self, PhotoInfo};
+use crate::grade::{self, Grade};
 use crate::{clip, svmark};
 use crate::theme::{self, ACCENT, BAD, BG, BORDER, OK, TEXT, WARN, WEAK};
 use eframe::egui::{
@@ -65,12 +66,13 @@ struct Folds {
     meta: bool,
     start: bool,
     recenter: bool,
+    color: bool,
     streetview: bool,
 }
 
 impl Default for Folds {
     fn default() -> Self {
-        Folds { file: true, view: true, meta: true, start: true, recenter: true, streetview: true }
+        Folds { file: true, view: true, meta: true, start: true, recenter: true, color: true, streetview: true }
     }
 }
 
@@ -212,6 +214,7 @@ struct HudSeen {
     recenter_card: bool,
     save_section: bool,
     view_card: bool,
+    color_card: bool,
     streetview_card: bool,
 }
 
@@ -263,11 +266,12 @@ struct Snapshot {
     e_pitch: f32,
     e_roll: f32,
     meta: MetaChange,
+    grade: Grade,
 }
 
 impl Default for Snapshot {
     fn default() -> Self {
-        Snapshot { e_yaw: 0.0, e_pitch: 0.0, e_roll: 0.0, meta: MetaChange::Keep }
+        Snapshot { e_yaw: 0.0, e_pitch: 0.0, e_roll: 0.0, meta: MetaChange::Keep, grade: Grade::default() }
     }
 }
 
@@ -304,6 +308,7 @@ struct RenderKey {
     h: usize,
     view: [f32; 5],
     edit: [f32; 3],
+    grade: Grade,
     fast: bool,
     doc: usize,
 }
@@ -340,6 +345,10 @@ pub struct App {
     e_pitch: f32,
     e_roll: f32,
     meta: MetaChange,
+    /// Colour grade (non-destructive; applied to views, exports and saves).
+    grade: Grade,
+    /// "Hold to compare": show the ungraded picture while held.
+    compare: bool,
     history: History,
     list: Vec<PathBuf>,
     texture: Option<TextureHandle>,
@@ -415,6 +424,8 @@ struct SaveTask {
     xmp: Option<String>,
     pano: Arc<Pano>,
     edit: Option<[f32; 3]>,
+    /// Colour grade snapshot; `None` keeps the pixels' colours.
+    grade: Option<Grade>,
     meta: Option<Option<GPano>>,
     target: PathBuf,
     backup: bool,
@@ -423,9 +434,18 @@ struct SaveTask {
 }
 
 fn save(t: SaveTask) -> Result<PathBuf, String> {
-    let mut jpeg = if let Some([y, p, r]) = t.edit {
+    let prepared = t.grade.and_then(|g| g.prepare());
+    let mut jpeg = if t.edit.is_some() || prepared.is_some() {
         let src = &t.pano.levels[0];
-        let rgb = render::reproject_full(src, y, p, r);
+        // Geometry first (full sphere only), then the grade on the result: one encode.
+        // A grade alone works on the original pixel grid, so partial panoramas keep their size.
+        let mut rgb = match t.edit {
+            Some([y, p, r]) => render::reproject_full(src, y, p, r),
+            None => src.rgb.clone(),
+        };
+        if let Some(g) = &prepared {
+            g.apply_buffer(&mut rgb);
+        }
         let buf = quality::encode(&rgb, src.w, src.h, &t.encode, &t.src_info)?;
         t.jpeg.with_new_image_data(&Jpeg::parse(&buf)?)
     } else {
@@ -505,6 +525,8 @@ impl App {
             e_pitch: 0.0,
             e_roll: 0.0,
             meta: MetaChange::Keep,
+            grade: Grade::default(),
+            compare: false,
             history: History::default(),
             list: Vec::new(),
             texture: None,
@@ -532,8 +554,24 @@ impl App {
         app
     }
 
-    fn has_pixel_edit(&self) -> bool {
+    /// Turn / tilt / roll (needs a full panorama).
+    fn has_geometry_edit(&self) -> bool {
         self.e_yaw.abs() > 1e-3 || self.e_pitch.abs() > 1e-3 || self.e_roll.abs() > 1e-3
+    }
+
+    /// An effective colour grade (bypassed or all-zero grades don't count).
+    fn has_grade(&self) -> bool {
+        !self.grade.is_identity()
+    }
+
+    /// Anything that changes pixels and needs re-encoding.
+    fn has_pixel_edit(&self) -> bool {
+        self.has_geometry_edit() || self.has_grade()
+    }
+
+    /// The grade the views show (none while "hold to compare" is pressed).
+    fn view_grade(&self) -> Grade {
+        if self.compare { Grade::default() } else { self.grade }
     }
 
     fn dirty(&self) -> bool {
@@ -570,10 +608,11 @@ impl App {
         self.e_pitch = 0.0;
         self.e_roll = 0.0;
         self.meta = MetaChange::Keep;
+        self.grade = Grade::default();
     }
 
     fn snapshot(&self) -> Snapshot {
-        Snapshot { e_yaw: self.e_yaw, e_pitch: self.e_pitch, e_roll: self.e_roll, meta: self.meta.clone() }
+        Snapshot { e_yaw: self.e_yaw, e_pitch: self.e_pitch, e_roll: self.e_roll, meta: self.meta.clone(), grade: self.grade }
     }
 
     fn restore(&mut self, s: Snapshot) {
@@ -581,6 +620,7 @@ impl App {
         self.e_pitch = s.e_pitch;
         self.e_roll = s.e_roll;
         self.meta = s.meta;
+        self.grade = s.grade;
     }
 
     /// Start a fresh history (new photo, or the file was saved and reloaded).
@@ -896,13 +936,14 @@ impl App {
     fn start_save(&mut self, ctx: &egui::Context, target: PathBuf) {
         let turn = self.effective_turn();
         let Some(doc) = &self.doc else { return };
-        let pixel = self.has_pixel_edit();
+        let geometry = self.has_geometry_edit();
+        let pixel = geometry || self.has_grade();
         let mut meta: Option<Option<GPano>> = match &self.meta {
             MetaChange::Keep => None,
             MetaChange::Set(g) => Some(Some(g.clone())),
             MetaChange::Remove => Some(None),
         };
-        if pixel {
+        if geometry {
             let base = match &meta {
                 Some(g) => g.clone(),
                 None if doc.found.any() => Some(doc.repaired()),
@@ -923,7 +964,8 @@ impl App {
             jpeg: doc.jpeg.clone(),
             xmp: doc.xmp.clone(),
             pano: doc.pano.clone(),
-            edit: pixel.then_some([turn, self.e_pitch, self.e_roll]),
+            edit: geometry.then_some([turn, self.e_pitch, self.e_roll]),
+            grade: self.has_grade().then_some(self.grade),
             meta,
             target,
             backup: self.settings.keep_backup && same_file,
@@ -998,6 +1040,7 @@ impl App {
         let src_info = doc.src_info.clone();
         let m = render::mul(&self.edit_matrix(), &self.view_m());
         let (fov, dist) = (self.fov, self.dist);
+        let grade = self.grade;
         let choice = EncodeChoice { same_as_original: false, quality: self.settings.export_quality, full_color: true };
         let (tx, rx) = channel();
         let c = ctx.clone();
@@ -1005,7 +1048,8 @@ impl App {
         self.job_label = format!("Exporting {w} × {h} view…");
         std::thread::spawn(move || {
             let res = (|| -> Result<PathBuf, String> {
-                let px = pano.render_perspective(w as usize, h as usize, fov, dist, &m, false);
+                let prepared = grade.prepare();
+                let px = pano.render_perspective(w as usize, h as usize, fov, dist, &m, false, prepared.as_ref());
                 let rgb: Vec<u8> = px.iter().flat_map(|c| [c.r(), c.g(), c.b()]).collect();
                 let buf = quality::encode(&rgb, w as usize, h as usize, &choice, &src_info)?;
                 let mut out = Jpeg::parse(&buf)?;
@@ -1371,6 +1415,9 @@ impl App {
                 if self.e_pitch.abs() > 1e-3 || self.e_roll.abs() > 1e-3 {
                     changes.push("level");
                 }
+                if self.has_grade() {
+                    changes.push("colour");
+                }
 
                 // Which of the two save modes applies.
                 ui.horizontal(|ui| {
@@ -1470,6 +1517,7 @@ impl App {
                 self.metadata_card(ui, status, &problems, found_any);
                 self.start_view_card(ui);
                 self.recenter_card(ui, full_sphere, full_horizontal);
+                self.color_card(ui);
                 self.streetview_card(ui);
             });
         });
@@ -2258,6 +2306,86 @@ impl App {
         self.settings.folds.start = open;
     }
 
+    /// Colour: presets, Enhance (one-slider boost) and Adjust (manual), each with its own bypass.
+    fn color_card(&mut self, ui: &mut Ui) {
+        self.hud.color_card = true;
+        let now = ui.ctx().input(|i| i.time);
+        let active = self.has_grade();
+        let before = self.grade;
+        let mut open = self.settings.folds.color;
+        let mut compare = false;
+        theme::fold_card(
+            ui,
+            &mut open,
+            ic::PALETTE,
+            "Color",
+            |ui| theme::badge(ui, ic::IMAGE, "Changes pixels", if active { WARN } else { WEAK }),
+            |ui| {
+                theme::hint(ui, "Non-destructive until you save. Pano360's own approximate scales – not a copy of any other editor's processing.");
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.label(RichText::new("Preset").size(12.5).color(WEAK));
+                    for p in grade::presets() {
+                        let on = self.grade == p.grade;
+                        if ui.selectable_label(on, RichText::new(p.name).size(12.5)).on_hover_text(p.tip).clicked() {
+                            self.grade = p.grade;
+                        }
+                    }
+                });
+                ui.separator();
+
+                let group = |ui: &mut Ui, on: &mut bool, title: &str, tip: &str, can_reset: bool| -> bool {
+                    let mut reset = false;
+                    ui.horizontal(|ui| {
+                        ui.checkbox(on, RichText::new(title).size(13.0).strong().color(TEXT)).on_hover_text(tip);
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let b = egui::Button::new(RichText::new(ic::ARROW_COUNTER_CLOCKWISE).size(13.0)).frame(false);
+                            if ui.add_enabled(can_reset, b).on_hover_text(format!("Reset {title}")).clicked() {
+                                reset = true;
+                            }
+                        });
+                    });
+                    reset
+                };
+
+                let can = self.grade.enhance.abs() > 1e-3;
+                if group(ui, &mut self.grade.enhance_on, "Enhance", "One slider: lifts shadows, softens highlights and adds vibrance to muted colours. Untick to bypass.", can) {
+                    self.grade.enhance = 0.0;
+                }
+                let on = self.grade.enhance_on;
+                grade_row(ui, "Strength", "0 = off, 100 = strongest", &mut self.grade.enhance, 0.0..=100.0, on);
+                ui.separator();
+
+                let can = self.grade.adjust_values_set();
+                if group(ui, &mut self.grade.adjust_on, "Adjust", "Manual sliders. Untick to bypass them all; the values are kept.", can) {
+                    let keep = self.grade.adjust_on;
+                    let (e_on, e) = (self.grade.enhance_on, self.grade.enhance);
+                    self.grade = Grade { enhance_on: e_on, enhance: e, adjust_on: keep, ..Grade::default() };
+                }
+                let on = self.grade.adjust_on;
+                for (label, tip, acc) in grade::ADJUST_FIELDS {
+                    grade_row(ui, label, tip, acc(&mut self.grade), -100.0..=100.0, on);
+                }
+                theme::hint(ui, "Definition and Clarity (local contrast, haze) are not available yet.");
+                ui.add_space(2.0);
+                let full = ui.available_width();
+                let b = egui::Button::new(RichText::new(format!("{}  Hold to compare with the original", ic::EYE)).size(13.0))
+                    .min_size(Vec2::new(full, 30.0))
+                    .sense(Sense::click_and_drag());
+                let r = ui.add_enabled(active, b).on_hover_text("Press and hold to see the picture without colour changes");
+                compare = active && r.is_pointer_button_down_on();
+            },
+        );
+        self.settings.folds.color = open;
+        if compare != self.compare {
+            self.compare = compare;
+        }
+        if self.grade != before {
+            // Fast preview while dragging a slider, full quality when it settles.
+            self.last_interaction = now;
+        }
+    }
+
     fn recenter_card(&mut self, ui: &mut Ui, full_sphere: bool, full_horizontal: bool) {
         self.hud.recenter_card = true;
         let ctx = ui.ctx().clone();
@@ -2297,7 +2425,7 @@ impl App {
                 if !full_sphere {
                     theme::hint(ui, "Tilt and roll need a full 360 × 180° panorama.");
                 }
-                if self.has_pixel_edit() {
+                if self.has_geometry_edit() {
                     let turn_only = self.e_pitch.abs() < 1e-3 && self.e_roll.abs() < 1e-3;
                     let text = if turn_only {
                         let snapped = self.effective_turn();
@@ -2444,12 +2572,14 @@ impl App {
                         h: ph,
                         view: [self.yaw, self.pitch, self.fov, self.dist, self.view_roll],
                         edit: [self.e_yaw, self.e_pitch, self.e_roll],
+                        grade: self.view_grade(),
                         fast,
                         doc: self.doc_serial,
                     };
                     if self.last_key != Some(key) {
                         let m = render::mul(&self.edit_matrix(), &self.view_m());
-                        let px = pano.render_perspective(pw, ph, self.fov, self.dist, &m, fast);
+                        let prepared = self.view_grade().prepare();
+                        let px = pano.render_perspective(pw, ph, self.fov, self.dist, &m, fast, prepared.as_ref());
                         self.upload(&ctx, pw, ph, px);
                         self.last_key = Some(key);
                     }
@@ -2502,11 +2632,13 @@ impl App {
                         h: ph,
                         view: [0.0; 5],
                         edit: [self.e_yaw, self.e_pitch, self.e_roll],
+                        grade: self.view_grade(),
                         fast,
                         doc: self.doc_serial,
                     };
                     if self.last_key != Some(key) {
-                        let px = pano.render_flat(pw, ph, &self.edit_matrix(), fast);
+                        let prepared = self.view_grade().prepare();
+                        let px = pano.render_flat(pw, ph, &self.edit_matrix(), fast, prepared.as_ref());
                         self.upload(&ctx, pw, ph, px);
                         self.last_key = Some(key);
                     }
@@ -3010,6 +3142,43 @@ fn angle_row(ui: &mut Ui, icon: &str, label: &str, value: &mut f32, max: f32, en
     changed
 }
 
+/// One colour slider: label, slider with signed value, right-click copy/paste, reset.
+fn grade_row(ui: &mut Ui, label: &str, tip: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>, enabled: bool) -> bool {
+    let mut changed = false;
+    ui.add_enabled_ui(enabled, |ui| {
+        ui.horizontal(|ui| {
+            ui.allocate_ui_with_layout(Vec2::new(84.0, 20.0), Layout::left_to_right(Align::Center), |ui| {
+                ui.set_min_width(84.0);
+                ui.label(RichText::new(label).size(12.5).color(WEAK)).on_hover_text(tip);
+            });
+            ui.spacing_mut().slider_width = (ui.available_width() - 26.0 - 64.0).max(60.0);
+            let (lo, hi) = (*range.start() as f64, *range.end() as f64);
+            let signed = lo < 0.0;
+            let r = ui
+                .add(
+                    egui::Slider::new(v, range)
+                        .step_by(1.0)
+                        .trailing_fill(!signed)
+                        .custom_formatter(move |n, _| if signed && n > 0.0 { format!("+{n:.0}") } else { format!("{n:.0}") })
+                        .custom_parser(|t| t.trim().trim_start_matches('+').replace(',', ".").parse::<f64>().ok()),
+                )
+                .on_hover_text(format!("{tip}. Double-click to reset."));
+            changed |= r.changed();
+            changed |= clip::number_menu(&r, v, lo..=hi, 0);
+            if r.double_clicked() {
+                *v = 0.0;
+                changed = true;
+            }
+            let reset = egui::Button::new(RichText::new(ic::ARROW_COUNTER_CLOCKWISE).size(13.0)).frame(false);
+            if ui.add_enabled(v.abs() > 1e-3, reset).on_hover_text("Reset").clicked() {
+                *v = 0.0;
+                changed = true;
+            }
+        });
+    });
+    changed
+}
+
 fn gpano_editor(ui: &mut Ui, g: &mut GPano) {
     egui::Grid::new("gpano_grid").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
         let lbl = |ui: &mut Ui, t: &str, tip: &str| {
@@ -3200,6 +3369,7 @@ impl App {
                         (h.recenter_card, "recenter & level card"),
                         (h.save_section, "save section"),
                         (h.view_card, "view card (direction, lens, frame)"),
+                        (h.color_card, "color card"),
                         (h.streetview_card, "Street View card"),
                     ] {
                         if on { drawn.push(name) } else { missing.push(name) }
@@ -3330,7 +3500,7 @@ impl App {
                     self.pitch = -self.pitch;
                     let ball = self.doc.as_ref().map(|d| {
                         let m = render::view_matrix(self.yaw, self.pitch);
-                        let px = d.pano.render_perspective(64, 64, 150.0, 1.04, &m, false);
+                        let px = d.pano.render_perspective(64, 64, 150.0, 1.04, &m, false, None);
                         px[0] == render::BACKGROUND && px[32 * 64 + 32] != render::BACKGROUND && px[32 * 64 + 4] != render::BACKGROUND
                     }) == Some(true);
                     let ok = planet && drawn && grows && shrinks && named_planet && named_hole && ball;
@@ -3524,6 +3694,63 @@ impl App {
                         ),
                     );
                     self.clear_history();
+                    // Colour grade: woodland preset, saved as a copy and compared with the preview transform.
+                    let preset = grade::presets()[1].grade;
+                    let mut bypassed = preset;
+                    bypassed.enhance_on = false;
+                    bypassed.adjust_on = false;
+                    a.mark = if bypassed.is_identity() { 1.0 } else { 0.0 };
+                    self.grade = preset;
+                    let _ = std::fs::create_dir_all(&work);
+                    self.start_save(ctx, work.join("selftest-graded.jpg"));
+                    a.next_phase();
+                }
+            }
+            18 => {
+                if self.job.is_none() && self.last_save.is_some() {
+                    let doc = self.doc.as_ref().unwrap();
+                    let res = match &self.last_save {
+                        Some(Ok(p)) => verify_copy(p, doc).and_then(|s| {
+                            if (s.w, s.h) != (doc.w, doc.h) {
+                                return Err(format!("graded copy is {} × {}", s.w, s.h));
+                            }
+                            if a.mark != 1.0 {
+                                return Err("bypassing both groups is not neutral".into());
+                            }
+                            let prep = grade::presets()[1].grade.prepare().ok_or("preset is neutral")?;
+                            let (src, out) = (&doc.pano.levels[0].rgb, &s.pano.levels[0].rgb);
+                            let (mut diff, mut l_in, mut l_out) = (0u64, 0u64, 0u64);
+                            let n = src.len() / 3;
+                            for i in (0..n).step_by(7) {
+                                let e = prep.apply([src[i * 3], src[i * 3 + 1], src[i * 3 + 2]]);
+                                for c in 0..3 {
+                                    diff += (e[c] as i64 - out[i * 3 + c] as i64).unsigned_abs();
+                                    l_in += src[i * 3 + c] as u64;
+                                    l_out += out[i * 3 + c] as u64;
+                                }
+                            }
+                            let samples = n.div_ceil(7) as f64 * 3.0;
+                            let mean = diff as f64 / samples;
+                            if mean > 4.0 {
+                                return Err(format!("saved colours differ from the preview transform by {mean:.1} on average"));
+                            }
+                            if l_out <= l_in {
+                                return Err("preset did not brighten the picture".into());
+                            }
+                            Ok(format!(
+                                "woodland preset saved as a copy: same size {} × {}, matches the preview transform (mean difference {mean:.1} after JPEG), brighter (mean {:.0} → {:.0}), rating and comment kept; bypassing both groups is neutral",
+                                s.w,
+                                s.h,
+                                l_in as f64 / samples,
+                                l_out as f64 / samples
+                            ))
+                        }),
+                        Some(Err(e)) => Err(e.clone()),
+                        None => Err("no result".into()),
+                    };
+                    a.record("color grade", res.is_ok(), res.unwrap_or_else(|e| e));
+                    self.reset_edits();
+                    self.clear_history();
                     a.finished = true;
                 }
             }
@@ -3613,6 +3840,7 @@ mod tests {
             xmp: doc.xmp.clone(),
             pano: doc.pano.clone(),
             edit: None,
+            grade: None,
             meta: Some(Some(g.clone())),
             target: p.clone(),
             backup: true,
@@ -3630,6 +3858,7 @@ mod tests {
             xmp: doc2.xmp.clone(),
             pano: doc2.pano.clone(),
             edit: Some([90.0, 0.0, 0.0]),
+            grade: None,
             meta: None,
             target: p.clone(),
             backup: true,
@@ -3647,5 +3876,40 @@ mod tests {
         // Column 0 of the result should look like source column 64 (red channel ~ x).
         let r = doc3.pano.levels[0].rgb[(64 * 256) * 3] as i32;
         assert!((r - 64).abs() < 12, "red at column 0 was {r}");
+    }
+
+    /// A partial panorama (not 2:1, can't be rotated) can still be graded; a bypassed grade
+    /// keeps the lossless byte path.
+    #[test]
+    fn grade_only_saves_keep_size_and_bypass_is_lossless() {
+        let dir = std::env::temp_dir().join("pano360-unit");
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("partial.jpg");
+        let img = image::RgbImage::from_fn(300, 100, |x, y| image::Rgb([(x % 256) as u8, (y * 2) as u8, 128]));
+        img.save_with_format(&p, image::ImageFormat::Jpeg).unwrap();
+        let doc = load(p.clone()).unwrap();
+        let task = |grade: Option<Grade>, target: PathBuf| SaveTask {
+            jpeg: doc.jpeg.clone(),
+            xmp: doc.xmp.clone(),
+            pano: doc.pano.clone(),
+            edit: None,
+            grade,
+            meta: None,
+            target,
+            backup: false,
+            encode: Settings::default().encode_choice(),
+            src_info: doc.src_info.clone(),
+        };
+        let mut bypassed = grade::presets()[1].grade;
+        bypassed.enhance_on = false;
+        bypassed.adjust_on = false;
+        let q = dir.join("partial-bypassed.jpg");
+        save(task(Some(bypassed), q.clone())).unwrap();
+        assert_eq!(std::fs::read(&q).unwrap(), std::fs::read(&p).unwrap(), "bypassed grade must keep the file byte for byte");
+        let q = dir.join("partial-graded.jpg");
+        save(task(Some(grade::presets()[1].grade), q.clone())).unwrap();
+        let graded = load(q).unwrap();
+        assert_eq!((graded.w, graded.h), (300, 100));
+        assert_ne!(graded.jpeg.rest, doc.jpeg.rest);
     }
 }

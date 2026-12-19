@@ -23,6 +23,7 @@ Panoramas with a GPS position can be published to Google Street View straight fr
 | --- | --- | --- |
 | Repair tags or change the opening view | 360° metadata, Starting view | Lossless. The compressed image data stays byte-for-byte identical. |
 | Move the seam or level the horizon | Turn, Tilt, Roll | Re-encodes the panorama. Even **Same as original** involves JPEG compression. |
+| Change colours and light | Color: Enhance, Adjust, presets | Re-encodes the panorama on save, like Turn. Bypassed or all-zero groups keep the lossless path. |
 | Make a regular picture from the scene | Choose a lens and frame, then press Ctrl+E | Exports a separate flat JPEG without 360° tags. |
 
 <details>
@@ -74,6 +75,16 @@ Panoramas with a GPS position can be published to Google Street View straight fr
   backup before the first overwrite. Saving writes a temporary file and then replaces the original.
 
 </details>
+
+## Colour grading
+
+The **Color** section grades the photo without touching the original until you save: presets, a one-slider
+**Enhance**, and **Adjust** sliders (Exposure, Highlights, Shadows, Contrast, Brightness, Black point, Saturation,
+Vibrance, Temperature, Tint). Each group has an on/off switch and a reset; double-click a slider to reset it;
+press and hold **Hold to compare** to see the original. The grade shows in both views, in flat exports and in saves
+(on the original pixel grid, so partial panoramas keep their size) and is part of undo/redo. Scales are Pano360's
+own and approximate; Definition/Clarity are not available yet. Details, processing order and a calibration tool:
+[docs/GRADING.md](docs/GRADING.md).
 
 ## Publish to Google Street View
 

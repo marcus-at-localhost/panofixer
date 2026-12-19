@@ -7,6 +7,7 @@ mod clip;
 mod demo;
 mod exif;
 mod gpano;
+mod grade;
 mod jpeg;
 mod quality;
 mod render;

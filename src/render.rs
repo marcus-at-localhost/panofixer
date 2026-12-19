@@ -4,6 +4,7 @@
 //! Conventions: direction (x right, y up, z forward). The image center is
 //! longitude 0, latitude 0. Longitude grows to the right.
 
+use crate::grade::Prepared;
 use eframe::egui::Color32;
 use rayon::prelude::*;
 use std::f32::consts::PI;
@@ -248,7 +249,7 @@ impl Pano {
     }
 
     #[inline]
-    fn sample(&self, level: usize, d: [f32; 3], bilinear: bool) -> Color32 {
+    fn sample(&self, level: usize, d: [f32; 3], bilinear: bool) -> Option<Color32> {
         let (lon, lat) = dir_to_lonlat(d);
         let p = &self.placement;
         let lv = &self.levels[level];
@@ -260,16 +261,16 @@ impl Pano {
             x = x.rem_euclid(p.full_w);
         }
         if x < 0.0 || y < 0.0 || x >= p.crop_w || y >= p.crop_h {
-            return BACKGROUND;
+            return None;
         }
         let sx = x * lv.w as f32 / p.crop_w;
         let sy = y * lv.h as f32 / p.crop_h;
         if bilinear {
             let c = self.levels[level].bilinear(sx, sy, p.wraps());
-            Color32::from_rgb(c[0] as u8, c[1] as u8, c[2] as u8)
+            Some(Color32::from_rgb(c[0] as u8, c[1] as u8, c[2] as u8))
         } else {
             let px = lv.px((sx as usize).min(lv.w - 1), (sy as usize).min(lv.h - 1));
-            Color32::from_rgb(px[0] as u8, px[1] as u8, px[2] as u8)
+            Some(Color32::from_rgb(px[0] as u8, px[1] as u8, px[2] as u8))
         }
     }
 
@@ -278,8 +279,9 @@ impl Pano {
     /// `dist` is the camera's distance from the sphere center (sphere radius 1):
     /// 0 = rectilinear ("dewarp"), 1 = stereographic ("tiny planet" when looking down),
     /// values in between give wide/fisheye looks, above 1 the sphere is seen from outside.
-    /// `hfov_deg` is the camera's own horizontal field of view.
-    pub fn render_perspective(&self, w: usize, h: usize, hfov_deg: f32, dist: f32, m: &Mat3, fast: bool) -> Vec<Color32> {
+    /// `hfov_deg` is the camera's own horizontal field of view. `grade` colours valid pixels only
+    /// (black outside the sphere and missing areas stay untouched).
+    pub fn render_perspective(&self, w: usize, h: usize, hfov_deg: f32, dist: f32, m: &Mat3, fast: bool, grade: Option<&Prepared>) -> Vec<Color32> {
         let tx = (hfov_deg.to_radians() / 2.0).tan();
         let ty = tx * h as f32 / w as f32;
         // Detail level per pixel: wide lenses squeeze the middle and stretch the edges (a tiny
@@ -307,18 +309,22 @@ impl Pano {
                 // About one source pixel per screen pixel on the chosen level.
                 let lf = (step * src_per_rad / 1.2).max(1e-6).log2().clamp(0.0, max_level);
                 let d = apply(m, r0);
-                *px = if fast {
+                let c = if fast {
                     self.sample(lf.round() as usize, d, false)
                 } else {
                     let l0 = lf.floor() as usize;
                     let f = lf - l0 as f32;
-                    let a = self.sample(l0, d, true);
-                    if f < 0.02 || l0 as f32 >= max_level {
-                        a
-                    } else {
-                        a.lerp_to_gamma(self.sample(l0 + 1, d, true), f)
-                    }
+                    self.sample(l0, d, true).map(|a| {
+                        if f < 0.02 || l0 as f32 >= max_level {
+                            a
+                        } else {
+                            self.sample(l0 + 1, d, true).map(|b| a.lerp_to_gamma(b, f)).unwrap_or(a)
+                        }
+                    })
                 };
+                if let Some(c) = c {
+                    *px = graded(c, grade);
+                }
             }
         });
         out
@@ -326,7 +332,7 @@ impl Pano {
 
     /// Render the whole sphere as a flat 2:1 image. `m` maps output directions
     /// to source directions.
-    pub fn render_flat(&self, w: usize, h: usize, m: &Mat3, fast: bool) -> Vec<Color32> {
+    pub fn render_flat(&self, w: usize, h: usize, m: &Mat3, fast: bool, grade: Option<&Prepared>) -> Vec<Color32> {
         let level = self.level_for(self.levels[0].w as f32 / self.placement.crop_w * self.placement.full_w / w as f32);
         let mut out = vec![BACKGROUND; w * h];
         out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
@@ -334,10 +340,23 @@ impl Pano {
             for (x, px) in row.iter_mut().enumerate() {
                 let lon = ((x as f32 + 0.5) / w as f32 - 0.5) * 2.0 * PI;
                 let d = apply(m, lonlat_to_dir(lon, lat));
-                *px = self.sample(level, d, !fast);
+                if let Some(c) = self.sample(level, d, !fast) {
+                    *px = graded(c, grade);
+                }
             }
         });
         out
+    }
+}
+
+#[inline]
+fn graded(c: Color32, grade: Option<&Prepared>) -> Color32 {
+    match grade {
+        Some(g) => {
+            let o = g.apply([c.r(), c.g(), c.b()]);
+            Color32::from_rgb(o[0], o[1], o[2])
+        }
+        None => c,
     }
 }
 
