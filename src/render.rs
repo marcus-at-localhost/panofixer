@@ -206,7 +206,25 @@ pub struct Pano {
     pub placement: Placement,
 }
 
-pub const BACKGROUND: Color32 = Color32::from_rgb(28, 30, 36);
+/// Outside the sphere (crystal ball) and outside partial panoramas: black, as in Insta360 Studio.
+pub const BACKGROUND: Color32 = Color32::BLACK;
+
+/// Where the horizon of a view looking straight down lands, as a share of the half frame width
+/// (tiny planet size). `hfov_deg` is the camera's horizontal field of view.
+pub fn planet_horizon_ratio(hfov_deg: f32, dist: f32) -> f32 {
+    // Horizon = 90° from the view axis: image radius sin 90° / (d + cos 90°) = 1 / d.
+    (1.0 / dist.max(1e-3)) / (hfov_deg.to_radians() / 2.0).tan()
+}
+
+/// Size of the whole sphere's outline seen from outside (distortion > 1), as a share of the
+/// half frame width; values below 1 mean the ball floats inside the frame.
+pub fn ball_outline_ratio(hfov_deg: f32, dist: f32) -> Option<f32> {
+    if dist <= 1.0 {
+        return None;
+    }
+    // The outline is where camera rays touch the sphere: half angle asin(1 / d).
+    Some((1.0 / dist).asin().tan() / (hfov_deg.to_radians() / 2.0).tan())
+}
 
 impl Pano {
     pub fn new(base: Level, placement: Placement) -> Pano {
@@ -368,6 +386,18 @@ mod tests {
         let (lon, lat) = dir_to_lonlat(apply(&m, [0.0, 0.0, 1.0]));
         assert!((lon.to_degrees() - 90.0).abs() < 1e-3);
         assert!((lat.to_degrees() - 30.0).abs() < 1e-3);
+    }
+
+    /// Proportions measured in Insta360 Studio screenshots (1:1 frame, 150° field of view):
+    /// distortion 0.95 → planet horizon at ≈0.29 of the half width (attachments/picture-6.png),
+    /// distortion 1.04 → whole ball outline at ≈0.938 (picture-8.png: ball radius 416 of 444 px).
+    #[test]
+    fn lens_model_matches_insta360_studio() {
+        let planet = planet_horizon_ratio(150.0, 0.95);
+        assert!((planet - 0.29).abs() < 0.015, "planet {planet}");
+        let ball = ball_outline_ratio(150.0, 1.04).unwrap();
+        assert!((ball - 0.938).abs() < 0.01, "ball {ball}");
+        assert!(ball_outline_ratio(150.0, 1.0).is_none());
     }
 
     #[test]

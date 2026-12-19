@@ -296,6 +296,24 @@
    "source": "Insta360 Studio tiny planet (attachments/picture-6.png), src/app.rs LENSES"
   },
   {
+   "name": "planet horizon share of half width at 150 deg / 0.95",
+   "group": "lens",
+   "value": 0.282,
+   "source": "src/render.rs planet_horizon_ratio; Insta360 Studio screenshot attachments/picture-6.png measures about 0.29"
+  },
+  {
+   "name": "crystal ball outline share of half width at 150 deg / 1.04",
+   "group": "lens",
+   "value": 0.937,
+   "source": "src/render.rs ball_outline_ratio; Insta360 Studio screenshot attachments/picture-8.png measures 0.938"
+  },
+  {
+   "name": "outside the sphere colour",
+   "group": "rendering",
+   "value": "black",
+   "source": "src/render.rs BACKGROUND (as Insta360 Studio, attachments/picture-8.png)"
+  },
+  {
    "name": "tiny planet preset tilt",
    "group": "lens",
    "value": -89.9,

@@ -137,12 +137,12 @@ struct Lens {
 }
 
 const LENSES: [Lens; 4] = [
-    Lens { name: "Dewarp", icon: ic::FRAME_CORNERS, tip: "Straight lines, like a normal camera (1)", fov: 90.0, dist: 0.0, pitch: None },
-    Lens { name: "Wide", icon: ic::ARROWS_OUT_LINE_HORIZONTAL, tip: "Wide angle with gentle curve (2)", fov: 110.0, dist: 0.4, pitch: None },
-    Lens { name: "Fisheye", icon: ic::APERTURE, tip: "Very wide, strongly curved (3)", fov: 130.0, dist: 0.8, pitch: None },
+    Lens { name: "Dewarp", icon: ic::FRAME_CORNERS, tip: "Straight lines, like a normal camera (1) · 90°, distortion 0", fov: 90.0, dist: 0.0, pitch: None },
+    Lens { name: "Wide", icon: ic::ARROWS_OUT_LINE_HORIZONTAL, tip: "Wide angle with gentle curve (2) · 110°, distortion 0.40", fov: 110.0, dist: 0.4, pitch: None },
+    Lens { name: "Fisheye", icon: ic::APERTURE, tip: "Very wide, strongly curved (3) · 130°, distortion 0.80", fov: 130.0, dist: 0.8, pitch: None },
     // Same as Insta360 Studio's tiny planet: 150° field of view, distortion 0.95, looking straight down –
     // a small planet with the sky wrapped around it. Scroll to grow or shrink the planet.
-    Lens { name: "Tiny planet", icon: ic::PLANET, tip: "Small planet with the sky around it – scroll to resize (4)", fov: 150.0, dist: 0.95, pitch: Some(-89.9) },
+    Lens { name: "Tiny planet", icon: ic::PLANET, tip: "Small planet with the sky around it (4) · 150°, distortion 0.95, looking straight down", fov: 150.0, dist: 0.95, pitch: Some(-89.9) },
 ];
 
 const FOV_MIN: f32 = 10.0;
@@ -701,6 +701,78 @@ impl App {
                 && (l.dist - self.dist).abs() < 0.01
                 && l.pitch.map(|p| (p - self.pitch).abs() < 0.5).unwrap_or(true)
         })
+    }
+
+    /// Name of the current look and what the distortion value does, like Insta360 Studio's lens model:
+    /// 0 straight lines, up to 1 more and more curved, 1 = stereographic (tiny planet when looking down),
+    /// above 1 the camera leaves the sphere and the whole ball floats in the frame.
+    fn lens_look(&self) -> (&'static str, &'static str) {
+        let down = self.pitch < -60.0;
+        let up = self.pitch > 60.0;
+        let d = self.dist;
+        if d < 0.05 {
+            if self.fov > 150.0 {
+                ("Dewarp, very wide", "Straight lines, but the edges stretch a lot – add distortion for a rounder look.")
+            } else {
+                ("Dewarp", "Straight lines like a normal camera. Best for buildings and rooms.")
+            }
+        } else if d < 0.6 {
+            ("Wide", "Lines bend gently towards the edges; faces at the edges stay natural.")
+        } else if d < 0.9 {
+            ("Fisheye", "Strong curve, very wide. Good for action and tight spaces.")
+        } else if d <= 1.005 {
+            if down {
+                ("Tiny planet", "The ground becomes a small planet with the sky around it.")
+            } else if up {
+                ("Rabbit hole", "Looking up: the sky becomes a hole surrounded by the scene.")
+            } else {
+                ("Stereographic", "Extremely wide while shapes stay round. Look straight down for a tiny planet.")
+            }
+        } else {
+            match render::ball_outline_ratio(self.fov, d) {
+                Some(r) if r < 1.0 => ("Crystal ball", "The whole sphere floats in the frame, black around it."),
+                _ => ("Crystal ball (cropped)", "Above 1 the camera leaves the sphere; increase distortion to see the whole ball."),
+            }
+        }
+    }
+
+    /// Below the lens sliders: the current look and, for planets, the tips that make them work.
+    fn lens_guide(&mut self, ui: &mut Ui) {
+        let (name, what) = self.lens_look();
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            ui.label(RichText::new(format!("{} {name}", ic::EYE)).size(12.5).color(TEXT));
+            ui.label(RichText::new(format!("– {what}")).size(12.0).color(WEAK));
+        });
+        let planet = self.dist >= 0.9 && self.pitch.abs() > 60.0;
+        if !planet {
+            return;
+        }
+        let tip = |ui: &mut Ui, t: &str| {
+            ui.horizontal_wrapped(|ui| {
+                ui.add_space(4.0);
+                ui.label(RichText::new(format!("{} {t}", ic::DOT_OUTLINE)).size(12.0).color(WEAK));
+            });
+        };
+        tip(ui, "Drag sideways to turn the planet – put your subject at the top.");
+        tip(ui, "Distortion sets the size: lower = bigger planet, above 1 = crystal ball.");
+        tip(ui, "Level the horizon first (Recenter & level) so the planet is round.");
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 6.0;
+            if self.settings.aspect != Aspect::R1x1 {
+                if ui.small_button(format!("{} Use 1:1 frame", ic::SQUARE)).on_hover_text("Planets look best in a square frame").clicked() {
+                    self.settings.aspect = Aspect::R1x1;
+                }
+            }
+            let (label, hover) = if self.pitch < 0.0 {
+                (format!("{} Flip to rabbit hole", ic::ARROWS_DOWN_UP), "Look straight up instead of down")
+            } else {
+                (format!("{} Flip to tiny planet", ic::ARROWS_DOWN_UP), "Look straight down instead of up")
+            };
+            if ui.small_button(label).on_hover_text(hover).clicked() {
+                self.pitch = -self.pitch;
+            }
+        });
     }
 
     /// Where the 360° view is drawn inside the viewer: the whole area, or the chosen frame.
@@ -1490,9 +1562,7 @@ impl App {
                     0.0..=DIST_MAX,
                     false,
                 );
-                if self.dist > 0.005 && self.fov > 150.0 {
-                    theme::hint(ui, &format!("{} Very wide – edges stretch a lot.", ic::INFO));
-                }
+                self.lens_guide(ui);
 
                 ui.add_space(2.0);
                 ui.separator();
@@ -3253,12 +3323,22 @@ impl App {
                     self.zoom(1.1);
                     let shrinks = self.dist > d0 && self.fov == f0;
                     self.apply_lens(3);
-                    let ok = planet && drawn && grows && shrinks;
+                    // Named looks and the crystal ball (black around the whole sphere, as in Insta360 Studio).
+                    let named_planet = self.lens_look().0 == "Tiny planet";
+                    self.pitch = -self.pitch;
+                    let named_hole = self.lens_look().0 == "Rabbit hole";
+                    self.pitch = -self.pitch;
+                    let ball = self.doc.as_ref().map(|d| {
+                        let m = render::view_matrix(self.yaw, self.pitch);
+                        let px = d.pano.render_perspective(64, 64, 150.0, 1.04, &m, false);
+                        px[0] == render::BACKGROUND && px[32 * 64 + 32] != render::BACKGROUND && px[32 * 64 + 4] != render::BACKGROUND
+                    }) == Some(true);
+                    let ok = planet && drawn && grows && shrinks && named_planet && named_hole && ball;
                     a.record(
                         "lens",
                         ok,
                         format!(
-                            "key 4 → tiny planet (field of view {:.0}°, distortion {:.2}, tilt {:.1}°), rendered; zoom in narrowed the view to {:.0}° with the same lens, zoom out bent it further",
+                            "key 4 → tiny planet (field of view {:.0}°, distortion {:.2}, tilt {:.1}°), rendered; zoom in narrowed the view to {:.0}° with the same lens, zoom out bent it further; looks named (tiny planet / rabbit hole); crystal ball 150°/1.04 floats on black",
                             f0, d0, self.pitch, f_in
                         ),
                     );
@@ -3297,8 +3377,10 @@ impl App {
                             }
                             // Like Insta360: a small planet, sky all around it up to the frame edges.
                             let planet_r = (0..320).find(|k| !ground(320, 320 - k)).unwrap_or(320);
-                            if !(60..=120).contains(&planet_r) {
-                                return Err(format!("planet radius {planet_r} px of 320, expected about 90"));
+                            // Lens model prediction (matches Insta360 Studio's proportions, see render tests).
+                            let expected = render::planet_horizon_ratio(150.0, 0.95) * 320.0;
+                            if (planet_r as f32 - expected).abs() > 12.0 {
+                                return Err(format!("planet radius {planet_r} px of 320, expected {expected:.0}"));
                             }
                             for (x, y) in [(320, 6), (6, 320), (633, 320), (320, 633), (12, 12), (627, 627)] {
                                 let i = (y * 640 + x) * 3;

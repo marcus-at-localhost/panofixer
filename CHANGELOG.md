@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added
+
+- The View section names the current look (Dewarp, Wide, Fisheye, Tiny planet, Rabbit hole, Crystal ball) and says what it is good for. Lens buttons show their exact values on hover.
+- Tiny planet tips right where you need them: turn the planet so the subject is on top, use distortion to size it, level the horizon first. One click switches to a square 1:1 frame or flips between tiny planet and rabbit hole (looking up).
+
+### Fixed
+
+- Outside the sphere (crystal ball, distortion above 1) and outside partial panoramas is now black, as in Insta360 Studio, instead of dark grey in the view and in exports.
+
 ## [0.3.1] - 2026-12-19
 
 ### Fixed

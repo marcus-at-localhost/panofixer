@@ -34,6 +34,9 @@ editing and saving. There is no external original to measure: every value comes 
 | Tiny planet preset (key 4) | 150°, distortion 0.95, tilt −89.9° (planet radius ≈ 0.28 of the half width) | `LENSES` (values from an Insta360 Studio screenshot) |
 | Zoom out | field of view up to 120°, then distortion +1.2 per e-fold of zoom | `App::zoom` |
 | Zoom in | distortion above 1 back to 1, then a field of view above 120° back to 120° (planet grows), then distortion, then field of view | `App::zoom` |
+| Insta360 Studio comparison | 150°/0.95 → planet horizon at 0.282 of the half width (screenshot ≈0.29); 150°/1.04 → ball outline at 0.937 (screenshot 0.938) | `render::planet_horizon_ratio`, `render::ball_outline_ratio`, test `lens_model_matches_insta360_studio` |
+| Look names | distortion < 0.05 Dewarp, < 0.6 Wide, < 0.9 Fisheye, ≤ 1 Tiny planet (tilt < −60°) / Rabbit hole (> 60°) / Stereographic, > 1 Crystal ball | `App::lens_look` |
+| Outside the sphere | black | `render::BACKGROUND` |
 | Detail level | per pixel from the angle between neighbouring rays, two pyramid levels blended | `Pano::render_perspective` |
 | Drag speed with distortion | fov ÷ frame width × (1 + distortion) | `App::viewer` |
 | Frames | Free, 1:1, 9:16, 16:9, 4:3, 3:4, 2.35:1 | `Aspect` |
