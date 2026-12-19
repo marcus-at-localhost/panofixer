@@ -3,6 +3,7 @@
 Pano360 is a Windows desktop app for viewing and fixing 360° JPEG panoramas.
 If a photo opens as a stretched rectangle in a 360° viewer, its panorama tags may be missing.
 Pano360 can restore those tags and choose where the viewer looks first without recompressing the image.
+Panoramas with a GPS position can be published to Google Street View straight from the app.
 
 **[Download Pano360 for Windows x64](https://github.com/marcus-at-localhost/panofixer/releases/latest/download/pano360.exe)** · [Release notes and checksums](https://github.com/marcus-at-localhost/panofixer/releases) · [Changelog](CHANGELOG.md)
 

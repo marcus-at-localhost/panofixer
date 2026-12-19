@@ -1,6 +1,6 @@
 [package]
 name = "pano360"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "Viewer and fixer for 360 equirectangular panoramas: GPano metadata, recentering, horizon leveling"
 

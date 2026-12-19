@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+## [0.2.0] - 2026-12-19
+
+Publish geotagged panoramas to Google Street View. Download **pano360.exe** and run it directly; the executable is unsigned.
+Publishing needs a one-time setup with your own free Google Cloud project, which the app walks you through.
+
 ### Added
 
 - **Publish to Google Street View** from the new Street View section: it reads the photo's GPS position, compass heading and capture date, shows what is missing, and uploads after a confirmation. Sign-in happens in your browser with your own Google Cloud project; the one-time setup is explained step by step in the app.
