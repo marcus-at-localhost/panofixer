@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.4.0] - 2026-12-19
+
 ### Added
 
 - **Look (LUT)** in the Color section: load a `.cube` 3D LUT (from DaVinci Resolve, Premiere, Photoshop and others) as a look with an Amount slider and a bypass switch, and save the whole grade as a 33³ `.cube` for other apps. 1D shapers, `DOMAIN_MIN`/`DOMAIN_MAX` and input ranges are read; values are treated as sRGB.
