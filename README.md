@@ -180,10 +180,28 @@ show it too (GNU toolchain only; with MSVC the window icon still works).
 
 ## Publishing a Windows release
 
-Move the Unreleased entries in CHANGELOG.md into a section headed `## [0.1.1] - YYYY-MM-DD` using the actual version and date. Keep the Unreleased heading for future changes.
-Update the package version in Cargo.toml, run `cargo test` to refresh Cargo.lock,
-commit both files with the changes and push main. Tag that commit with the matching
-version and push the tag, for example `git tag v0.1.1` followed by `git push origin v0.1.1`.
-GitHub Actions tests the code, builds the unsigned Windows x64 executable and publishes
-it with its SHA-256 checksum, the full changelog and the matching release notes. Running Windows release manually in Actions only creates
-a build artifact for testing.
+From a Windows checkout with Git push access and the Rust build tools above, you can publish
+without AI or a local GitHub CLI login.
+
+1. Add user-facing notes under **Unreleased** in [CHANGELOG.md](CHANGELOG.md). Commit your work on `main`.
+2. Double-click **publish.cmd** and enter a higher version such as `0.3.0`.
+3. Review the destination, notes and outgoing commits. Type the exact tag (for example `v0.3.0`) to confirm. Any other input cancels.
+4. Follow [Windows release in GitHub Actions](https://github.com/marcus-at-localhost/panofixer/actions/workflows/release.yml).
+   Once the push succeeds, you can close the local window.
+
+For a local preview using the last fetched Git state, run the first command in PowerShell.
+The second command starts the same interactive release as the launcher.
+
+```powershell
+.\publish.ps1 -Version 0.3.0
+.\publish.ps1 -Version 0.3.0 -Publish
+```
+
+The script updates Cargo.toml, Cargo.lock and the dated changelog, checks the release notes,
+runs the Rust tests and commits those three files. It pushes main and the annotated tag together.
+GitHub builds the unsigned Windows x64 executable and publishes it with the checksum and changelog.
+A manual Actions run only builds a test artifact.
+
+If tests fail, review the uncommitted release edits. If the push fails after tagging, check
+`git status` and the remote tags before retrying `git push --atomic origin main v0.3.0`
+with your actual tag. If GitHub fails after the push, inspect the failed job before rerunning it.

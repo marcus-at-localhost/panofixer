@@ -37,6 +37,6 @@ If the header icon or accent colour changes, regenerate the icon too.
 ## Releases
 
 - After every bug fix or new feature, describe the user-visible change under Unreleased in CHANGELOG.md and explicitly offer the user a new release. Wait for authorization before tagging or publishing unless the user already requested a release.
-- For each release, update Cargo.toml and Cargo.lock, move the relevant notes into a dated version section matching the existing format, and keep an empty Unreleased heading. Run the checks above before tagging.
+- Run the checks above before tagging. For an authorized release, use `publish.cmd` or `publish.ps1 -Version X.Y.Z -Publish` from clean main. The script updates both Cargo files and dates the Unreleased notes. Leave those edits to the script.
 - Ship CHANGELOG.md with the executable and use the matching section as GitHub release notes. See README.md for the tag workflow.
 - Refresh docs/pano360.png with the demo screenshot when the interface changes significantly.

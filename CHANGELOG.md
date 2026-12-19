@@ -4,6 +4,7 @@
 
 ### Added
 
+- Maintainers can double-click publish.cmd to review and publish a Windows release with Git and Rust. No local GitHub CLI login is required.
 - **Undo and redo** with Ctrl+Z and Ctrl+Y (also Ctrl+Shift+Z and two arrow buttons in the save section). Each slider drag or typed value is one step; up to 100 steps per photo. "Undo all" is now "Discard all" and can itself be undone.
 - Right-click menus on input fields: **Cut / Copy / Paste / Select all** for text, **Copy value / Paste value** for numbers.
 
