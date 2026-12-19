@@ -6,6 +6,9 @@ Read `README.md` first; `docs/MECHANICS.md` / `mechanics.json` list the numbers 
 
 ## Rules
 
+- For GitHub CLI (`gh`) operations, use the account that owns this repository's `origin`
+  (currently `marcus-at-localhost`). Check `gh auth status` and switch with
+  `gh auth switch --hostname github.com --user marcus-at-localhost` if needed.
 - **Git: always commit.** This folder is a git repository. After every finished change (code, docs, assets),
   run the tests and commit with a short English message describing the change. Never leave work uncommitted
   at the end of a turn. Don't commit build output (`target/`, `dist/`, `shots/` are ignored).
