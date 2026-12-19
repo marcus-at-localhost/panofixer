@@ -82,6 +82,40 @@ pub fn lonlat_to_dir(lon: f32, lat: f32) -> [f32; 3] {
     [cp * sl, sp, cp * cl]
 }
 
+/// Direction on the sphere seen through image-plane point (u, v) by a camera
+/// sitting `dist` behind the sphere center (looking along +z). `None` when
+/// the ray misses the sphere (only possible for `dist` > 1).
+#[inline]
+pub fn camera_ray(u: f32, v: f32, dist: f32) -> Option<[f32; 3]> {
+    if dist < 1e-4 {
+        return Some([u, v, 1.0]);
+    }
+    // Camera at C = (0, 0, -d), ray C + t (u, v, 1); far intersection with the unit sphere.
+    let dd = u * u + v * v + 1.0;
+    let disc = dist * dist - dd * (dist * dist - 1.0);
+    if disc < 0.0 {
+        return None;
+    }
+    let t = (dist + disc.sqrt()) / dd;
+    Some([t * u, t * v, t - dist])
+}
+
+/// Inverse of [`camera_ray`]: image-plane point of a unit direction `c`
+/// (camera frame), if it is visible.
+#[inline]
+pub fn project_dir(c: [f32; 3], dist: f32) -> Option<(f32, f32)> {
+    let den = dist + c[2];
+    if den <= 0.02 || 1.0 + dist * c[2] < 0.0 {
+        return None;
+    }
+    Some((c[0] / den, c[1] / den))
+}
+
+/// Pan, tilt and an optional rotation of the picture around the view axis.
+pub fn view_matrix_rolled(yaw_deg: f32, pitch_deg: f32, roll_deg: f32) -> Mat3 {
+    mul(&view_matrix(yaw_deg, pitch_deg), &rot_z(roll_deg.to_radians()))
+}
+
 /// One level of the image pyramid (RGB, 8 bit).
 pub struct Level {
     pub w: usize,
@@ -221,19 +255,28 @@ impl Pano {
         }
     }
 
-    /// Render a perspective view. `m` maps camera rays to source directions.
-    pub fn render_perspective(&self, w: usize, h: usize, hfov_deg: f32, m: &Mat3, fast: bool) -> Vec<Color32> {
+    /// Render a view. `m` maps camera rays to source directions.
+    ///
+    /// `dist` is the camera's distance from the sphere center (sphere radius 1):
+    /// 0 = rectilinear ("dewarp"), 1 = stereographic ("tiny planet" when looking down),
+    /// values in between give wide/fisheye looks, above 1 the sphere is seen from outside.
+    /// `hfov_deg` is the camera's own horizontal field of view.
+    pub fn render_perspective(&self, w: usize, h: usize, hfov_deg: f32, dist: f32, m: &Mat3, fast: bool) -> Vec<Color32> {
         let tx = (hfov_deg.to_radians() / 2.0).tan();
         let ty = tx * h as f32 / w as f32;
-        let src_per_px = self.placement.full_w * hfov_deg / 360.0 / w as f32;
+        // Detail level from the camera's own field of view. Lens distortion shrinks the center
+        // and stretches the edges; this keeps the edges sharp at the cost of a little extra work.
+        let rad_per_px = 2.0 * tx / w as f32;
+        let src_per_px = self.placement.full_w * rad_per_px / (2.0 * PI);
         let level = self.level_for(src_per_px * self.levels[0].w as f32 / self.placement.crop_w);
         let mut out = vec![BACKGROUND; w * h];
         out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
             let sy = ((y as f32 + 0.5) / h as f32) * 2.0 - 1.0;
             for (x, px) in row.iter_mut().enumerate() {
                 let sx = ((x as f32 + 0.5) / w as f32) * 2.0 - 1.0;
-                let d = apply(m, [sx * tx, -sy * ty, 1.0]);
-                *px = self.sample(level, d, !fast);
+                if let Some(ray) = camera_ray(sx * tx, -sy * ty, dist) {
+                    *px = self.sample(level, apply(m, ray), !fast);
+                }
             }
         });
         out
@@ -301,6 +344,22 @@ mod tests {
         let (lon, lat) = dir_to_lonlat(apply(&m, [0.0, 0.0, 1.0]));
         assert!((lon.to_degrees() - 90.0).abs() < 1e-3);
         assert!((lat.to_degrees() - 30.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn camera_ray_and_projection_are_inverse() {
+        for dist in [0.0f32, 0.4, 0.8, 1.0, 1.5] {
+            for (u, v) in [(0.0f32, 0.0f32), (0.5, -0.3), (1.2, 0.7)] {
+                let Some(r) = camera_ray(u, v, dist) else { continue };
+                let n = (r[0] * r[0] + r[1] * r[1] + r[2] * r[2]).sqrt();
+                let (pu, pv) = project_dir([r[0] / n, r[1] / n, r[2] / n], dist).unwrap();
+                assert!((pu - u).abs() < 1e-3 && (pv - v).abs() < 1e-3, "dist {dist}: {u},{v} -> {pu},{pv}");
+            }
+        }
+        // Stereographic: the image plane radius is tan(theta / 2).
+        let r = camera_ray(1.0, 0.0, 1.0).unwrap();
+        let (lon, _) = dir_to_lonlat(r);
+        assert!((lon.to_degrees() - 90.0).abs() < 1e-3);
     }
 
     #[test]

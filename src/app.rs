@@ -26,12 +26,135 @@ struct Settings {
     full_color: bool,
     show_grid: bool,
     last_dir: Option<PathBuf>,
+    /// Which side panel sections are unfolded.
+    folds: Folds,
+    show_panel: bool,
+    /// Frame of the 360° view, also used for exporting it.
+    aspect: Aspect,
+    export_quality: u8,
+    export_dir: Option<PathBuf>,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { keep_backup: true, same_as_original: true, quality: 92, full_color: true, show_grid: false, last_dir: None }
+        Settings {
+            keep_backup: true,
+            same_as_original: true,
+            quality: 92,
+            full_color: true,
+            show_grid: false,
+            last_dir: None,
+            folds: Folds::default(),
+            show_panel: true,
+            aspect: Aspect::Free,
+            export_quality: 92,
+            export_dir: None,
+        }
     }
+}
+
+#[derive(Serialize, Deserialize, Clone, Copy)]
+#[serde(default)]
+struct Folds {
+    file: bool,
+    view: bool,
+    meta: bool,
+    start: bool,
+    recenter: bool,
+}
+
+impl Default for Folds {
+    fn default() -> Self {
+        Folds { file: true, view: true, meta: true, start: true, recenter: true }
+    }
+}
+
+/// Frame of the 360° view (and of exported flat photos).
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Debug)]
+enum Aspect {
+    Free,
+    R1x1,
+    R9x16,
+    R16x9,
+    R4x3,
+    R3x4,
+    R235x1,
+}
+
+impl Aspect {
+    const ALL: [Aspect; 7] = [Aspect::Free, Aspect::R1x1, Aspect::R9x16, Aspect::R16x9, Aspect::R4x3, Aspect::R3x4, Aspect::R235x1];
+
+    /// Width / height, `None` = follows the window.
+    fn ratio(self) -> Option<f32> {
+        match self {
+            Aspect::Free => None,
+            Aspect::R1x1 => Some(1.0),
+            Aspect::R9x16 => Some(9.0 / 16.0),
+            Aspect::R16x9 => Some(16.0 / 9.0),
+            Aspect::R4x3 => Some(4.0 / 3.0),
+            Aspect::R3x4 => Some(3.0 / 4.0),
+            Aspect::R235x1 => Some(2.35),
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Aspect::Free => "Free",
+            Aspect::R1x1 => "1:1",
+            Aspect::R9x16 => "9:16",
+            Aspect::R16x9 => "16:9",
+            Aspect::R4x3 => "4:3",
+            Aspect::R3x4 => "3:4",
+            Aspect::R235x1 => "2.35:1",
+        }
+    }
+
+    /// A small rectangle with the frame's shape, for menus.
+    fn paint_icon(self, ui: &mut Ui, color: Color32) {
+        let (rect, _) = ui.allocate_exact_size(Vec2::new(18.0, 14.0), Sense::hover());
+        let r = self.ratio().unwrap_or(1.5);
+        let (w, h) = if r >= 1.0 { (16.0, 16.0 / r) } else { (14.0 * r, 14.0) };
+        let shape = Rect::from_center_size(rect.center(), Vec2::new(w.max(4.0), h.max(4.0)));
+        let stroke = if self == Aspect::Free { Stroke::new(1.0, color.gamma_multiply(0.6)) } else { Stroke::new(1.3, color) };
+        ui.painter().rect_stroke(shape, CornerRadius::same(2), stroke, egui::StrokeKind::Inside);
+    }
+}
+
+/// Lens presets for the 360° view: camera field of view and distance from the sphere center.
+struct Lens {
+    name: &'static str,
+    icon: &'static str,
+    tip: &'static str,
+    fov: f32,
+    dist: f32,
+    /// Tiny planet looks straight down.
+    pitch: Option<f32>,
+}
+
+const LENSES: [Lens; 4] = [
+    Lens { name: "Dewarp", icon: ic::FRAME_CORNERS, tip: "Straight lines, like a normal camera (1)", fov: 90.0, dist: 0.0, pitch: None },
+    Lens { name: "Wide", icon: ic::ARROWS_OUT_LINE_HORIZONTAL, tip: "Wide angle with gentle curve (2)", fov: 110.0, dist: 0.4, pitch: None },
+    Lens { name: "Fisheye", icon: ic::APERTURE, tip: "Very wide, strongly curved (3)", fov: 130.0, dist: 0.8, pitch: None },
+    Lens { name: "Tiny planet", icon: ic::PLANET, tip: "Look straight down with a stereographic lens (4)", fov: 120.0, dist: 1.0, pitch: Some(-89.9) },
+];
+
+const FOV_MIN: f32 = 10.0;
+const FOV_MAX: f32 = 170.0;
+const DIST_MAX: f32 = 1.5;
+/// Zooming out widens the field of view up to here, then adds lens distortion.
+const ZOOM_WIDE_FOV: f32 = 120.0;
+
+struct ExportDialog {
+    /// false = flat photo of the current view, true = 360° copy.
+    panorama: bool,
+    name: String,
+    dir: PathBuf,
+    w: u32,
+    h: u32,
+    /// Ratio used when the frame is "Free" (the view's shape when the dialog opened).
+    free_ratio: f32,
+    /// Width of the view at one source pixel per output pixel in the center.
+    native_w: u32,
 }
 
 impl Settings {
@@ -49,6 +172,7 @@ struct HudSeen {
     start_view_card: bool,
     recenter_card: bool,
     save_section: bool,
+    view_card: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -98,6 +222,7 @@ enum Action {
 enum Job {
     Load(Receiver<Result<Doc, String>>),
     Save(Receiver<Result<PathBuf, String>>),
+    Export(Receiver<Result<PathBuf, String>>),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -105,7 +230,7 @@ struct RenderKey {
     mode: Mode,
     w: usize,
     h: usize,
-    view: [f32; 3],
+    view: [f32; 5],
     edit: [f32; 3],
     fast: bool,
     doc: usize,
@@ -127,6 +252,13 @@ pub struct App {
     yaw: f32,
     pitch: f32,
     fov: f32,
+    /// Lens: camera distance from the sphere center (0 = dewarp, 1 = stereographic).
+    dist: f32,
+    /// Rotation of the picture around the viewing axis (view only, not saved into the image).
+    view_roll: f32,
+    export: Option<ExportDialog>,
+    last_export: Option<Result<PathBuf, String>>,
+    fullscreen: bool,
     velocity: Vec2,
     last_interaction: f64,
     e_yaw: f32,
@@ -235,15 +367,30 @@ fn save(t: SaveTask) -> Result<PathBuf, String> {
             std::fs::copy(&t.target, &b).map_err(|e| format!("Could not create the backup: {e}"))?;
         }
     }
-    let mut tmp = t.target.clone().into_os_string();
+    write_atomic(&t.target, &bytes)?;
+    Ok(t.target)
+}
+
+/// Write to a temporary file next to `target`, then replace `target` with it.
+fn write_atomic(target: &Path, bytes: &[u8]) -> Result<(), String> {
+    let mut tmp = target.to_path_buf().into_os_string();
     tmp.push(".pano360-tmp");
     let tmp = PathBuf::from(tmp);
-    std::fs::write(&tmp, &bytes).map_err(|e| format!("Could not write the file: {e}"))?;
-    std::fs::rename(&tmp, &t.target).map_err(|e| {
+    std::fs::write(&tmp, bytes).map_err(|e| format!("Could not write the file: {e}"))?;
+    std::fs::rename(&tmp, target).map_err(|e| {
         let _ = std::fs::remove_file(&tmp);
         format!("Could not replace the file: {e}")
-    })?;
-    Ok(t.target)
+    })
+}
+
+/// Scale (w, h) down so the longer side is at most `max`.
+fn fit_long_side(w: &mut u32, h: &mut u32, max: u32) {
+    let long = (*w).max(*h);
+    if long > max {
+        let k = max as f64 / long as f64;
+        *w = ((*w as f64 * k).round() as u32).max(16);
+        *h = ((*h as f64 * k).round() as u32).max(16);
+    }
 }
 
 impl App {
@@ -265,6 +412,11 @@ impl App {
             yaw: 0.0,
             pitch: 0.0,
             fov: 90.0,
+            dist: 0.0,
+            view_roll: 0.0,
+            export: None,
+            last_export: None,
+            fullscreen: false,
             velocity: Vec2::ZERO,
             last_interaction: 0.0,
             e_yaw: 0.0,
@@ -339,7 +491,72 @@ impl App {
         self.yaw = 0.0;
         self.pitch = 0.0;
         self.fov = 90.0;
+        self.dist = 0.0;
+        self.view_roll = 0.0;
         self.velocity = Vec2::ZERO;
+    }
+
+    /// Camera orientation including the view rotation.
+    fn view_m(&self) -> render::Mat3 {
+        render::view_matrix_rolled(self.yaw, self.pitch, self.view_roll)
+    }
+
+    /// Zoom by `factor` (> 1 zooms out). Out: widen the field of view up to
+    /// ZOOM_WIDE_FOV, then bend the lens towards fisheye / tiny planet.
+    /// In: straighten the lens first, then narrow the field of view.
+    fn zoom(&mut self, factor: f32) {
+        let s = factor.ln();
+        if s > 0.0 {
+            if self.fov < ZOOM_WIDE_FOV {
+                self.fov = (self.fov * s.exp()).min(ZOOM_WIDE_FOV);
+            } else {
+                self.dist = (self.dist + s * 1.2).min(DIST_MAX);
+            }
+        } else if s < 0.0 {
+            if self.dist > 0.0 {
+                self.dist = (self.dist + s * 1.2).max(0.0);
+            } else {
+                self.fov = (self.fov * s.exp()).max(FOV_MIN);
+            }
+        }
+    }
+
+    fn apply_lens(&mut self, i: usize) {
+        let l = &LENSES[i];
+        self.fov = l.fov;
+        self.dist = l.dist;
+        if let Some(p) = l.pitch {
+            self.pitch = p;
+        } else if self.pitch < -80.0 {
+            // Coming back from tiny planet: look at the horizon again.
+            self.pitch = 0.0;
+        }
+        self.mode = Mode::Sphere;
+        self.velocity = Vec2::ZERO;
+    }
+
+    fn active_lens(&self) -> Option<usize> {
+        LENSES.iter().position(|l| {
+            (l.fov - self.fov).abs() < 0.5
+                && (l.dist - self.dist).abs() < 0.01
+                && l.pitch.map(|p| (p - self.pitch).abs() < 0.5).unwrap_or(true)
+        })
+    }
+
+    /// Where the 360° view is drawn inside the viewer: the whole area, or the chosen frame.
+    fn frame_rect(&self, area: Rect) -> Rect {
+        match self.settings.aspect.ratio() {
+            None => area,
+            Some(r) => {
+                let a = area.shrink(14.0);
+                let (mut w, mut h) = (a.width(), a.width() / r);
+                if h > a.height() {
+                    h = a.height();
+                    w = h * r;
+                }
+                Rect::from_center_size(a.center(), Vec2::new(w, h))
+            }
+        }
     }
 
     fn toast(&mut self, ctx: &egui::Context, text: impl Into<String>, error: bool) {
@@ -432,7 +649,8 @@ impl App {
         let mut ng = self.working_gpano().unwrap_or_else(|| doc.repaired());
         ng.init_heading = Some(wrap360(ng.pose_heading.unwrap_or(0.0) + lon as f64).round());
         ng.init_pitch = Some(self.pitch.round() as f64);
-        ng.init_fov = Some(self.fov.round() as f64);
+        // Viewers show the starting view without lens distortion, so only the field of view is stored.
+        ng.init_fov = Some(self.fov.clamp(FOV_MIN, 150.0).round() as f64);
         self.meta = MetaChange::Set(ng);
     }
 
@@ -503,6 +721,73 @@ impl App {
         }
     }
 
+    /// Width/height ratio the flat export will have.
+    fn export_ratio(&self, free_ratio: f32) -> f32 {
+        self.settings.aspect.ratio().unwrap_or(free_ratio)
+    }
+
+    fn open_export_dialog(&mut self) {
+        let Some(doc) = &self.doc else { return };
+        let stem = doc.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let dir = self
+            .settings
+            .export_dir
+            .clone()
+            .filter(|d| d.is_dir())
+            .or_else(|| doc.path.parent().map(Path::to_path_buf))
+            .unwrap_or_default();
+        let frame = self.frame_rect(self.viewer_rect);
+        let free_ratio = if frame.height() > 1.0 { frame.width() / frame.height() } else { 16.0 / 9.0 };
+        // One source pixel per output pixel at the center of the view.
+        let tx = (self.fov.to_radians() / 2.0).tan();
+        let native_w = (doc.w as f32 * (1.0 + self.dist) * 2.0 * tx / (2.0 * std::f32::consts::PI)).round().max(256.0) as u32;
+        let mut d = ExportDialog {
+            panorama: false,
+            name: format!("{stem}_view.jpg"),
+            dir,
+            w: 0,
+            h: 0,
+            free_ratio,
+            native_w,
+        };
+        let ratio = self.export_ratio(free_ratio);
+        let w = native_w.clamp(1080, 6000);
+        d.w = w;
+        d.h = ((w as f32 / ratio).round() as u32).max(16);
+        fit_long_side(&mut d.w, &mut d.h, 8000);
+        self.export = Some(d);
+    }
+
+    /// Render the current view at full quality and write it as a JPEG.
+    fn start_flat_export(&mut self, ctx: &egui::Context, target: PathBuf, w: u32, h: u32) {
+        let Some(doc) = &self.doc else { return };
+        let pano = doc.pano.clone();
+        let src_jpeg = doc.jpeg.clone();
+        let src_info = doc.src_info.clone();
+        let m = render::mul(&self.edit_matrix(), &self.view_m());
+        let (fov, dist) = (self.fov, self.dist);
+        let choice = EncodeChoice { same_as_original: false, quality: self.settings.export_quality, full_color: true };
+        let (tx, rx) = channel();
+        let c = ctx.clone();
+        self.last_export = None;
+        self.job_label = format!("Exporting {w} × {h} view…");
+        std::thread::spawn(move || {
+            let res = (|| -> Result<PathBuf, String> {
+                let px = pano.render_perspective(w as usize, h as usize, fov, dist, &m, false);
+                let rgb: Vec<u8> = px.iter().flat_map(|c| [c.r(), c.g(), c.b()]).collect();
+                let buf = quality::encode(&rgb, w as usize, h as usize, &choice, &src_info)?;
+                let mut out = Jpeg::parse(&buf)?;
+                // Keep camera, date, GPS (EXIF) and the colour profile; leave out the 360° XMP.
+                out.copy_exif_and_icc_from(&src_jpeg);
+                write_atomic(&target, &out.to_bytes())?;
+                Ok(target)
+            })();
+            let _ = tx.send(res);
+            c.request_repaint();
+        });
+        self.job = Some(Job::Export(rx));
+    }
+
     fn poll_job(&mut self, ctx: &egui::Context) {
         let Some(job) = &self.job else { return };
         match job {
@@ -554,6 +839,15 @@ impl App {
                     }
                 }
             }
+            Job::Export(rx) => {
+                let Ok(res) = rx.try_recv() else { return };
+                self.job = None;
+                self.last_export = Some(res.clone());
+                match res {
+                    Ok(path) => self.toast(ctx, format!("{} Exported {}", ic::CHECK_CIRCLE, file_name(&path)), false),
+                    Err(e) => self.toast(ctx, format!("{} {e}", ic::WARNING_CIRCLE), true),
+                }
+            }
         }
     }
 
@@ -572,7 +866,7 @@ impl App {
             }
         }
 
-        if ctx.egui_wants_keyboard_input() || self.confirm.is_some() {
+        if ctx.egui_wants_keyboard_input() || self.confirm.is_some() || self.export.is_some() {
             return;
         }
         let (cmd, keys) = ctx.input(|i| {
@@ -587,10 +881,19 @@ impl App {
                     i.key_pressed(Key::PageDown),
                     i.key_pressed(Key::PageUp),
                     i.key_pressed(Key::Z),
+                    i.key_pressed(Key::E),
+                    i.key_pressed(Key::F11),
+                    i.key_pressed(Key::Num1),
+                    i.key_pressed(Key::Num2),
+                    i.key_pressed(Key::Num3),
+                    i.key_pressed(Key::Num4),
                 ],
             )
         });
-        let [o, s, f, g, r, next, prev, z] = keys;
+        let [o, s, f, g, r, next, prev, z, e, f11, k1, k2, k3, k4] = keys;
+        if f11 {
+            self.toggle_fullscreen(ctx);
+        }
         if cmd && o {
             self.request(ctx, Action::OpenDialog);
         } else if cmd && s && self.dirty() && !self.busy() {
@@ -599,7 +902,14 @@ impl App {
             }
         } else if cmd && z && self.dirty() && !self.busy() {
             self.reset_edits();
+        } else if cmd && e && self.doc.is_some() && !self.busy() {
+            self.open_export_dialog();
         } else if !cmd && self.doc.is_some() {
+            for (i, k) in [k1, k2, k3, k4].into_iter().enumerate() {
+                if k {
+                    self.apply_lens(i);
+                }
+            }
             if f {
                 self.mode = if self.mode == Mode::Sphere { Mode::Flat } else { Mode::Sphere };
             }
@@ -637,13 +947,18 @@ impl App {
             moved = true;
         }
         if zin || zout {
-            self.fov = (self.fov * (1.0 + (zout as i32 - zin as i32) as f32 * dt * 1.2)).clamp(20.0, 120.0);
+            self.zoom((1.0 + (zout as i32 - zin as i32) as f32 * dt * 1.2).max(0.01));
             moved = true;
         }
         if moved {
             self.last_interaction = ctx.input(|i| i.time);
             ctx.request_repaint();
         }
+    }
+
+    fn toggle_fullscreen(&mut self, ctx: &egui::Context) {
+        self.fullscreen = !self.fullscreen;
+        ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
     }
 
     fn top_bar(&mut self, ui: &mut Ui) {
@@ -683,6 +998,23 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(6.0);
                 let has = self.doc.is_some();
+                let panel_tip = if self.settings.show_panel { "Hide the side panel" } else { "Show the side panel" };
+                let panel = egui::Button::new(RichText::new(ic::SIDEBAR_SIMPLE).size(18.0))
+                    .selected(self.settings.show_panel)
+                    .frame(self.settings.show_panel)
+                    .min_size(Vec2::new(32.0, 30.0));
+                if ui.add(panel).on_hover_text(panel_tip).clicked() {
+                    self.settings.show_panel = !self.settings.show_panel;
+                }
+                ui.add_space(4.0);
+                if theme::secondary(ui, has && !self.busy(), format!("{}  Export", ic::EXPORT), 0.0)
+                    .on_hover_text("Export the current view as a flat photo, or the 360° image as a copy (Ctrl+E)")
+                    .clicked()
+                {
+                    self.open_export_dialog();
+                }
+                ui.add_space(6.0);
+                ui.separator();
                 if theme::icon_button(ui, has, ic::ARROW_COUNTER_CLOCKWISE, "Reset view (R)").clicked() {
                     self.reset_view();
                 }
@@ -733,19 +1065,20 @@ impl App {
                 match self.mode {
                     Mode::Sphere => {
                         hint(ui, ic::HAND_GRABBING, "Drag to look around");
-                        hint(ui, ic::MOUSE_SCROLL, "Scroll to zoom");
+                        hint(ui, ic::MOUSE_SCROLL, "Scroll to zoom – keep zooming out for fisheye");
                     }
                     Mode::Flat => hint(ui, ic::CURSOR_CLICK, "Click to aim the 360° view, double-click to look there"),
                 }
-                hint(ui, ic::KEYBOARD, "F view · G guides · PgUp/PgDn browse");
+                hint(ui, ic::KEYBOARD, "1–4 lens · F flat · G guides · PgUp/PgDn browse");
             } else {
                 hint(ui, ic::INFO, "Open or drop a 360° JPEG to start");
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(8.0);
                 if self.doc.is_some() {
+                    let lens = if self.dist > 0.005 { format!("    {} {:.2}", ic::APERTURE, self.dist) } else { String::new() };
                     let t = format!(
-                        "{} {:.0}°    {} {:+.0}°    {} {:.0}°",
+                        "{} {:.0}°    {} {:+.0}°    {} {:.0}°{lens}",
                         ic::COMPASS,
                         wrap360(self.yaw as f64),
                         ic::ARROWS_DOWN_UP,
@@ -753,7 +1086,7 @@ impl App {
                         ic::MAGNIFYING_GLASS,
                         self.fov
                     );
-                    ui.label(RichText::new(t).size(12.0).color(WEAK)).on_hover_text("View heading · tilt · field of view");
+                    ui.label(RichText::new(t).size(12.0).color(WEAK)).on_hover_text("View heading · tilt · field of view · lens distortion");
                     self.hud.view_readout = true;
                 }
             });
@@ -872,7 +1205,8 @@ impl App {
                 } else {
                     name.clone()
                 };
-                theme::card(ui, ic::FILE_IMAGE, &title, |_| {}, |ui| {
+                let mut open = self.settings.folds.file;
+                theme::fold_card(ui, &mut open, ic::FILE_IMAGE, &title, |_| {}, |ui| {
                     let ratio_ok = w.abs_diff(2 * h) <= 2;
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 5.0;
@@ -890,7 +1224,9 @@ impl App {
                         }
                     });
                 });
+                self.settings.folds.file = open;
 
+                self.view_card(ui);
                 self.metadata_card(ui, status, &problems, found_any);
                 self.start_view_card(ui);
                 self.recenter_card(ui, full_sphere, full_horizontal);
@@ -898,11 +1234,155 @@ impl App {
         });
     }
 
+    /// Viewing direction, lens (field of view + distortion), frame and export.
+    fn view_card(&mut self, ui: &mut Ui) {
+        self.hud.view_card = true;
+        let now = ui.ctx().input(|i| i.time);
+        let mut open = self.settings.folds.view;
+        let mut reset = false;
+        let mut export = false;
+        let busy = self.busy();
+        theme::fold_card(
+            ui,
+            &mut open,
+            ic::CAMERA,
+            "View",
+            |ui| {
+                if theme::icon_button(ui, true, ic::ARROW_COUNTER_CLOCKWISE, "Reset direction, lens and rotation (R)").clicked() {
+                    reset = true;
+                }
+            },
+            |ui| {
+                let before = (self.yaw, self.pitch, self.view_roll, self.fov, self.dist);
+                theme::hint(ui, "Viewing direction");
+                egui::Grid::new("view_dir").num_columns(4).spacing([6.0, 6.0]).show(ui, |ui| {
+                    let val = |ui: &mut Ui, icon: &str, tip: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>| {
+                        ui.label(RichText::new(icon).size(16.0).color(WEAK)).on_hover_text(tip);
+                        ui.add(
+                            egui::DragValue::new(v)
+                                .range(range)
+                                .speed(0.2)
+                                .fixed_decimals(1)
+                                .suffix("°"),
+                        )
+                        .on_hover_text(format!("{tip} – drag or type a value"));
+                    };
+                    val(ui, ic::ARROWS_LEFT_RIGHT, "Pan (heading)", &mut self.yaw, -180.0..=180.0);
+                    val(ui, ic::ARROW_ARC_RIGHT, "Rotate the picture (view only, not saved into the image)", &mut self.view_roll, -180.0..=180.0);
+                    ui.end_row();
+                    val(ui, ic::ARROWS_DOWN_UP, "Tilt", &mut self.pitch, -89.9..=89.9);
+                    ui.end_row();
+                });
+
+                ui.add_space(2.0);
+                ui.separator();
+                theme::hint(ui, "Lens");
+                let active = self.active_lens();
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    let w = ((ui.available_width() - 18.0) / 4.0).floor();
+                    for (i, l) in LENSES.iter().enumerate() {
+                        let on = active == Some(i);
+                        let text = RichText::new(format!("{}\n{}", l.icon, l.name)).size(12.0).color(if on { Color32::WHITE } else { TEXT });
+                        let btn = egui::Button::new(text)
+                            .fill(if on { ACCENT } else { Color32::from_rgb(44, 49, 59) })
+                            .corner_radius(8)
+                            .min_size(Vec2::new(w, 44.0));
+                        if ui.add(btn).on_hover_text(l.tip).clicked() {
+                            self.apply_lens(i);
+                        }
+                    }
+                });
+                let slider = |ui: &mut Ui, icon: &str, label: &str, tip: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>, deg: bool| {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(icon).size(16.0).color(WEAK)).on_hover_text(tip);
+                        ui.add_sized(Vec2::new(70.0, 20.0), egui::Label::new(RichText::new(label).size(13.0)));
+                        ui.spacing_mut().slider_width = (ui.available_width() - 70.0).max(60.0);
+                        let s = egui::Slider::new(v, range);
+                        let s = if deg { s.fixed_decimals(0).suffix("°") } else { s.fixed_decimals(2) };
+                        ui.add(s).on_hover_text(tip);
+                    });
+                };
+                slider(ui, ic::MAGNIFYING_GLASS, "Field of view", "How much of the scene fits across the view (scroll to zoom)", &mut self.fov, FOV_MIN..=FOV_MAX, true);
+                slider(
+                    ui,
+                    ic::APERTURE,
+                    "Distortion",
+                    "0 = straight lines (dewarp) · 1 = stereographic / tiny planet · above 1 = crystal ball. Zooming out past 120° adds it.",
+                    &mut self.dist,
+                    0.0..=DIST_MAX,
+                    false,
+                );
+                if self.dist > 0.005 && self.fov > 150.0 {
+                    theme::hint(ui, &format!("{} Very wide – edges stretch a lot.", ic::INFO));
+                }
+
+                ui.add_space(2.0);
+                ui.separator();
+                ui.horizontal(|ui| {
+                    theme::hint(ui, "Frame");
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        self.aspect_menu(ui);
+                    });
+                });
+                let full = ui.available_width();
+                if theme::secondary(ui, !busy, format!("{}  Export this view…", ic::EXPORT), full)
+                    .on_hover_text("Render what you see as a flat photo (Ctrl+E)")
+                    .clicked()
+                {
+                    export = true;
+                }
+
+                if before != (self.yaw, self.pitch, self.view_roll, self.fov, self.dist) {
+                    self.mode = Mode::Sphere;
+                    self.velocity = Vec2::ZERO;
+                    self.last_interaction = now;
+                }
+            },
+        );
+        self.settings.folds.view = open;
+        if reset {
+            self.reset_view();
+        }
+        if export {
+            self.open_export_dialog();
+        }
+    }
+
+    /// Drop-down with the frame shapes (Free, 1:1, 9:16 …), as in the viewer toolbar.
+    fn aspect_menu(&mut self, ui: &mut Ui) {
+        let current = self.settings.aspect;
+        let label = format!("{} {}  {}", ic::CROP, current.label(), ic::CARET_DOWN);
+        ui.menu_button(RichText::new(label).size(13.0), |ui| {
+            ui.set_min_width(130.0);
+            for a in Aspect::ALL {
+                let on = a == self.settings.aspect;
+                let resp = ui
+                    .horizontal(|ui| {
+                        ui.label(RichText::new(if on { ic::CHECK } else { " " }).size(13.0).color(ACCENT));
+                        let r = ui.add(egui::Button::selectable(on, RichText::new(a.label()).size(13.0)).min_size(Vec2::new(70.0, 22.0)));
+                        a.paint_icon(ui, if on { ACCENT } else { WEAK });
+                        r
+                    })
+                    .inner;
+                if resp.clicked() {
+                    self.settings.aspect = a;
+                    self.mode = Mode::Sphere;
+                    ui.close();
+                }
+            }
+        })
+        .response
+        .on_hover_text("Frame of the view and of exported photos");
+    }
+
     fn metadata_card(&mut self, ui: &mut Ui, status: Status, problems: &[String], found_any: bool) {
         self.hud.metadata_card = true;
         let pending = self.meta.clone();
-        theme::card(
+        let mut open = self.settings.folds.meta;
+        theme::fold_card(
             ui,
+            &mut open,
             ic::TAG,
             "360° metadata",
             |ui| match (&pending, status) {
@@ -971,6 +1451,7 @@ impl App {
                 }
             },
         );
+        self.settings.folds.meta = open;
     }
 
     fn start_view_card(&mut self, ui: &mut Ui) {
@@ -978,8 +1459,10 @@ impl App {
         let g = self.working_gpano();
         let init = g.as_ref().and_then(|g| g.init_heading.map(|hd| (hd, g.init_pitch.unwrap_or(0.0), g.init_fov)));
         let pose = g.as_ref().and_then(|g| g.pose_heading).unwrap_or(0.0);
-        theme::card(
+        let mut open = self.settings.folds.start;
+        theme::fold_card(
             ui,
+            &mut open,
             ic::EYE,
             "Starting view",
             |ui| theme::badge(ui, ic::SPARKLE, "Lossless", OK),
@@ -1022,13 +1505,16 @@ impl App {
                 });
             },
         );
+        self.settings.folds.start = open;
     }
 
     fn recenter_card(&mut self, ui: &mut Ui, full_sphere: bool, full_horizontal: bool) {
         self.hud.recenter_card = true;
         let ctx = ui.ctx().clone();
-        theme::card(
+        let mut open = self.settings.folds.recenter;
+        theme::fold_card(
             ui,
+            &mut open,
             ic::ARROWS_CLOCKWISE,
             "Recenter & level",
             |ui| theme::badge(ui, ic::IMAGE, "Changes pixels", WEAK),
@@ -1079,6 +1565,7 @@ impl App {
                 }
             },
         );
+        self.settings.folds.recenter = open;
     }
 
     /// JPEG quality for saves that re-encode the image.
@@ -1147,7 +1634,9 @@ impl App {
             let ppp = ctx.pixels_per_point();
             match self.mode {
                 Mode::Sphere => {
-                    let deg_per_pt = self.fov / rect.width().max(1.0);
+                    let frame = self.frame_rect(rect);
+                    // Lens distortion magnifies the center, so drag a little faster to keep it under the cursor.
+                    let deg_per_pt = self.fov / frame.width().max(1.0) * (1.0 + self.dist);
                     if resp.drag_started() {
                         self.velocity = Vec2::ZERO;
                     }
@@ -1178,32 +1667,36 @@ impl App {
                     if resp.hovered() {
                         let (scroll, zoom) = ctx.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
                         if scroll != 0.0 || zoom != 1.0 {
-                            self.fov = (self.fov * (-scroll * 0.0015).exp() / zoom).clamp(20.0, 120.0);
+                            self.zoom((-scroll * 0.0015).exp() / zoom);
                             self.last_interaction = now;
                         }
                     }
                     if resp.double_clicked() {
-                        self.fov = if self.fov > 60.0 { 50.0 } else { 90.0 };
+                        if self.dist > 0.005 {
+                            self.apply_lens(0);
+                        } else {
+                            self.fov = if self.fov > 60.0 { 50.0 } else { 90.0 };
+                        }
                         self.last_interaction = now;
                     }
                     self.yaw = wrap180(self.yaw);
 
                     let fast = now - self.last_interaction < 0.18;
                     let scale = if fast { 0.5 } else { 1.0 };
-                    let pw = ((rect.width() * ppp * scale) as usize).clamp(16, 3200);
-                    let ph = ((rect.height() * ppp * scale) as usize).clamp(16, 2000);
+                    let pw = ((frame.width() * ppp * scale) as usize).clamp(16, 3200);
+                    let ph = ((frame.height() * ppp * scale) as usize).clamp(16, 2000);
                     let key = RenderKey {
                         mode: Mode::Sphere,
                         w: pw,
                         h: ph,
-                        view: [self.yaw, self.pitch, self.fov],
+                        view: [self.yaw, self.pitch, self.fov, self.dist, self.view_roll],
                         edit: [self.e_yaw, self.e_pitch, self.e_roll],
                         fast,
                         doc: self.doc_serial,
                     };
                     if self.last_key != Some(key) {
-                        let m = render::mul(&self.edit_matrix(), &render::view_matrix(self.yaw, self.pitch));
-                        let px = pano.render_perspective(pw, ph, self.fov, &m, fast);
+                        let m = render::mul(&self.edit_matrix(), &self.view_m());
+                        let px = pano.render_perspective(pw, ph, self.fov, self.dist, &m, fast);
                         self.upload(&ctx, pw, ph, px);
                         self.last_key = Some(key);
                     }
@@ -1211,11 +1704,15 @@ impl App {
                         ctx.request_repaint_after(std::time::Duration::from_millis(200));
                     }
                     if let Some(t) = &self.texture {
-                        painter.image(t.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                        painter.image(t.id(), frame, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                    }
+                    if frame != rect {
+                        painter.rect_stroke(frame, CornerRadius::ZERO, Stroke::new(1.0, BORDER), egui::StrokeKind::Outside);
                     }
                     if self.settings.show_grid {
-                        self.draw_sphere_guides(&painter, rect);
+                        self.draw_sphere_guides(&ui.painter_at(frame), frame);
                     }
+                    self.view_toolbar(ui, rect);
                 }
                 Mode::Flat => {
                     let avail = rect.shrink2(Vec2::new(24.0, 34.0));
@@ -1250,7 +1747,7 @@ impl App {
                         mode: Mode::Flat,
                         w: pw,
                         h: ph,
-                        view: [0.0; 3],
+                        view: [0.0; 5],
                         edit: [self.e_yaw, self.e_pitch, self.e_roll],
                         fast,
                         doc: self.doc_serial,
@@ -1363,16 +1860,14 @@ impl App {
     }
 
     fn draw_sphere_guides(&self, painter: &egui::Painter, rect: Rect) {
-        let vt = render::transpose(&render::view_matrix(self.yaw, self.pitch));
+        let vt = render::transpose(&self.view_m());
         let tx = (self.fov.to_radians() / 2.0).tan();
         let ty = tx * rect.height() / rect.width();
+        let dist = self.dist;
         let project = |d: [f32; 3]| -> Option<Pos2> {
-            let c = render::apply(&vt, d);
-            if c[2] <= 0.02 {
-                return None;
-            }
-            let x = rect.center().x + (c[0] / c[2]) / tx * rect.width() / 2.0;
-            let y = rect.center().y - (c[1] / c[2]) / ty * rect.height() / 2.0;
+            let (u, v) = render::project_dir(render::apply(&vt, d), dist)?;
+            let x = rect.center().x + u / tx * rect.width() / 2.0;
+            let y = rect.center().y - v / ty * rect.height() / 2.0;
             Some(Pos2::new(x, y))
         };
         let bounds = rect.expand(400.0);
@@ -1445,6 +1940,209 @@ impl App {
         painter.circle_stroke(p, 4.0, Stroke::new(1.5, Color32::WHITE));
     }
 
+    /// Small floating toolbar in the viewer's bottom-right corner: frame, guides, export, full screen.
+    fn view_toolbar(&mut self, ui: &mut Ui, area: Rect) {
+        let size = Vec2::new(250.0, 40.0);
+        let r = Rect::from_min_size(area.max - size - Vec2::new(12.0, 12.0), size);
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(Layout::right_to_left(Align::Center)));
+        let ui = &mut child;
+        let ctx = ui.ctx().clone();
+        egui::Frame::new()
+            .fill(theme::PANEL.gamma_multiply(0.92))
+            .stroke(Stroke::new(1.0, BORDER))
+            .corner_radius(10)
+            .inner_margin(Margin::symmetric(6, 3))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    self.aspect_menu(ui);
+                    let grid = egui::Button::new(RichText::new(ic::GRID_FOUR).size(17.0))
+                        .selected(self.settings.show_grid)
+                        .frame(self.settings.show_grid)
+                        .min_size(Vec2::new(30.0, 28.0));
+                    if ui.add(grid).on_hover_text("Horizon guides (G)").clicked() {
+                        self.settings.show_grid = !self.settings.show_grid;
+                    }
+                    if theme::icon_button(ui, !self.busy(), ic::EXPORT, "Export this view… (Ctrl+E)").clicked() {
+                        self.open_export_dialog();
+                    }
+                    let (icon, tip) = if self.fullscreen { (ic::CORNERS_IN, "Leave full screen (F11)") } else { (ic::CORNERS_OUT, "Full screen (F11)") };
+                    if theme::icon_button(ui, true, icon, tip).clicked() {
+                        self.toggle_fullscreen(&ctx);
+                    }
+                });
+            });
+    }
+
+    /// The export window: a flat photo of the current view, or a 360° copy.
+    fn export_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut d) = self.export.take() else { return };
+        let mut close = false;
+        let mut go = false;
+        let frame = egui::Frame::new().fill(theme::CARD).corner_radius(12).stroke(Stroke::new(1.0, BORDER)).inner_margin(Margin::same(20));
+        egui::Modal::new(egui::Id::unique("pano360-export")).frame(frame).show(ctx, |ui| {
+            ui.set_width(440.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(ic::EXPORT).size(22.0).color(ACCENT));
+                ui.label(RichText::new("Export").size(17.0).strong().color(TEXT));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if theme::icon_button(ui, true, ic::X, "Close (Esc)").clicked() {
+                        close = true;
+                    }
+                });
+            });
+            ui.add_space(6.0);
+            let label_w = 92.0;
+            let row = |ui: &mut Ui, label: &str, add: &mut dyn FnMut(&mut Ui)| {
+                ui.horizontal(|ui| {
+                    ui.add_sized(Vec2::new(label_w, 24.0), egui::Label::new(RichText::new(label).size(13.0).color(WEAK)));
+                    add(ui);
+                });
+            };
+            let before = d.panorama;
+            row(ui, "Export as", &mut |ui| {
+                ui.radio_value(&mut d.panorama, false, "Flat photo").on_hover_text("What you see now, rendered as a normal photo");
+                ui.radio_value(&mut d.panorama, true, "360° panorama").on_hover_text("The whole 360° image with your edits, as a copy");
+            });
+            if d.panorama != before {
+                // Suggest a matching file name.
+                let swap = if d.panorama { ("_view.jpg", "_360.jpg") } else { ("_360.jpg", "_view.jpg") };
+                if let Some(stem) = d.name.strip_suffix(swap.0) {
+                    d.name = format!("{stem}{}", swap.1);
+                }
+            }
+            ui.separator();
+            row(ui, "File name", &mut |ui| {
+                ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(ui.available_width()));
+            });
+            let mut pick = false;
+            row(ui, "Folder", &mut |ui| {
+                let shown = d.dir.display().to_string();
+                let w = ui.available_width() - 84.0;
+                ui.add_sized(Vec2::new(w, 24.0), egui::Label::new(RichText::new(shown.clone()).size(12.5).color(TEXT)).truncate())
+                    .on_hover_text(shown);
+                if ui.button(format!("{} Change…", ic::FOLDER_SIMPLE)).clicked() {
+                    pick = true;
+                }
+            });
+            if pick {
+                if let Some(p) = rfd::FileDialog::new().set_directory(&d.dir).pick_folder() {
+                    d.dir = p;
+                }
+            }
+            ui.separator();
+            if d.panorama {
+                theme::hint(ui, "Saves the full 360° image as a new file, with your turn/level edits and 360° tags – like \"Save as copy\". The original stays untouched.");
+                if self.has_pixel_edit() {
+                    theme::hint(ui, &format!("{} Re-encoded with the JPEG quality chosen under Save.", ic::INFO));
+                } else {
+                    theme::hint(ui, &format!("{} No pixel edits: the image data is copied byte for byte.", ic::SPARKLE));
+                }
+            } else {
+                let ratio = self.export_ratio(d.free_ratio);
+                row(ui, "Frame", &mut |ui| {
+                    let before = self.settings.aspect;
+                    self.aspect_menu(ui);
+                    if self.settings.aspect != before {
+                        let r = self.export_ratio(d.free_ratio);
+                        let long = d.w.max(d.h);
+                        if r >= 1.0 {
+                            d.w = long;
+                            d.h = ((long as f32 / r).round() as u32).max(16);
+                        } else {
+                            d.h = long;
+                            d.w = ((long as f32 * r).round() as u32).max(16);
+                        }
+                    }
+                    theme::hint(ui, "(shown in the viewer)");
+                });
+                row(ui, "Resolution", &mut |ui| {
+                    let (ow, oh) = (d.w, d.h);
+                    ui.add(egui::DragValue::new(&mut d.w).range(16..=8000).suffix(" px"));
+                    ui.label(RichText::new("×").color(WEAK));
+                    ui.add(egui::DragValue::new(&mut d.h).range(16..=8000).suffix(" px"));
+                    // Width and height stay linked to the frame.
+                    if d.w != ow {
+                        d.h = ((d.w as f32 / ratio).round() as u32).clamp(16, 8000);
+                    } else if d.h != oh {
+                        d.w = ((d.h as f32 * ratio).round() as u32).clamp(16, 8000);
+                    }
+                });
+                row(ui, "", &mut |ui| {
+                    let mut set_short = |ui: &mut Ui, label: &str, tip: &str, short: u32| {
+                        if ui.small_button(label).on_hover_text(tip).clicked() {
+                            if ratio >= 1.0 {
+                                d.h = short;
+                                d.w = (short as f32 * ratio).round() as u32;
+                            } else {
+                                d.w = short;
+                                d.h = (short as f32 / ratio).round() as u32;
+                            }
+                            fit_long_side(&mut d.w, &mut d.h, 8000);
+                        }
+                    };
+                    set_short(ui, "HD", "Short side 1080 px", 1080);
+                    set_short(ui, "4K", "Short side 2160 px", 2160);
+                    let native = d.native_w;
+                    if ui.small_button("Sharpest").on_hover_text("One panorama pixel per photo pixel in the middle – the most detail the panorama has").clicked() {
+                        d.w = native;
+                        d.h = ((native as f32 / ratio).round() as u32).max(16);
+                        fit_long_side(&mut d.w, &mut d.h, 8000);
+                    }
+                    if d.w > native.saturating_mul(5) / 4 {
+                        ui.label(RichText::new(format!("{} upscaled", ic::WARNING)).size(12.0).color(WARN))
+                            .on_hover_text(format!("Wider than the panorama's detail (about {native} px) – it will look soft."));
+                    }
+                });
+                row(ui, "JPEG quality", &mut |ui| {
+                    ui.spacing_mut().slider_width = ui.available_width() - 60.0;
+                    ui.add(egui::Slider::new(&mut self.settings.export_quality, 50..=100));
+                });
+                let lens = match self.active_lens() {
+                    Some(i) => LENSES[i].name.to_string(),
+                    None => format!("field of view {:.0}°, distortion {:.2}", self.fov, self.dist),
+                };
+                theme::hint(ui, &format!("{} Lens: {lens}. Keeps EXIF (camera, date, GPS) and the colour profile; no 360° tags.", ic::INFO));
+            }
+
+            let name_ok = !d.name.trim().is_empty() && !d.name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|']);
+            let target = d.dir.join(with_jpg_ext(d.name.trim()));
+            let is_source = self.doc.as_ref().map(|doc| doc.path == target).unwrap_or(false);
+            if !name_ok {
+                ui.label(RichText::new(format!("{} Enter a valid file name.", ic::WARNING)).size(12.5).color(BAD));
+            } else if is_source {
+                ui.label(RichText::new(format!("{} That is the open file – use Save instead.", ic::WARNING)).size(12.5).color(BAD));
+            } else if target.exists() {
+                ui.label(RichText::new(format!("{} A file with this name exists and will be replaced.", ic::WARNING)).size(12.5).color(WARN));
+            }
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if theme::primary(ui, name_ok && !is_source && !self.busy(), format!("{}  Export", ic::EXPORT), 120.0).clicked() {
+                        go = true;
+                    }
+                    if ui.add(egui::Button::new("Cancel").frame(false).min_size(Vec2::new(80.0, 34.0))).clicked() {
+                        close = true;
+                    }
+                });
+            });
+            if ui.input(|i| i.key_pressed(Key::Escape)) {
+                close = true;
+            }
+        });
+        if go {
+            let target = d.dir.join(with_jpg_ext(d.name.trim()));
+            self.settings.export_dir = Some(d.dir.clone());
+            if d.panorama {
+                self.start_save(ctx, target);
+            } else {
+                self.start_flat_export(ctx, target, d.w, d.h);
+            }
+        } else if !close {
+            self.export = Some(d);
+        }
+    }
+
     fn confirm_dialog(&mut self, ctx: &egui::Context) {
         let Some(action) = self.confirm.clone() else { return };
         let name = self.doc.as_ref().map(|d| d.name()).unwrap_or_default();
@@ -1505,6 +2203,16 @@ impl App {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
             self.last_title = title;
         }
+    }
+}
+
+/// Add ".jpg" unless the name already ends in .jpg / .jpeg.
+fn with_jpg_ext(name: &str) -> String {
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        name.to_string()
+    } else {
+        format!("{name}.jpg")
     }
 }
 
@@ -1724,6 +2432,7 @@ impl App {
                         (h.start_view_card, "starting view card"),
                         (h.recenter_card, "recenter & level card"),
                         (h.save_section, "save section"),
+                        (h.view_card, "view card (direction, lens, frame)"),
                     ] {
                         if on { drawn.push(name) } else { missing.push(name) }
                     }
@@ -1828,12 +2537,80 @@ impl App {
                     a.record("level + custom quality", res.is_ok() && ok_save, res.unwrap_or_else(|e| e));
                     self.reset_edits();
                     self.settings = Settings::default();
-                    let saves: Vec<_> = a.steps.iter().filter(|s| s.step.starts_with("save") || s.step.starts_with("level")).cloned().collect();
-                    let all = saves.len() == 3 && saves.iter().all(|s| s.passed);
+                    // Lens: switch to tiny planet with the "4" key, as a person would.
+                    a.tap(Key::Num4);
+                    a.next_phase();
+                }
+            }
+            10 => {
+                if a.phase_frame >= 4 {
+                    let planet = self.active_lens() == Some(3);
+                    let drawn = self.last_key.map(|k| k.view[3] == self.dist && k.view[1] == self.pitch).unwrap_or(false);
+                    // Zooming in straightens the lens before narrowing the view.
+                    let (f0, d0) = (self.fov, self.dist);
+                    self.zoom(0.8);
+                    let straightened = self.dist < d0 && self.fov == f0;
+                    self.apply_lens(3);
+                    let ok = planet && drawn && straightened;
+                    a.record(
+                        "lens",
+                        ok,
+                        format!(
+                            "key 4 → tiny planet (field of view {:.0}°, distortion {:.2}, tilt {:.1}°), rendered; zoom in reduced distortion to {:.2}",
+                            f0, d0, self.pitch, (d0 + 0.8f32.ln() * 1.2).max(0.0)
+                        ),
+                    );
+                    // Export a square flat photo of this view.
+                    self.settings.aspect = Aspect::R1x1;
+                    let _ = std::fs::create_dir_all(&work);
+                    self.start_flat_export(ctx, work.join("selftest-view.jpg"), 640, 640);
+                    a.next_phase();
+                }
+            }
+            11 => {
+                if self.job.is_none() && self.last_export.is_some() {
+                    let res = match &self.last_export {
+                        Some(Ok(p)) => load(p.clone()).and_then(|e| {
+                            if (e.w, e.h) != (640, 640) {
+                                return Err(format!("exported {} × {} instead of 640 × 640", e.w, e.h));
+                            }
+                            if e.found.any() {
+                                return Err("flat export carries 360° tags".into());
+                            }
+                            let px = &e.pano.levels[0].rgb;
+                            let mean = px.iter().map(|&v| v as f64).sum::<f64>() / px.len() as f64;
+                            let var = px.iter().map(|&v| (v as f64 - mean).powi(2)).sum::<f64>() / px.len() as f64;
+                            if var < 100.0 {
+                                return Err("exported picture is blank".into());
+                            }
+                            // The center of a tiny planet looks straight down: the ground colour of the demo.
+                            let c = (320 * 640 + 320) * 3;
+                            let (r, g, b) = (px[c] as i32, px[c + 1] as i32, px[c + 2] as i32);
+                            if !(g > b && r < 160) {
+                                return Err(format!("center is rgb({r},{g},{b}), expected ground"));
+                            }
+                            Ok(format!("1:1 tiny planet exported at 640 × 640, ground in the center, no 360° tags (contrast σ {:.0})", var.sqrt()))
+                        }),
+                        Some(Err(e)) => Err(e.clone()),
+                        None => Err("no result".into()),
+                    };
+                    a.record("export", res.is_ok(), res.unwrap_or_else(|e| e));
+                    self.settings = Settings::default();
+                    self.reset_view();
+                    let done: Vec<_> = a
+                        .steps
+                        .iter()
+                        .filter(|s| s.step.starts_with("save") || s.step.starts_with("level") || s.step == "export")
+                        .cloned()
+                        .collect();
+                    let all = done.len() == 4 && done.iter().all(|s| s.passed);
                     a.record(
                         "act",
                         all,
-                        format!("{} of 3 saves verified: lossless tags + start view, 90° turn, 4° level", saves.iter().filter(|s| s.passed).count()),
+                        format!(
+                            "{} of 4 verified: lossless tags + start view, 90° turn, 4° level, flat view export",
+                            done.iter().filter(|s| s.passed).count()
+                        ),
                     );
                     a.finished = true;
                 }
@@ -1861,13 +2638,16 @@ impl eframe::App for App {
         let bar = |m: Margin| egui::Frame::new().fill(theme::PANEL).inner_margin(m).stroke(Stroke::new(1.0, BORDER));
         egui::Panel::top("top_bar").frame(bar(Margin::symmetric(8, 0))).exact_size(50.0).show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("status_bar").frame(bar(Margin::symmetric(8, 0))).exact_size(28.0).show(ui, |ui| self.status_bar(ui));
-        egui::Panel::right("side")
-            .frame(bar(Margin::ZERO))
-            .resizable(false)
-            .exact_size(360.0)
-            .show(ui, |ui| self.side_panel(ui));
+        if self.settings.show_panel {
+            egui::Panel::right("side")
+                .frame(bar(Margin::ZERO))
+                .resizable(false)
+                .exact_size(360.0)
+                .show(ui, |ui| self.side_panel(ui));
+        }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG)).show(ui, |ui| self.viewer(ui));
 
+        self.export_dialog(&ctx);
         self.confirm_dialog(&ctx);
         self.update_title(&ctx);
         self.auto_tick(&ctx);

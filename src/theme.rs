@@ -104,6 +104,49 @@ pub fn card<R>(ui: &mut Ui, icon: &str, title: &str, right: impl FnOnce(&mut Ui)
         .inner
 }
 
+/// A card whose body folds away when its title row is clicked. The chevron and
+/// the hover highlight make the title row read as a button.
+pub fn fold_card(
+    ui: &mut Ui,
+    open: &mut bool,
+    icon: &str,
+    title: &str,
+    right: impl FnOnce(&mut Ui),
+    body: impl FnOnce(&mut Ui),
+) {
+    let id = ui.scope_id().with(("fold_card", title));
+    egui::Frame::new()
+        .fill(CARD)
+        .stroke(Stroke::new(1.0, BORDER))
+        .corner_radius(10)
+        .inner_margin(Margin::same(12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            // Registered before the row's widgets so buttons inside `right` stay on top and keep their clicks.
+            let row = egui::Rect::from_min_size(ui.cursor().min, Vec2::new(ui.available_width(), 26.0));
+            let resp = ui.interact(row, id, egui::Sense::click());
+            if resp.hovered() {
+                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                ui.painter().rect_filled(row.expand(4.0), CornerRadius::same(6), Color32::from_white_alpha(6));
+            }
+            ui.allocate_ui_with_layout(row.size(), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                let chevron = if *open { egui_phosphor::regular::CARET_DOWN } else { egui_phosphor::regular::CARET_RIGHT };
+                ui.label(RichText::new(chevron).size(13.0).color(WEAK));
+                ui.label(RichText::new(icon).size(17.0).color(ACCENT));
+                ui.label(RichText::new(title).size(15.0).strong().color(TEXT));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), right);
+            });
+            let resp = resp.on_hover_text(if *open { "Fold this section" } else { "Unfold this section" });
+            if resp.clicked() {
+                *open = !*open;
+            }
+            if *open {
+                ui.add_space(2.0);
+                body(ui);
+            }
+        });
+}
+
 pub fn badge(ui: &mut Ui, icon: &str, text: &str, color: Color32) {
     egui::Frame::new()
         .fill(color.gamma_multiply(0.16))

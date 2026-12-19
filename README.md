@@ -3,6 +3,17 @@
 A small Windows desktop app for 360° equirectangular panoramas, made to sit next to digiKam:
 
 - **View** a panorama in 360° (drag to look around, scroll to zoom) or as a flat image with a horizon/heading grid.
+- **Lens and framing** (side panel → *View*, or the toolbar in the viewer's corner):
+  - Lens presets *Dewarp* (straight lines), *Wide*, *Fisheye* and *Tiny planet* (keys `1`–`4`), plus free
+    *Field of view* (10–170°) and *Distortion* (0 = straight lines, 1 = stereographic / tiny planet, up to 1.5 =
+    crystal ball). Zooming out past 120° keeps going by adding distortion; zooming in straightens the lens first.
+  - Pan, tilt and *rotate* (turns the picture around the viewing axis, view only) as exact values.
+  - *Frame*: Free, 1:1, 9:16, 16:9, 4:3, 3:4, 2.35:1 – the viewer shows exactly that shape.
+- **Export** (`Ctrl+E`): a *flat photo* of the current view in the chosen frame, at any resolution up to 8000 px
+  (HD, 4K and "Sharpest" = one panorama pixel per photo pixel), JPEG quality 50–100, keeping EXIF and the colour
+  profile but no 360° tags; or a *360° panorama* copy with the current edits (same as Save as copy).
+- **Foldable side panel**: click a section title to fold it; the button at the top right hides the whole panel.
+  Folds are remembered.
 - **Add or repair 360° metadata**: writes the Google Photo Sphere XMP tags (`GPano:*`, see
   <https://developers.google.com/streetview/spherical-metadata>), the same job exiffixer.com does.
   Only the GPano tags are touched. EXIF, other XMP (digiKam tags, ratings, captions, GPS), the ICC profile and the
@@ -46,11 +57,14 @@ that selection.
 | --- | --- |
 | Drag / arrow keys | Look around |
 | Scroll / `+` `-` | Zoom |
+| `1` `2` `3` `4` | Lens: Dewarp, Wide, Fisheye, Tiny planet |
 | `F` | Switch between 360° and flat view |
 | `G` | Horizon guides |
 | `R` | Reset the view |
 | Page Up / Page Down | Previous / next image in the folder |
 | Ctrl+O / Ctrl+S / Ctrl+Z | Open / Save / Undo all changes |
+| Ctrl+E | Export (flat photo of the view, or 360° copy) |
+| F11 | Full screen |
 
 ## Build
 
@@ -73,7 +87,8 @@ Automated checks (they open the window without focus, behind other windows, and 
 
 - `pano360.exe --screenshot out.png` draws about 120 frames, saves the window as PNG and exits.
 - `pano360.exe --self-test out.json` drives the app with scripted keys and mouse drags, then saves three copies
-  (lossless tags + starting view, 90° turn with "Same as original", 4° roll at custom quality 85) into
+  (lossless tags + starting view, 90° turn with "Same as original", 4° roll at custom quality 85) plus a 640 × 640
+  tiny planet export into
   `%TEMP%\pano360-auto-out` and verifies each one: image data untouched / compression reused / columns shifted /
   rating and comment kept. Results go to the JSON file.
 

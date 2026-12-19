@@ -1,37 +1,344 @@
 {
-  "version": 1,
-  "values": [
-    {"name": "starting field of view", "group": "camera", "value": 90, "unit": "deg", "source": "src/app.rs App::reset_view"},
-    {"name": "minimum field of view", "group": "camera", "value": 20, "unit": "deg", "source": "src/app.rs App::viewer"},
-    {"name": "maximum field of view", "group": "camera", "value": 120, "unit": "deg", "source": "src/app.rs App::viewer"},
-    {"name": "wheel zoom factor", "group": "camera", "value": 0.0015, "unit": "per point (exponential)", "source": "src/app.rs App::viewer"},
-    {"name": "double-click zoom", "group": "camera", "value": "toggle 50/90 deg", "source": "src/app.rs App::viewer"},
-    {"name": "drag sensitivity", "group": "camera", "value": "fov / view width", "unit": "deg per point", "source": "src/app.rs App::viewer"},
-    {"name": "drag inertia decay", "group": "camera", "value": 6, "unit": "1/s", "source": "src/app.rs App::viewer"},
-    {"name": "inertia stop speed", "group": "camera", "value": 2, "unit": "deg/s", "source": "src/app.rs App::viewer"},
-    {"name": "arrow key turn speed", "group": "controls", "value": 0.9, "unit": "fov per second", "source": "src/app.rs App::handle_global_input"},
-    {"name": "plus/minus zoom speed", "group": "controls", "value": 1.2, "unit": "fov per second", "source": "src/app.rs App::handle_global_input"},
-    {"name": "tilt limit", "group": "camera", "value": 89.9, "unit": "deg", "source": "src/app.rs App::viewer"},
-    {"name": "quick preview time", "group": "rendering", "value": 0.18, "unit": "s", "source": "src/app.rs App::viewer"},
-    {"name": "quick preview scale", "group": "rendering", "value": 0.5, "source": "src/app.rs App::viewer"},
-    {"name": "pyramid smallest width", "group": "rendering", "value": 1024, "unit": "px", "source": "src/render.rs Pano::new"},
-    {"name": "turn range", "group": "editing", "value": 180, "unit": "deg", "source": "src/app.rs App::recenter_card"},
-    {"name": "tilt range", "group": "editing", "value": 45, "unit": "deg", "source": "src/app.rs App::recenter_card"},
-    {"name": "roll range", "group": "editing", "value": 45, "unit": "deg", "source": "src/app.rs App::recenter_card"},
-    {"name": "edit slider step", "group": "editing", "value": 0.1, "unit": "deg", "source": "src/app.rs angle_row"},
-    {"name": "turn-only saves move whole pixel columns", "group": "editing", "value": true, "source": "src/render.rs reproject_full, src/app.rs App::effective_turn"},
-    {"name": "tilt/roll resampling", "group": "editing", "value": "bilinear", "source": "src/render.rs reproject_full"},
-    {"name": "metadata-only save is lossless", "group": "saving", "value": true, "source": "src/app.rs save, src/jpeg.rs Jpeg::set_xmp"},
-    {"name": "default quality mode", "group": "saving", "value": "same as original", "source": "src/app.rs Settings::default"},
-    {"name": "custom JPEG quality default", "group": "saving", "value": 92, "source": "src/app.rs Settings::default"},
-    {"name": "custom JPEG quality minimum", "group": "saving", "value": 50, "source": "src/app.rs App::quality_controls"},
-    {"name": "custom JPEG quality maximum", "group": "saving", "value": 100, "source": "src/app.rs App::quality_controls"},
-    {"name": "custom full colour 4:4:4", "group": "saving", "value": true, "source": "src/app.rs Settings::default"},
-    {"name": "keep .bak backup", "group": "saving", "value": true, "source": "src/app.rs Settings::default"},
-    {"name": "largest XMP packet", "group": "saving", "value": 65533, "unit": "bytes", "source": "src/jpeg.rs MAX_SEGMENT_PAYLOAD"},
-    {"name": "toggle flat view key", "group": "controls", "value": "F", "source": "src/app.rs App::handle_global_input"},
-    {"name": "horizon guides key", "group": "controls", "value": "G", "source": "src/app.rs App::handle_global_input"},
-    {"name": "reset view key", "group": "controls", "value": "R", "source": "src/app.rs App::handle_global_input"},
-    {"name": "browse keys", "group": "controls", "value": "Page Up / Page Down", "source": "src/app.rs App::handle_global_input"}
-  ]
+ "version": 1,
+ "values": [
+  {
+   "name": "starting field of view",
+   "group": "camera",
+   "value": 90,
+   "unit": "deg",
+   "source": "src/app.rs App::reset_view"
+  },
+  {
+   "name": "minimum field of view",
+   "group": "camera",
+   "value": 10,
+   "unit": "deg",
+   "source": "src/app.rs FOV_MIN"
+  },
+  {
+   "name": "maximum field of view",
+   "group": "camera",
+   "value": 170,
+   "unit": "deg",
+   "source": "src/app.rs FOV_MAX"
+  },
+  {
+   "name": "wheel zoom factor",
+   "group": "camera",
+   "value": 0.0015,
+   "unit": "per point (exponential)",
+   "source": "src/app.rs App::viewer"
+  },
+  {
+   "name": "double-click zoom",
+   "group": "camera",
+   "value": "toggle 50/90 deg, back to Dewarp with distortion",
+   "source": "src/app.rs App::viewer"
+  },
+  {
+   "name": "drag sensitivity",
+   "group": "camera",
+   "value": "fov / frame width * (1 + distortion)",
+   "unit": "deg per point",
+   "source": "src/app.rs App::viewer"
+  },
+  {
+   "name": "drag inertia decay",
+   "group": "camera",
+   "value": 6,
+   "unit": "1/s",
+   "source": "src/app.rs App::viewer"
+  },
+  {
+   "name": "inertia stop speed",
+   "group": "camera",
+   "value": 2,
+   "unit": "deg/s",
+   "source": "src/app.rs App::viewer"
+  },
+  {
+   "name": "arrow key turn speed",
+   "group": "controls",
+   "value": 0.9,
+   "unit": "fov per second",
+   "source": "src/app.rs App::handle_global_input"
+  },
+  {
+   "name": "plus/minus zoom speed",
+   "group": "controls",
+   "value": 1.2,
+   "unit": "fov per second",
+   "source": "src/app.rs App::handle_global_input"
+  },
+  {
+   "name": "tilt limit",
+   "group": "camera",
+   "value": 89.9,
+   "unit": "deg",
+   "source": "src/app.rs App::viewer"
+  },
+  {
+   "name": "quick preview time",
+   "group": "rendering",
+   "value": 0.18,
+   "unit": "s",
+   "source": "src/app.rs App::viewer"
+  },
+  {
+   "name": "quick preview scale",
+   "group": "rendering",
+   "value": 0.5,
+   "source": "src/app.rs App::viewer"
+  },
+  {
+   "name": "pyramid smallest width",
+   "group": "rendering",
+   "value": 1024,
+   "unit": "px",
+   "source": "src/render.rs Pano::new"
+  },
+  {
+   "name": "turn range",
+   "group": "editing",
+   "value": 180,
+   "unit": "deg",
+   "source": "src/app.rs App::recenter_card"
+  },
+  {
+   "name": "tilt range",
+   "group": "editing",
+   "value": 45,
+   "unit": "deg",
+   "source": "src/app.rs App::recenter_card"
+  },
+  {
+   "name": "roll range",
+   "group": "editing",
+   "value": 45,
+   "unit": "deg",
+   "source": "src/app.rs App::recenter_card"
+  },
+  {
+   "name": "edit slider step",
+   "group": "editing",
+   "value": 0.1,
+   "unit": "deg",
+   "source": "src/app.rs angle_row"
+  },
+  {
+   "name": "turn-only saves move whole pixel columns",
+   "group": "editing",
+   "value": true,
+   "source": "src/render.rs reproject_full, src/app.rs App::effective_turn"
+  },
+  {
+   "name": "tilt/roll resampling",
+   "group": "editing",
+   "value": "bilinear",
+   "source": "src/render.rs reproject_full"
+  },
+  {
+   "name": "metadata-only save is lossless",
+   "group": "saving",
+   "value": true,
+   "source": "src/app.rs save, src/jpeg.rs Jpeg::set_xmp"
+  },
+  {
+   "name": "default quality mode",
+   "group": "saving",
+   "value": "same as original",
+   "source": "src/app.rs Settings::default"
+  },
+  {
+   "name": "custom JPEG quality default",
+   "group": "saving",
+   "value": 92,
+   "source": "src/app.rs Settings::default"
+  },
+  {
+   "name": "custom JPEG quality minimum",
+   "group": "saving",
+   "value": 50,
+   "source": "src/app.rs App::quality_controls"
+  },
+  {
+   "name": "custom JPEG quality maximum",
+   "group": "saving",
+   "value": 100,
+   "source": "src/app.rs App::quality_controls"
+  },
+  {
+   "name": "custom full colour 4:4:4",
+   "group": "saving",
+   "value": true,
+   "source": "src/app.rs Settings::default"
+  },
+  {
+   "name": "keep .bak backup",
+   "group": "saving",
+   "value": true,
+   "source": "src/app.rs Settings::default"
+  },
+  {
+   "name": "largest XMP packet",
+   "group": "saving",
+   "value": 65533,
+   "unit": "bytes",
+   "source": "src/jpeg.rs MAX_SEGMENT_PAYLOAD"
+  },
+  {
+   "name": "toggle flat view key",
+   "group": "controls",
+   "value": "F",
+   "source": "src/app.rs App::handle_global_input"
+  },
+  {
+   "name": "horizon guides key",
+   "group": "controls",
+   "value": "G",
+   "source": "src/app.rs App::handle_global_input"
+  },
+  {
+   "name": "reset view key",
+   "group": "controls",
+   "value": "R",
+   "source": "src/app.rs App::handle_global_input"
+  },
+  {
+   "name": "browse keys",
+   "group": "controls",
+   "value": "Page Up / Page Down",
+   "source": "src/app.rs App::handle_global_input"
+  },
+  {
+   "name": "zoom-out wide limit before distortion",
+   "group": "camera",
+   "value": 120,
+   "unit": "deg",
+   "source": "src/app.rs ZOOM_WIDE_FOV"
+  },
+  {
+   "name": "zoom distortion rate",
+   "group": "camera",
+   "value": 1.2,
+   "unit": "per e-fold of zoom",
+   "source": "src/app.rs App::zoom"
+  },
+  {
+   "name": "maximum distortion",
+   "group": "camera",
+   "value": 1.5,
+   "source": "src/app.rs DIST_MAX"
+  },
+  {
+   "name": "dewarp preset field of view",
+   "group": "lens",
+   "value": 90,
+   "unit": "deg",
+   "source": "src/app.rs LENSES"
+  },
+  {
+   "name": "dewarp preset distortion",
+   "group": "lens",
+   "value": 0.0,
+   "source": "src/app.rs LENSES"
+  },
+  {
+   "name": "wide preset field of view",
+   "group": "lens",
+   "value": 110,
+   "unit": "deg",
+   "estimated": true
+  },
+  {
+   "name": "wide preset distortion",
+   "group": "lens",
+   "value": 0.4,
+   "estimated": true
+  },
+  {
+   "name": "fisheye preset field of view",
+   "group": "lens",
+   "value": 130,
+   "unit": "deg",
+   "estimated": true
+  },
+  {
+   "name": "fisheye preset distortion",
+   "group": "lens",
+   "value": 0.8,
+   "estimated": true
+  },
+  {
+   "name": "tiny planet preset field of view",
+   "group": "lens",
+   "value": 120,
+   "unit": "deg",
+   "estimated": true
+  },
+  {
+   "name": "tiny planet preset distortion",
+   "group": "lens",
+   "value": 1.0,
+   "source": "stereographic projection, src/render.rs camera_ray"
+  },
+  {
+   "name": "tiny planet preset tilt",
+   "group": "lens",
+   "value": -89.9,
+   "unit": "deg",
+   "source": "src/app.rs LENSES"
+  },
+  {
+   "name": "lens preset keys",
+   "group": "controls",
+   "value": "1 / 2 / 3 / 4",
+   "source": "src/app.rs App::handle_global_input"
+  },
+  {
+   "name": "frames",
+   "group": "export",
+   "value": "Free, 1:1, 9:16, 16:9, 4:3, 3:4, 2.35:1",
+   "source": "src/app.rs Aspect"
+  },
+  {
+   "name": "export maximum side",
+   "group": "export",
+   "value": 8000,
+   "unit": "px",
+   "source": "src/app.rs App::export_dialog"
+  },
+  {
+   "name": "export HD short side",
+   "group": "export",
+   "value": 1080,
+   "unit": "px",
+   "source": "src/app.rs App::export_dialog"
+  },
+  {
+   "name": "export 4K short side",
+   "group": "export",
+   "value": 2160,
+   "unit": "px",
+   "source": "src/app.rs App::export_dialog"
+  },
+  {
+   "name": "export JPEG quality default",
+   "group": "export",
+   "value": 92,
+   "source": "src/app.rs Settings::default"
+  },
+  {
+   "name": "export key",
+   "group": "controls",
+   "value": "Ctrl+E",
+   "source": "src/app.rs App::handle_global_input"
+  },
+  {
+   "name": "full screen key",
+   "group": "controls",
+   "value": "F11",
+   "source": "src/app.rs App::handle_global_input"
+  }
+ ]
 }

@@ -9,9 +9,9 @@ editing and saving. There is no external original to measure: every value comes 
 | Value | Number | Source |
 | --- | --- | --- |
 | Starting / reset field of view | 90° horizontal | `App::reset_view` in src/app.rs |
-| Zoom range | 20°–120° | `App::viewer`, `App::handle_global_input` |
+| Zoom range | 10°–120°, then up to distortion 1.5 (slider up to 170°) | `App::zoom` |
 | Mouse wheel zoom | fov × e^(−0.0015 × scroll points) | `App::viewer` |
-| Double-click zoom | toggles 50° ↔ 90° | `App::viewer` |
+| Double-click zoom | toggles 50° ↔ 90°; with distortion it returns to Dewarp | `App::viewer` |
 | Drag sensitivity | fov ÷ view width (degrees per point) – the image sticks to the cursor | `App::viewer` |
 | Drag inertia | velocity × e^(−6·t), stops below 2°/s | `App::viewer` |
 | Arrow key turn speed | 0.9 × fov per second | `App::handle_global_input` |
@@ -20,6 +20,27 @@ editing and saving. There is no external original to measure: every value comes 
 | Quick preview while moving | half resolution, nearest pixel, for 0.18 s after the last movement | `App::viewer` |
 | Image pyramid | halves until ≤ 1024 px wide; next level when one screen pixel covers > 1.6 image pixels | `Pano::new`, `Pano::level_for` in src/render.rs |
 | Flat view | click/drag aims the 360° view, double-click opens it there | `App::viewer` |
+
+## Lens, frame and export
+
+| Value | Number | Source |
+| --- | --- | --- |
+| Lens model | camera `distance` behind the sphere center: image radius = sin θ / (distance + cos θ) | `render::camera_ray`, `render::project_dir` |
+| Field of view range | 10°–170° (camera's own horizontal angle) | `FOV_MIN`, `FOV_MAX` in src/app.rs |
+| Distortion range | 0–1.5 | `DIST_MAX` |
+| Dewarp preset (key 1) | 90°, distortion 0 | `LENSES` |
+| Wide preset (key 2) | 110°, distortion 0.4 | `LENSES` (estimated look) |
+| Fisheye preset (key 3) | 130°, distortion 0.8 | `LENSES` (estimated look) |
+| Tiny planet preset (key 4) | 120°, distortion 1.0, tilt −89.9° | `LENSES` |
+| Zoom out | field of view up to 120°, then distortion +1.2 per e-fold of zoom | `App::zoom` |
+| Zoom in | distortion first, then field of view | `App::zoom` |
+| Drag speed with distortion | fov ÷ frame width × (1 + distortion) | `App::viewer` |
+| Frames | Free, 1:1, 9:16, 16:9, 4:3, 3:4, 2.35:1 | `Aspect` |
+| Export resolution | 16–8000 px per side; HD = short side 1080, 4K = short side 2160 | `App::export_dialog` |
+| Export "Sharpest" | width = panorama width × 2·tan(fov/2) × (1 + distortion) / 2π | `App::open_export_dialog` |
+| Export JPEG quality | default 92, 50–100, 4:4:4 | `Settings::default` |
+| Exported metadata | EXIF + ICC profile copied, no XMP / 360° tags | `Jpeg::copy_exif_and_icc_from` |
+| Starting view field of view written | clamped to 10°–150°, lens distortion not stored | `App::use_current_view` |
 
 ## Editing
 
@@ -53,7 +74,10 @@ editing and saving. There is no external original to measure: every value comes 
 | --- | --- |
 | Drag / arrow keys | look around |
 | Scroll / `+` `-` | zoom |
+| `1`–`4` | lens presets |
 | `F` | 360° ↔ flat |
+| Ctrl+E | export |
+| F11 | full screen |
 | `G` | horizon guides |
 | `R` | reset the view |
 | Page Up / Page Down | previous / next image |

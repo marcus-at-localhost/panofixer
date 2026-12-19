@@ -139,6 +139,21 @@ impl Jpeg {
         Ok(())
     }
 
+    /// Copy the EXIF (APP1) and ICC profile (APP2) segments of `src` into this
+    /// freshly encoded file, right after its JFIF header. Used for flat exports.
+    pub fn copy_exif_and_icc_from(&mut self, src: &Jpeg) {
+        let keep: Vec<Segment> = src
+            .head
+            .iter()
+            .filter(|s| s.is_exif() || (s.marker == 0xE2 && s.data.starts_with(b"ICC_PROFILE\0")))
+            .cloned()
+            .collect();
+        let at = self.head.iter().take_while(|s| s.marker == 0xE0).count();
+        for (i, s) in keep.into_iter().enumerate() {
+            self.head.insert(at + i, s);
+        }
+    }
+
     /// Build a new JPEG from freshly encoded image data, keeping all metadata
     /// segments (EXIF, XMP, ICC profile, comments, ...) of `self`.
     pub fn with_new_image_data(&self, encoded: &Jpeg) -> Jpeg {
