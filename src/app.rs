@@ -1093,7 +1093,7 @@ impl App {
         let Some(doc) = &self.doc else {
             egui::Frame::new().inner_margin(Margin::same(14)).show(ui, |ui| {
                 theme::card(ui, ic::INFO, "How it works", |_| {}, |ui| {
-                    theme::hint(ui, "1. Open a 360° JPEG (or use Open With in digiKam).");
+                    theme::hint(ui, "1. Open a 360° JPEG or drag it into this window.");
                     theme::hint(ui, "2. Add or repair the 360° tags so viewers recognise it.");
                     theme::hint(ui, "3. Set the starting view, or turn and level the image.");
                     theme::hint(ui, "4. Save. Your other metadata (tags, ratings, GPS) is kept.");
@@ -1866,7 +1866,7 @@ impl App {
             self.request(&ctx, Action::OpenDialog);
         }
         ui.add_space(14.0);
-        let tip = format!("{} Tip: in digiKam right-click a photo → Open With → Pano360", ic::LIGHTBULB);
+        let tip = format!("{} Tip: right-click a JPEG in File Explorer → Open with → Pano360", ic::LIGHTBULB);
         ui.label(RichText::new(tip).size(12.5).color(WEAK));
         if let Some(e) = &self.load_error {
             ui.add_space(8.0);

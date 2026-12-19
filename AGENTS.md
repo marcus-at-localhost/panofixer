@@ -1,7 +1,7 @@
 # Agent notes – Pano360
 
 Native Windows desktop app (Rust, eframe/egui) for viewing and fixing 360° JPEG panoramas.
-Read `README.md` first; `MECHANICS.md` / `mechanics.json` list the numbers behind viewer, editor and saving.
+Read `README.md` first; `docs/MECHANICS.md` / `docs/mechanics.json` list the numbers behind viewer, editor and saving.
 
 ## Rules
 
@@ -9,7 +9,7 @@ Read `README.md` first; `MECHANICS.md` / `mechanics.json` list the numbers behin
   run the tests and commit with a short English message describing the change. Never leave work uncommitted
   at the end of a turn. Don't commit build output (`target/`, `dist/`, `shots/` are ignored).
 - Desktop app only: no website, web preview or download page.
-- Keep the native egui UI with Phosphor icons and the digiKam "Open With" integration (files as arguments).
+- Keep the native egui UI with Phosphor icons and the Windows "Open With" integration (files as arguments).
 - Keep the two save modes distinct: metadata-only saves are lossless (image data byte for byte); pixel edits
   (turn/tilt/roll) re-encode with the JPEG quality controls ("Same as original" or custom).
 - Code, comments and commit messages in English.

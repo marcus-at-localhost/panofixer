@@ -44,7 +44,7 @@ pub fn write(dir: &Path) -> Result<PathBuf, String> {
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, 90)
         .encode(img.as_raw(), img.width(), img.height(), image::ExtendedColorType::Rgb8)
         .map_err(|e| e.to_string())?;
-    // Unrelated metadata a digiKam library would have, so checks can see it survive.
+    // Include unrelated metadata to verify that edits preserve it.
     let mut j = crate::jpeg::Jpeg::parse(&buf)?;
     j.set_xmp(Some(
         "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\

@@ -263,7 +263,7 @@ fn strip_patterns() -> &'static [Regex; 4] {
     })
 }
 
-/// Remove all GPano properties, keeping everything else (digiKam tags,
+/// Remove all GPano properties, keeping everything else (tags,
 /// ratings, captions, ...).
 fn strip(xmp: &str) -> String {
     let mut s = xmp.to_string();

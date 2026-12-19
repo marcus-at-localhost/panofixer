@@ -20,7 +20,7 @@ fn icon() -> egui::IconData {
 }
 
 fn main() -> eframe::Result {
-    // digiKam's "Open With" passes the selected files as arguments.
+    // Windows passes the selected files as arguments.
     // `--screenshot <file.png>` and `--self-test <file.json>` are for automated checks.
     let mut files: Vec<PathBuf> = Vec::new();
     let mut auto: Option<auto::Kind> = None;

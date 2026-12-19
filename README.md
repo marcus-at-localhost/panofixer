@@ -40,7 +40,7 @@ Pano360 can restore those tags and choose where the viewer looks first without r
   Folds are remembered.
 - **Add or repair 360° metadata**: writes the Google Photo Sphere XMP tags (`GPano:*`, see
   <https://developers.google.com/streetview/spherical-metadata>), the same job exiffixer.com does.
-  Only the GPano tags are touched. EXIF, other XMP (digiKam tags, ratings, captions, GPS), the ICC profile and the
+  Only the GPano tags are touched. EXIF, other XMP (tags, ratings, captions, GPS), the ICC profile and the
   image data stay byte-for-byte the same.
 - **Starting view (lossless)**: "Use current view" writes `InitialViewHeadingDegrees`, `InitialViewPitchDegrees` and
   `InitialHorizontalFOVDegrees`. `PoseHeadingDegrees` (compass heading, which some sites use as the start direction)
@@ -66,16 +66,11 @@ Pano360 can restore those tags and choose where the viewer looks first without r
 
 </details>
 
-## Use it from digiKam
+## Open photos from Windows
 
-1. Download the executable above or build it locally.
-2. In digiKam, right-click a panorama → **Open With** → **Choose another app / Other application…** → browse to
-   `pano360.exe`. After that it shows up in the Open With list.
-3. After saving in Pano360, run **Item → Reread Metadata From File** in digiKam if it doesn't pick up the change
-   on its own.
-
-Selecting several images and choosing Open With passes all of them, and Page Up / Page Down then steps through
-that selection.
+In File Explorer, right-click a JPEG, select **Open with → Choose another app**, and browse to
+`pano360.exe`. You can also drag several JPEGs onto the executable and use Page Up and Page Down
+to move through the selection.
 
 ## Keys
 
@@ -123,19 +118,18 @@ Automated checks (they open the window without focus, behind other windows, and 
   rating and comment kept. Results go to the JSON file.
 
 Without a file both use a generated demo panorama in `%TEMP%\pano360-auto`. All numbers behind the viewer and
-editor are listed in `MECHANICS.md`.
+editor are listed in the [mechanics reference](docs/MECHANICS.md).
 
 `cargo run --release --example make_test_pano -- test.jpg 4096` writes a synthetic test panorama without metadata.
 
 The app icon is the same globe as in the header. `cargo run --example make_icon --features icon-tool` renders it
-into `assets/`; `build.rs` embeds `assets/pano360.ico` into the exe, so Explorer and digiKam's Open With list
+into `assets/`; `build.rs` embeds `assets/pano360.ico` into the exe, so File Explorer and the Open with menu
 show it too (GNU toolchain only; with MSVC the window icon still works).
 
 ## Limits
 
 - JPEG only (that's where the GPano XMP lives for most viewers and sites).
-- After Tilt/Roll the embedded EXIF thumbnail still shows the old framing. digiKam builds its own thumbnails, so
-  this only matters to other programs.
+- After Tilt or Roll, the embedded EXIF thumbnail can still show the old framing.
 - Tilt/Roll need a full 360 × 180° image. Partial panoramas can be viewed and tagged, and turned when they cover
   the full 360° horizontally.
 - Main XMP packets larger than 64 KB (rare) can't be rewritten. Extended XMP segments are kept as they are.

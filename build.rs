@@ -1,4 +1,4 @@
-//! Embeds assets/pano360.ico as the program's file icon (Explorer, digiKam "Open With", shortcuts).
+//! Embeds assets/pano360.ico as the program's file icon (Explorer, "Open with", shortcuts).
 //!
 //! The GNU toolchain here has no resource compiler (windres), so this writes the small COFF object
 //! windres would produce: one `.rsrc` section with RT_ICON entries plus an RT_GROUP_ICON, and
