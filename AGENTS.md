@@ -1,7 +1,8 @@
 # Agent notes – Pano360
 
 Native Windows desktop app (Rust, eframe/egui) for viewing and fixing 360° JPEG panoramas.
-Read `README.md` first; `docs/MECHANICS.md` / `docs/mechanics.json` list the numbers behind viewer, editor and saving.
+Read `README.md` first; `docs/MECHANICS.md` / `mechanics.json` list the numbers behind viewer, editor and saving.
+`mechanics.json` must stay in the app root: Craft Anything reads it from there after each build.
 
 ## Rules
 

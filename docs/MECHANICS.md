@@ -2,7 +2,7 @@
 
 Pano360 is a panorama viewer/fixer, not a game, so "mechanics" here means the numbers behind looking around,
 editing and saving. There is no external original to measure: every value comes from this app's own code
-(the existing implementation this version continues). `mechanics.json` holds the same values.
+(the existing implementation this version continues). `../mechanics.json` (app root, read by Craft Anything) holds the same values.
 
 ## Looking around (360° view)
 
