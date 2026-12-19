@@ -1,0 +1,316 @@
+//! Equirectangular sampling, the 360 viewer projection and full resolution
+//! re-projection (recenter / level horizon).
+//!
+//! Conventions: direction (x right, y up, z forward). The image center is
+//! longitude 0, latitude 0. Longitude grows to the right.
+
+use eframe::egui::Color32;
+use rayon::prelude::*;
+use std::f32::consts::PI;
+
+pub type Mat3 = [[f32; 3]; 3];
+
+pub fn mul(a: &Mat3, b: &Mat3) -> Mat3 {
+    let mut r = [[0.0; 3]; 3];
+    for i in 0..3 {
+        for j in 0..3 {
+            r[i][j] = a[i][0] * b[0][j] + a[i][1] * b[1][j] + a[i][2] * b[2][j];
+        }
+    }
+    r
+}
+
+pub fn apply(m: &Mat3, v: [f32; 3]) -> [f32; 3] {
+    [
+        m[0][0] * v[0] + m[0][1] * v[1] + m[0][2] * v[2],
+        m[1][0] * v[0] + m[1][1] * v[1] + m[1][2] * v[2],
+        m[2][0] * v[0] + m[2][1] * v[1] + m[2][2] * v[2],
+    ]
+}
+
+pub fn transpose(m: &Mat3) -> Mat3 {
+    let mut r = [[0.0; 3]; 3];
+    for i in 0..3 {
+        for j in 0..3 {
+            r[i][j] = m[j][i];
+        }
+    }
+    r
+}
+
+/// Turn right by `a` radians: forward goes to (sin a, 0, cos a).
+pub fn rot_y(a: f32) -> Mat3 {
+    let (s, c) = a.sin_cos();
+    [[c, 0.0, s], [0.0, 1.0, 0.0], [-s, 0.0, c]]
+}
+
+/// Look up by `a` radians: forward goes to (0, sin a, cos a).
+pub fn rot_x(a: f32) -> Mat3 {
+    let (s, c) = a.sin_cos();
+    [[1.0, 0.0, 0.0], [0.0, c, s], [0.0, -s, c]]
+}
+
+/// Roll around the forward axis.
+pub fn rot_z(a: f32) -> Mat3 {
+    let (s, c) = a.sin_cos();
+    [[c, -s, 0.0], [s, c, 0.0], [0.0, 0.0, 1.0]]
+}
+
+/// Camera orientation for a view looking at (yaw, pitch), in degrees.
+pub fn view_matrix(yaw_deg: f32, pitch_deg: f32) -> Mat3 {
+    mul(&rot_y(yaw_deg.to_radians()), &rot_x(pitch_deg.to_radians()))
+}
+
+/// Maps a direction of the edited (output) image to the source image.
+/// The output center shows the source at (yaw, pitch), rolled by `roll`.
+pub fn edit_matrix(yaw_deg: f32, pitch_deg: f32, roll_deg: f32) -> Mat3 {
+    mul(
+        &mul(&rot_y(yaw_deg.to_radians()), &rot_x(pitch_deg.to_radians())),
+        &rot_z(roll_deg.to_radians()),
+    )
+}
+
+pub fn dir_to_lonlat(d: [f32; 3]) -> (f32, f32) {
+    let lon = d[0].atan2(d[2]);
+    let lat = d[1].atan2((d[0] * d[0] + d[2] * d[2]).sqrt());
+    (lon, lat)
+}
+
+pub fn lonlat_to_dir(lon: f32, lat: f32) -> [f32; 3] {
+    let (sl, cl) = lon.sin_cos();
+    let (sp, cp) = lat.sin_cos();
+    [cp * sl, sp, cp * cl]
+}
+
+/// One level of the image pyramid (RGB, 8 bit).
+pub struct Level {
+    pub w: usize,
+    pub h: usize,
+    pub rgb: Vec<u8>,
+}
+
+impl Level {
+    fn half(&self) -> Level {
+        let w = (self.w / 2).max(1);
+        let h = (self.h / 2).max(1);
+        let mut rgb = vec![0u8; w * h * 3];
+        rgb.par_chunks_mut(w * 3).enumerate().for_each(|(y, row)| {
+            let y0 = (2 * y).min(self.h - 1);
+            let y1 = (2 * y + 1).min(self.h - 1);
+            for x in 0..w {
+                let x0 = (2 * x).min(self.w - 1);
+                let x1 = (2 * x + 1).min(self.w - 1);
+                for c in 0..3 {
+                    let s = self.rgb[(y0 * self.w + x0) * 3 + c] as u32
+                        + self.rgb[(y0 * self.w + x1) * 3 + c] as u32
+                        + self.rgb[(y1 * self.w + x0) * 3 + c] as u32
+                        + self.rgb[(y1 * self.w + x1) * 3 + c] as u32;
+                    row[x * 3 + c] = ((s + 2) / 4) as u8;
+                }
+            }
+        });
+        Level { w, h, rgb }
+    }
+
+    #[inline]
+    fn px(&self, x: usize, y: usize) -> [f32; 3] {
+        let i = (y * self.w + x) * 3;
+        [self.rgb[i] as f32, self.rgb[i + 1] as f32, self.rgb[i + 2] as f32]
+    }
+
+    /// Bilinear sample at pixel coordinates, wrapping horizontally if `wrap`.
+    #[inline]
+    pub fn bilinear(&self, fx: f32, fy: f32, wrap: bool) -> [f32; 3] {
+        let fx = fx - 0.5;
+        let fy = (fy - 0.5).clamp(0.0, (self.h - 1) as f32);
+        let x0f = fx.floor();
+        let y0 = fy.floor() as usize;
+        let tx = fx - x0f;
+        let ty = fy - y0 as f32;
+        let w = self.w as i64;
+        let (x0, x1) = if wrap {
+            let a = (x0f as i64).rem_euclid(w) as usize;
+            (a, (a + 1) % self.w)
+        } else {
+            let a = (x0f as i64).clamp(0, w - 1) as usize;
+            (a, (a + 1).min(self.w - 1))
+        };
+        let y1 = (y0 + 1).min(self.h - 1);
+        let a = self.px(x0, y0);
+        let b = self.px(x1, y0);
+        let c = self.px(x0, y1);
+        let d = self.px(x1, y1);
+        let mut out = [0.0; 3];
+        for i in 0..3 {
+            let top = a[i] + (b[i] - a[i]) * tx;
+            let bot = c[i] + (d[i] - c[i]) * tx;
+            out[i] = top + (bot - top) * ty;
+        }
+        out
+    }
+}
+
+/// Where the image sits on the full sphere (from GPano tags).
+#[derive(Clone, Copy, Debug)]
+pub struct Placement {
+    pub full_w: f32,
+    pub full_h: f32,
+    pub left: f32,
+    pub top: f32,
+    pub crop_w: f32,
+    pub crop_h: f32,
+}
+
+impl Placement {
+    fn wraps(&self) -> bool {
+        (self.crop_w - self.full_w).abs() < 1.0
+    }
+}
+
+pub struct Pano {
+    pub levels: Vec<Level>,
+    pub placement: Placement,
+}
+
+pub const BACKGROUND: Color32 = Color32::from_rgb(28, 30, 36);
+
+impl Pano {
+    pub fn new(base: Level, placement: Placement) -> Pano {
+        let mut levels = vec![base];
+        while levels.last().unwrap().w > 1024 {
+            let next = levels.last().unwrap().half();
+            levels.push(next);
+        }
+        Pano { levels, placement }
+    }
+
+    /// Pick the pyramid level so a screen pixel covers about one image pixel.
+    pub fn level_for(&self, src_px_per_screen_px: f32) -> usize {
+        let mut l = 0;
+        let mut r = src_px_per_screen_px;
+        while r > 1.6 && l + 1 < self.levels.len() {
+            r /= 2.0;
+            l += 1;
+        }
+        l
+    }
+
+    #[inline]
+    fn sample(&self, level: usize, d: [f32; 3], bilinear: bool) -> Color32 {
+        let (lon, lat) = dir_to_lonlat(d);
+        let p = &self.placement;
+        let lv = &self.levels[level];
+        let u = lon / (2.0 * PI) + 0.5;
+        let v = 0.5 - lat / PI;
+        let mut x = u * p.full_w - p.left;
+        let y = v * p.full_h - p.top;
+        if p.wraps() {
+            x = x.rem_euclid(p.full_w);
+        }
+        if x < 0.0 || y < 0.0 || x >= p.crop_w || y >= p.crop_h {
+            return BACKGROUND;
+        }
+        let sx = x * lv.w as f32 / p.crop_w;
+        let sy = y * lv.h as f32 / p.crop_h;
+        if bilinear {
+            let c = self.levels[level].bilinear(sx, sy, p.wraps());
+            Color32::from_rgb(c[0] as u8, c[1] as u8, c[2] as u8)
+        } else {
+            let px = lv.px((sx as usize).min(lv.w - 1), (sy as usize).min(lv.h - 1));
+            Color32::from_rgb(px[0] as u8, px[1] as u8, px[2] as u8)
+        }
+    }
+
+    /// Render a perspective view. `m` maps camera rays to source directions.
+    pub fn render_perspective(&self, w: usize, h: usize, hfov_deg: f32, m: &Mat3, fast: bool) -> Vec<Color32> {
+        let tx = (hfov_deg.to_radians() / 2.0).tan();
+        let ty = tx * h as f32 / w as f32;
+        let src_per_px = self.placement.full_w * hfov_deg / 360.0 / w as f32;
+        let level = self.level_for(src_per_px * self.levels[0].w as f32 / self.placement.crop_w);
+        let mut out = vec![BACKGROUND; w * h];
+        out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+            let sy = ((y as f32 + 0.5) / h as f32) * 2.0 - 1.0;
+            for (x, px) in row.iter_mut().enumerate() {
+                let sx = ((x as f32 + 0.5) / w as f32) * 2.0 - 1.0;
+                let d = apply(m, [sx * tx, -sy * ty, 1.0]);
+                *px = self.sample(level, d, !fast);
+            }
+        });
+        out
+    }
+
+    /// Render the whole sphere as a flat 2:1 image. `m` maps output directions
+    /// to source directions.
+    pub fn render_flat(&self, w: usize, h: usize, m: &Mat3, fast: bool) -> Vec<Color32> {
+        let level = self.level_for(self.levels[0].w as f32 / self.placement.crop_w * self.placement.full_w / w as f32);
+        let mut out = vec![BACKGROUND; w * h];
+        out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+            let lat = (0.5 - (y as f32 + 0.5) / h as f32) * PI;
+            for (x, px) in row.iter_mut().enumerate() {
+                let lon = ((x as f32 + 0.5) / w as f32 - 0.5) * 2.0 * PI;
+                let d = apply(m, lonlat_to_dir(lon, lat));
+                *px = self.sample(level, d, !fast);
+            }
+        });
+        out
+    }
+}
+
+/// Full resolution re-projection of a full 360 x 180 image.
+/// Yaw only: exact pixel shift with wrap-around (no resampling).
+pub fn reproject_full(src: &Level, yaw: f32, pitch: f32, roll: f32) -> Vec<u8> {
+    let (w, h) = (src.w, src.h);
+    if pitch.abs() < 1e-4 && roll.abs() < 1e-4 {
+        let shift = ((yaw / 360.0) * w as f32).round() as i64;
+        let mut out = vec![0u8; w * h * 3];
+        out.par_chunks_mut(w * 3).enumerate().for_each(|(y, row)| {
+            let srow = &src.rgb[y * w * 3..(y + 1) * w * 3];
+            for x in 0..w {
+                let sx = (x as i64 + shift).rem_euclid(w as i64) as usize;
+                row[x * 3..x * 3 + 3].copy_from_slice(&srow[sx * 3..sx * 3 + 3]);
+            }
+        });
+        return out;
+    }
+    let m = edit_matrix(yaw, pitch, roll);
+    let mut out = vec![0u8; w * h * 3];
+    out.par_chunks_mut(w * 3).enumerate().for_each(|(y, row)| {
+        let lat = (0.5 - (y as f32 + 0.5) / h as f32) * PI;
+        for x in 0..w {
+            let lon = ((x as f32 + 0.5) / w as f32 - 0.5) * 2.0 * PI;
+            let d = apply(&m, lonlat_to_dir(lon, lat));
+            let (slon, slat) = dir_to_lonlat(d);
+            let sx = (slon / (2.0 * PI) + 0.5) * w as f32;
+            let sy = (0.5 - slat / PI) * h as f32;
+            let c = src.bilinear(sx, sy, true);
+            row[x * 3] = (c[0] + 0.5) as u8;
+            row[x * 3 + 1] = (c[1] + 0.5) as u8;
+            row[x * 3 + 2] = (c[2] + 0.5) as u8;
+        }
+    });
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edit_center_points_at_yaw_pitch() {
+        let m = edit_matrix(90.0, 30.0, 0.0);
+        let (lon, lat) = dir_to_lonlat(apply(&m, [0.0, 0.0, 1.0]));
+        assert!((lon.to_degrees() - 90.0).abs() < 1e-3);
+        assert!((lat.to_degrees() - 30.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn yaw_shift_is_exact() {
+        let w = 8;
+        let h = 4;
+        let rgb: Vec<u8> = (0..w * h).flat_map(|i| [i as u8, 0, 0]).collect();
+        let src = Level { w, h, rgb };
+        let out = reproject_full(&src, 90.0, 0.0, 0.0);
+        // Output column 0 shows source column 2 (90° of 360° = 2 of 8 px).
+        assert_eq!(out[0], 2);
+    }
+}

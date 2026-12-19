@@ -1,0 +1,96 @@
+# Pano360
+
+A small Windows desktop app for 360° equirectangular panoramas, made to sit next to digiKam:
+
+- **View** a panorama in 360° (drag to look around, scroll to zoom) or as a flat image with a horizon/heading grid.
+- **Add or repair 360° metadata**: writes the Google Photo Sphere XMP tags (`GPano:*`, see
+  <https://developers.google.com/streetview/spherical-metadata>), the same job exiffixer.com does.
+  Only the GPano tags are touched. EXIF, other XMP (digiKam tags, ratings, captions, GPS), the ICC profile and the
+  image data stay byte-for-byte the same.
+- **Starting view (lossless)**: "Use current view" writes `InitialViewHeadingDegrees`, `InitialViewPitchDegrees` and
+  `InitialHorizontalFOVDegrees`. `PoseHeadingDegrees` (compass heading, which some sites use as the start direction)
+  can be edited under "All tags".
+- **Recenter & level (changes pixels)**:
+  - *Turn* (yaw) shifts pixel columns with wrap-around, like Photoshop's Offset filter. There is no resampling, but the
+    JPEG is encoded again.
+  - *Tilt* (pitch) and *Roll* re-project the sphere, which straightens a crooked horizon without stretching the poles.
+  - "Center on current view" turns the image so what you are looking at becomes the center.
+  - If the file has `PoseHeadingDegrees` it is updated so the compass stays right.
+- **Two save modes**, shown at the bottom of the side panel before you save:
+  - **Lossless** (green): only tags / starting view changed. The button reads "Save – metadata only" and the image
+    data is copied byte for byte.
+  - **Re-encodes image** (amber): Turn, Tilt or Roll is set. The button reads "Save – re-encode image" and the
+    JPEG quality choices appear:
+    - *Same as original* (default): reuses the file's own quantization tables, colour sampling (4:2:0, 4:4:4 …)
+      and baseline/progressive layout, so quality and size stay as close as possible. The estimated original
+      quality (libjpeg 1–100 scale) is shown next to it.
+    - *Custom*: quality 50–100 (default 92) and "Full colour detail (4:4:4)", with a warning when you go below the
+      original's quality.
+- Browse the other JPEGs in the folder (Page Up / Page Down), drag & drop, unsaved-changes prompt, optional `.bak`
+  backup before the first overwrite. Saving writes a temporary file and then replaces the original.
+
+## Use it from digiKam
+
+1. Build it (below), or take `dist\pano360.exe`.
+2. In digiKam, right-click a panorama → **Open With** → **Choose another app / Other application…** → browse to
+   `pano360.exe`. After that it shows up in the Open With list.
+3. After saving in Pano360, run **Item → Reread Metadata From File** in digiKam if it doesn't pick up the change
+   on its own.
+
+Selecting several images and choosing Open With passes all of them, and Page Up / Page Down then steps through
+that selection.
+
+## Keys
+
+| Key | Action |
+| --- | --- |
+| Drag / arrow keys | Look around |
+| Scroll / `+` `-` | Zoom |
+| `F` | Switch between 360° and flat view |
+| `G` | Horizon guides |
+| `R` | Reset the view |
+| Page Up / Page Down | Previous / next image in the folder |
+| Ctrl+O / Ctrl+S / Ctrl+Z | Open / Save / Undo all changes |
+
+## Build
+
+Requires Rust (stable, `x86_64-pc-windows-gnu`).
+
+```
+cargo build --release
+```
+
+or double-click `build-release.cmd`. It also copies the program to `dist\pano360.exe`.
+
+The Windows crates need GNU `dlltool` **with an assembler next to it**. Rust's minimal GNU toolchain ships `dlltool`
+but no `as.exe`, so `.cargo/config.toml` points at binutils from WinLibs in `C:/Users/mo/.cargo/mingw-binutils/`.
+On another PC, change that path, or use the MSVC toolchain and delete the file.
+
+Tests: `cargo test` (GPano read/write, JPEG segment round-trip, XMP padding trim, quality estimate, re-encoding with
+the original's tables, recenter maths, a full open → tag → turn → save cycle).
+
+Automated checks (they open the window without focus, behind other windows, and change no settings):
+
+- `pano360.exe --screenshot out.png` draws about 120 frames, saves the window as PNG and exits.
+- `pano360.exe --self-test out.json` drives the app with scripted keys and mouse drags, then saves three copies
+  (lossless tags + starting view, 90° turn with "Same as original", 4° roll at custom quality 85) into
+  `%TEMP%\pano360-auto-out` and verifies each one: image data untouched / compression reused / columns shifted /
+  rating and comment kept. Results go to the JSON file.
+
+Without a file both use a generated demo panorama in `%TEMP%\pano360-auto`. All numbers behind the viewer and
+editor are listed in `MECHANICS.md`.
+
+`cargo run --release --example make_test_pano -- test.jpg 4096` writes a synthetic test panorama without metadata.
+
+The app icon is the same globe as in the header. `cargo run --example make_icon --features icon-tool` renders it
+into `assets/`; `build.rs` embeds `assets/pano360.ico` into the exe, so Explorer and digiKam's Open With list
+show it too (GNU toolchain only; with MSVC the window icon still works).
+
+## Limits
+
+- JPEG only (that's where the GPano XMP lives for most viewers and sites).
+- After Tilt/Roll the embedded EXIF thumbnail still shows the old framing. digiKam builds its own thumbnails, so
+  this only matters to other programs.
+- Tilt/Roll need a full 360 × 180° image. Partial panoramas can be viewed and tagged, and turned when they cover
+  the full 360° horizontally.
+- Main XMP packets larger than 64 KB (rare) can't be rewritten. Extended XMP segments are kept as they are.

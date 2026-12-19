@@ -1,0 +1,138 @@
+//! Colours, fonts and small reusable widgets.
+
+use eframe::egui::{
+    self, Color32, CornerRadius, FontFamily, FontId, Margin, Response, RichText, Stroke, TextStyle, Ui, Vec2,
+};
+
+pub const BG: Color32 = Color32::from_rgb(20, 22, 27);
+pub const PANEL: Color32 = Color32::from_rgb(27, 30, 36);
+pub const CARD: Color32 = Color32::from_rgb(34, 38, 46);
+pub const BORDER: Color32 = Color32::from_rgb(46, 51, 61);
+pub const FIELD: Color32 = Color32::from_rgb(19, 21, 26);
+pub const TEXT: Color32 = Color32::from_rgb(230, 233, 237);
+pub const WEAK: Color32 = Color32::from_rgb(150, 158, 170);
+pub const ACCENT: Color32 = Color32::from_rgb(79, 140, 255);
+pub const ACCENT_DIM: Color32 = Color32::from_rgb(52, 92, 170);
+pub const OK: Color32 = Color32::from_rgb(63, 185, 120);
+pub const WARN: Color32 = Color32::from_rgb(230, 170, 60);
+pub const BAD: Color32 = Color32::from_rgb(240, 95, 90);
+
+pub fn apply(ctx: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    egui_phosphor::add_to_fonts(&mut fonts, egui_phosphor::Variant::Regular);
+    ctx.set_fonts(fonts);
+
+    ctx.all_styles_mut(|style| {
+        style.text_styles = [
+            (TextStyle::Small, FontId::new(11.5, FontFamily::Proportional)),
+            (TextStyle::Body, FontId::new(14.0, FontFamily::Proportional)),
+            (TextStyle::Button, FontId::new(14.0, FontFamily::Proportional)),
+            (TextStyle::Heading, FontId::new(19.0, FontFamily::Proportional)),
+            (TextStyle::Monospace, FontId::new(13.0, FontFamily::Monospace)),
+        ]
+        .into();
+        let s = &mut style.spacing;
+        s.item_spacing = Vec2::new(8.0, 7.0);
+        s.button_padding = Vec2::new(10.0, 5.0);
+        s.interact_size = Vec2::new(36.0, 26.0);
+        s.slider_width = 150.0;
+        s.window_margin = Margin::same(16);
+
+        let v = &mut style.visuals;
+        *v = egui::Visuals::dark();
+        v.panel_fill = PANEL;
+        v.window_fill = CARD;
+        v.window_stroke = Stroke::new(1.0, BORDER);
+        v.window_corner_radius = CornerRadius::same(12);
+        v.menu_corner_radius = CornerRadius::same(8);
+        v.extreme_bg_color = FIELD;
+        v.faint_bg_color = CARD;
+        v.hyperlink_color = ACCENT;
+        v.slider_trailing_fill = true;
+        v.selection.bg_fill = ACCENT_DIM;
+        v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
+
+        let r = CornerRadius::same(7);
+        let w = &mut v.widgets;
+        w.noninteractive.bg_fill = CARD;
+        w.noninteractive.weak_bg_fill = CARD;
+        w.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
+        w.noninteractive.fg_stroke = Stroke::new(1.0, TEXT);
+        w.noninteractive.corner_radius = r;
+
+        w.inactive.bg_fill = Color32::from_rgb(44, 49, 59);
+        w.inactive.weak_bg_fill = Color32::from_rgb(44, 49, 59);
+        w.inactive.bg_stroke = Stroke::NONE;
+        w.inactive.fg_stroke = Stroke::new(1.0, TEXT);
+        w.inactive.corner_radius = r;
+
+        w.hovered.bg_fill = Color32::from_rgb(56, 63, 76);
+        w.hovered.weak_bg_fill = Color32::from_rgb(56, 63, 76);
+        w.hovered.bg_stroke = Stroke::new(1.0, Color32::from_rgb(78, 88, 106));
+        w.hovered.fg_stroke = Stroke::new(1.5, Color32::WHITE);
+        w.hovered.corner_radius = r;
+        w.hovered.expansion = 0.0;
+
+        w.active.bg_fill = Color32::from_rgb(66, 74, 90);
+        w.active.weak_bg_fill = Color32::from_rgb(66, 74, 90);
+        w.active.bg_stroke = Stroke::new(1.0, ACCENT);
+        w.active.fg_stroke = Stroke::new(1.5, Color32::WHITE);
+        w.active.corner_radius = r;
+        w.active.expansion = 0.0;
+
+        w.open = w.active;
+    });
+}
+
+/// A rounded card with a title row (icon + title + optional right content).
+pub fn card<R>(ui: &mut Ui, icon: &str, title: &str, right: impl FnOnce(&mut Ui), body: impl FnOnce(&mut Ui) -> R) -> R {
+    egui::Frame::new()
+        .fill(CARD)
+        .stroke(Stroke::new(1.0, BORDER))
+        .corner_radius(10)
+        .inner_margin(Margin::same(12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(icon).size(17.0).color(ACCENT));
+                ui.label(RichText::new(title).size(15.0).strong().color(TEXT));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), right);
+            });
+            ui.add_space(2.0);
+            body(ui)
+        })
+        .inner
+}
+
+pub fn badge(ui: &mut Ui, icon: &str, text: &str, color: Color32) {
+    egui::Frame::new()
+        .fill(color.gamma_multiply(0.16))
+        .corner_radius(99)
+        .inner_margin(Margin::symmetric(8, 3))
+        .show(ui, |ui| {
+            ui.label(RichText::new(format!("{icon} {text}")).size(12.5).color(color));
+        });
+}
+
+pub fn primary(ui: &mut Ui, enabled: bool, text: impl Into<String>, width: f32) -> Response {
+    let btn = egui::Button::new(RichText::new(text.into()).color(Color32::WHITE).strong())
+        .fill(if enabled { ACCENT } else { ACCENT_DIM.gamma_multiply(0.5) })
+        .corner_radius(8)
+        .min_size(Vec2::new(width, 34.0));
+    ui.add_enabled(enabled, btn)
+}
+
+pub fn secondary(ui: &mut Ui, enabled: bool, text: impl Into<String>, width: f32) -> Response {
+    let btn = egui::Button::new(RichText::new(text.into()).color(TEXT)).corner_radius(8).min_size(Vec2::new(width, 34.0));
+    ui.add_enabled(enabled, btn)
+}
+
+/// Borderless icon button with tooltip.
+pub fn icon_button(ui: &mut Ui, enabled: bool, icon: &str, tip: &str) -> Response {
+    let btn = egui::Button::new(RichText::new(icon).size(18.0)).frame(false).min_size(Vec2::new(32.0, 30.0));
+    ui.add_enabled(enabled, btn).on_hover_text(tip)
+}
+
+pub fn hint(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).size(12.5).color(WEAK));
+}

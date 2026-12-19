@@ -1,0 +1,34 @@
+# Agent notes – Pano360
+
+Native Windows desktop app (Rust, eframe/egui) for viewing and fixing 360° JPEG panoramas.
+Read `README.md` first; `MECHANICS.md` / `mechanics.json` list the numbers behind viewer, editor and saving.
+
+## Rules
+
+- **Git: always commit.** This folder is a git repository. After every finished change (code, docs, assets),
+  run the tests and commit with a short English message describing the change. Never leave work uncommitted
+  at the end of a turn. Don't commit build output (`target/`, `dist/`, `shots/` are ignored).
+- Desktop app only: no website, web preview or download page.
+- Keep the native egui UI with Phosphor icons and the digiKam "Open With" integration (files as arguments).
+- Keep the two save modes distinct: metadata-only saves are lossless (image data byte for byte); pixel edits
+  (turn/tilt/roll) re-encode with the JPEG quality controls ("Same as original" or custom).
+- Code, comments and commit messages in English.
+
+## Build and check
+
+```
+cargo test
+cargo build --release
+copy target\release\pano360.exe dist\pano360.exe
+dist\pano360.exe --self-test shots\selftest.json   (all steps must pass)
+dist\pano360.exe --screenshot shots\now.png
+```
+
+Toolchain: `stable-x86_64-pc-windows-gnu`; `.cargo/config.toml` points at a dlltool from WinLibs binutils.
+
+## App icon
+
+The icon is the header glyph (Phosphor `GLOBE_HEMISPHERE_WEST`, accent blue `#4F8CFF`).
+`cargo run --example make_icon --features icon-tool` regenerates `assets/icon-256.png` (window icon) and
+`assets/pano360.ico`; `build.rs` embeds the ICO into the exe as a COFF `.rsrc` object (no windres needed).
+If the header icon or accent colour changes, regenerate the icon too.

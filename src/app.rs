@@ -1,0 +1,1949 @@
+use crate::auto::{self, Auto};
+use crate::gpano::{self, GPano, Status};
+use crate::jpeg::Jpeg;
+use crate::quality::{self, EncodeChoice, SourceInfo};
+use crate::render::{self, Level, Pano, Placement};
+use crate::theme::{self, ACCENT, BAD, BG, BORDER, OK, TEXT, WARN, WEAK};
+use eframe::egui::{
+    self, Align, Align2, Color32, ColorImage, CornerRadius, FontId, Key, Layout, Margin, Pos2, Rect, RichText, Sense,
+    Shape, Stroke, TextureHandle, TextureOptions, Ui, Vec2,
+};
+use egui_phosphor::regular as ic;
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{channel, Receiver};
+use std::sync::Arc;
+
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
+struct Settings {
+    keep_backup: bool,
+    /// Re-encode with the original's own compression tables.
+    same_as_original: bool,
+    /// Quality for "Custom".
+    quality: u8,
+    /// 4:4:4 (no chroma subsampling) for "Custom".
+    full_color: bool,
+    show_grid: bool,
+    last_dir: Option<PathBuf>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings { keep_backup: true, same_as_original: true, quality: 92, full_color: true, show_grid: false, last_dir: None }
+    }
+}
+
+impl Settings {
+    fn encode_choice(&self) -> EncodeChoice {
+        EncodeChoice { same_as_original: self.same_as_original, quality: self.quality, full_color: self.full_color }
+    }
+}
+
+/// Which parts of the interface were drawn this frame (checked by `--self-test`).
+#[derive(Default, Clone, Copy)]
+struct HudSeen {
+    file_name: bool,
+    view_readout: bool,
+    metadata_card: bool,
+    start_view_card: bool,
+    recenter_card: bool,
+    save_section: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    Sphere,
+    Flat,
+}
+
+struct Doc {
+    path: PathBuf,
+    file_size: u64,
+    jpeg: Jpeg,
+    xmp: Option<String>,
+    found: gpano::Found,
+    pano: Arc<Pano>,
+    w: u32,
+    h: u32,
+    src_info: SourceInfo,
+}
+
+impl Doc {
+    fn name(&self) -> String {
+        file_name(&self.path)
+    }
+    fn status(&self) -> Status {
+        gpano::status(&self.found, self.w, self.h)
+    }
+    fn repaired(&self) -> GPano {
+        GPano::repaired(&self.found, self.w, self.h)
+    }
+}
+
+#[derive(Clone, PartialEq)]
+enum MetaChange {
+    Keep,
+    Set(GPano),
+    Remove,
+}
+
+#[derive(Clone)]
+enum Action {
+    Open(PathBuf),
+    OpenDialog,
+    Quit,
+}
+
+enum Job {
+    Load(Receiver<Result<Doc, String>>),
+    Save(Receiver<Result<PathBuf, String>>),
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct RenderKey {
+    mode: Mode,
+    w: usize,
+    h: usize,
+    view: [f32; 3],
+    edit: [f32; 3],
+    fast: bool,
+    doc: usize,
+}
+
+struct Toast {
+    text: String,
+    error: bool,
+    until: f64,
+}
+
+pub struct App {
+    settings: Settings,
+    doc: Option<Doc>,
+    doc_serial: usize,
+    job: Option<Job>,
+    job_label: String,
+    mode: Mode,
+    yaw: f32,
+    pitch: f32,
+    fov: f32,
+    velocity: Vec2,
+    last_interaction: f64,
+    e_yaw: f32,
+    e_pitch: f32,
+    e_roll: f32,
+    meta: MetaChange,
+    list: Vec<PathBuf>,
+    texture: Option<TextureHandle>,
+    last_key: Option<RenderKey>,
+    toast: Option<Toast>,
+    confirm: Option<Action>,
+    after_save: Option<Action>,
+    allow_close: bool,
+    load_error: Option<String>,
+    last_title: String,
+    last_save: Option<Result<PathBuf, String>>,
+    viewer_rect: Rect,
+    hud: HudSeen,
+    auto: Option<Auto>,
+}
+
+fn file_name(p: &Path) -> String {
+    p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
+fn is_jpeg(p: &Path) -> bool {
+    p.extension()
+        .map(|e| {
+            let e = e.to_string_lossy().to_ascii_lowercase();
+            e == "jpg" || e == "jpeg"
+        })
+        .unwrap_or(false)
+}
+
+fn list_jpegs(dir: &Path) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
+        .map(|rd| rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.is_file() && is_jpeg(p)).collect())
+        .unwrap_or_default();
+    v.sort_by_key(|p| file_name(p).to_lowercase());
+    v
+}
+
+fn wrap360(v: f64) -> f64 {
+    v.rem_euclid(360.0)
+}
+
+fn wrap180(v: f32) -> f32 {
+    (v + 180.0).rem_euclid(360.0) - 180.0
+}
+
+fn load(path: PathBuf) -> Result<Doc, String> {
+    let bytes = std::fs::read(&path).map_err(|e| format!("Could not read the file: {e}"))?;
+    let jpeg = Jpeg::parse(&bytes)?;
+    let img = image::load_from_memory_with_format(&bytes, image::ImageFormat::Jpeg)
+        .map_err(|e| format!("Could not decode the image: {e}"))?
+        .to_rgb8();
+    let (w, h) = img.dimensions();
+    let xmp = jpeg.xmp();
+    let found = gpano::read(xmp.as_deref());
+    let g = GPano::repaired(&found, w, h);
+    let placement = Placement {
+        full_w: g.full_w as f32,
+        full_h: g.full_h as f32,
+        left: g.crop_left as f32,
+        top: g.crop_top as f32,
+        crop_w: w as f32,
+        crop_h: h as f32,
+    };
+    let pano = Pano::new(Level { w: w as usize, h: h as usize, rgb: img.into_raw() }, placement);
+    let src_info = SourceInfo::read(&jpeg);
+    Ok(Doc { path, file_size: bytes.len() as u64, jpeg, xmp, found, pano: Arc::new(pano), w, h, src_info })
+}
+
+struct SaveTask {
+    jpeg: Jpeg,
+    xmp: Option<String>,
+    pano: Arc<Pano>,
+    edit: Option<[f32; 3]>,
+    meta: Option<Option<GPano>>,
+    target: PathBuf,
+    backup: bool,
+    encode: EncodeChoice,
+    src_info: SourceInfo,
+}
+
+fn save(t: SaveTask) -> Result<PathBuf, String> {
+    let mut jpeg = if let Some([y, p, r]) = t.edit {
+        let src = &t.pano.levels[0];
+        let rgb = render::reproject_full(src, y, p, r);
+        let buf = quality::encode(&rgb, src.w, src.h, &t.encode, &t.src_info)?;
+        t.jpeg.with_new_image_data(&Jpeg::parse(&buf)?)
+    } else {
+        t.jpeg.clone()
+    };
+    if let Some(g) = &t.meta {
+        let new_xmp = gpano::write(t.xmp.as_deref(), g.as_ref());
+        jpeg.set_xmp(new_xmp.as_deref())?;
+    }
+    let bytes = jpeg.to_bytes();
+    if t.backup && t.target.exists() {
+        let mut b = t.target.clone().into_os_string();
+        b.push(".bak");
+        let b = PathBuf::from(b);
+        // Keep the very first original: never overwrite an existing backup.
+        if !b.exists() {
+            std::fs::copy(&t.target, &b).map_err(|e| format!("Could not create the backup: {e}"))?;
+        }
+    }
+    let mut tmp = t.target.clone().into_os_string();
+    tmp.push(".pano360-tmp");
+    let tmp = PathBuf::from(tmp);
+    std::fs::write(&tmp, &bytes).map_err(|e| format!("Could not write the file: {e}"))?;
+    std::fs::rename(&tmp, &t.target).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("Could not replace the file: {e}")
+    })?;
+    Ok(t.target)
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>, args: Vec<PathBuf>, auto: Option<auto::Kind>) -> Self {
+        theme::apply(&cc.egui_ctx);
+        // Automated runs always start from the defaults so they are repeatable.
+        let settings: Settings = if auto.is_some() {
+            Settings::default()
+        } else {
+            cc.storage.and_then(|s| eframe::get_value(s, eframe::APP_KEY)).unwrap_or_default()
+        };
+        let mut app = App {
+            settings,
+            doc: None,
+            doc_serial: 0,
+            job: None,
+            job_label: String::new(),
+            mode: Mode::Sphere,
+            yaw: 0.0,
+            pitch: 0.0,
+            fov: 90.0,
+            velocity: Vec2::ZERO,
+            last_interaction: 0.0,
+            e_yaw: 0.0,
+            e_pitch: 0.0,
+            e_roll: 0.0,
+            meta: MetaChange::Keep,
+            list: Vec::new(),
+            texture: None,
+            last_key: None,
+            toast: None,
+            confirm: None,
+            after_save: None,
+            allow_close: false,
+            load_error: None,
+            last_title: String::new(),
+            last_save: None,
+            viewer_rect: Rect::NOTHING,
+            hud: HudSeen::default(),
+            auto: auto.map(Auto::new),
+        };
+        let files: Vec<PathBuf> = args.into_iter().filter(|p| is_jpeg(p)).collect();
+        if let Some(first) = files.first().cloned() {
+            if files.len() > 1 {
+                app.list = files;
+            }
+            app.start_load(&cc.egui_ctx, first);
+        }
+        app
+    }
+
+    fn has_pixel_edit(&self) -> bool {
+        self.e_yaw.abs() > 1e-3 || self.e_pitch.abs() > 1e-3 || self.e_roll.abs() > 1e-3
+    }
+
+    fn dirty(&self) -> bool {
+        self.doc.is_some() && (self.has_pixel_edit() || self.meta != MetaChange::Keep)
+    }
+
+    fn busy(&self) -> bool {
+        self.job.is_some()
+    }
+
+    fn edit_matrix(&self) -> render::Mat3 {
+        render::edit_matrix(self.e_yaw, self.e_pitch, self.e_roll)
+    }
+
+    /// The GPano values that would be written (or the file's own).
+    fn working_gpano(&self) -> Option<GPano> {
+        let doc = self.doc.as_ref()?;
+        match &self.meta {
+            MetaChange::Set(g) => Some(g.clone()),
+            MetaChange::Remove => None,
+            MetaChange::Keep => doc.found.any().then(|| doc.repaired()),
+        }
+    }
+
+    /// Current view direction in source image coordinates (degrees).
+    fn view_dir_source(&self) -> (f32, f32) {
+        let m = render::mul(&self.edit_matrix(), &render::view_matrix(self.yaw, self.pitch));
+        let (lon, lat) = render::dir_to_lonlat(render::apply(&m, [0.0, 0.0, 1.0]));
+        (lon.to_degrees(), lat.to_degrees())
+    }
+
+    fn reset_edits(&mut self) {
+        self.e_yaw = 0.0;
+        self.e_pitch = 0.0;
+        self.e_roll = 0.0;
+        self.meta = MetaChange::Keep;
+    }
+
+    fn reset_view(&mut self) {
+        self.yaw = 0.0;
+        self.pitch = 0.0;
+        self.fov = 90.0;
+        self.velocity = Vec2::ZERO;
+    }
+
+    fn toast(&mut self, ctx: &egui::Context, text: impl Into<String>, error: bool) {
+        let now = ctx.input(|i| i.time);
+        self.toast = Some(Toast { text: text.into(), error, until: now + if error { 7.0 } else { 3.0 } });
+    }
+
+    fn request(&mut self, ctx: &egui::Context, action: Action) {
+        if self.busy() {
+            return;
+        }
+        if self.dirty() {
+            self.confirm = Some(action);
+        } else {
+            self.perform(ctx, action);
+        }
+    }
+
+    fn perform(&mut self, ctx: &egui::Context, action: Action) {
+        match action {
+            Action::Open(p) => self.start_load(ctx, p),
+            Action::OpenDialog => {
+                let mut dlg = rfd::FileDialog::new().add_filter("JPEG images", &["jpg", "jpeg", "JPG", "JPEG"]);
+                let dir = self
+                    .doc
+                    .as_ref()
+                    .and_then(|d| d.path.parent().map(Path::to_path_buf))
+                    .or(self.settings.last_dir.clone());
+                if let Some(dir) = dir {
+                    dlg = dlg.set_directory(dir);
+                }
+                if let Some(p) = dlg.pick_file() {
+                    self.list.clear();
+                    self.start_load(ctx, p);
+                }
+            }
+            Action::Quit => {
+                self.allow_close = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+
+    fn start_load(&mut self, ctx: &egui::Context, path: PathBuf) {
+        let (tx, rx) = channel();
+        let c = ctx.clone();
+        self.job_label = format!("Opening {}…", file_name(&path));
+        if let Some(dir) = path.parent() {
+            self.settings.last_dir = Some(dir.to_path_buf());
+            if !self.list.iter().any(|p| p == &path) {
+                self.list = list_jpegs(dir);
+            }
+        }
+        std::thread::spawn(move || {
+            let _ = tx.send(load(path));
+            c.request_repaint();
+        });
+        self.job = Some(Job::Load(rx));
+    }
+
+    fn step(&mut self, ctx: &egui::Context, delta: i64) {
+        let Some(doc) = &self.doc else { return };
+        if self.list.is_empty() || self.busy() {
+            return;
+        }
+        let idx = self.list.iter().position(|p| p == &doc.path).unwrap_or(0) as i64;
+        let n = self.list.len() as i64;
+        let next = (idx + delta).rem_euclid(n);
+        if next != idx {
+            let p = self.list[next as usize].clone();
+            self.request(ctx, Action::Open(p));
+        }
+    }
+
+    /// Turn-only edits move whole pixel columns, so the saved turn is the
+    /// requested angle snapped to a whole number of columns.
+    fn effective_turn(&self) -> f32 {
+        let Some(doc) = &self.doc else { return self.e_yaw };
+        if self.e_pitch.abs() > 1e-3 || self.e_roll.abs() > 1e-3 {
+            return self.e_yaw;
+        }
+        let w = doc.w as f32;
+        ((self.e_yaw / 360.0) * w).round() * 360.0 / w
+    }
+
+    /// Write the starting view (lossless) so viewers open where you look now.
+    fn use_current_view(&mut self) {
+        let Some(doc) = &self.doc else { return };
+        let (lon, _) = self.view_dir_source();
+        let mut ng = self.working_gpano().unwrap_or_else(|| doc.repaired());
+        ng.init_heading = Some(wrap360(ng.pose_heading.unwrap_or(0.0) + lon as f64).round());
+        ng.init_pitch = Some(self.pitch.round() as f64);
+        ng.init_fov = Some(self.fov.round() as f64);
+        self.meta = MetaChange::Set(ng);
+    }
+
+    /// "Add / Repair 360° metadata".
+    fn add_or_repair(&mut self) {
+        if let Some(doc) = &self.doc {
+            self.meta = MetaChange::Set(doc.repaired());
+        }
+    }
+
+    fn start_save(&mut self, ctx: &egui::Context, target: PathBuf) {
+        let turn = self.effective_turn();
+        let Some(doc) = &self.doc else { return };
+        let pixel = self.has_pixel_edit();
+        let mut meta: Option<Option<GPano>> = match &self.meta {
+            MetaChange::Keep => None,
+            MetaChange::Set(g) => Some(Some(g.clone())),
+            MetaChange::Remove => Some(None),
+        };
+        if pixel {
+            let base = match &meta {
+                Some(g) => g.clone(),
+                None if doc.found.any() => Some(doc.repaired()),
+                None => None,
+            };
+            if let Some(mut g) = base {
+                // Keep the compass heading / starting view pointing at the same spot.
+                if let Some(p) = g.pose_heading {
+                    g.pose_heading = Some(wrap360(p + turn as f64));
+                } else if let Some(i) = g.init_heading {
+                    g.init_heading = Some(wrap360(i - turn as f64));
+                }
+                meta = Some(Some(g));
+            }
+        }
+        let same_file = target == doc.path;
+        let task = SaveTask {
+            jpeg: doc.jpeg.clone(),
+            xmp: doc.xmp.clone(),
+            pano: doc.pano.clone(),
+            edit: pixel.then_some([turn, self.e_pitch, self.e_roll]),
+            meta,
+            target,
+            backup: self.settings.keep_backup && same_file,
+            encode: self.settings.encode_choice(),
+            src_info: doc.src_info.clone(),
+        };
+        let (tx, rx) = channel();
+        let c = ctx.clone();
+        self.last_save = None;
+        self.job_label = if pixel { "Saving – re-encoding the image…".into() } else { "Saving metadata (lossless)…".into() };
+        std::thread::spawn(move || {
+            let _ = tx.send(save(task));
+            c.request_repaint();
+        });
+        self.job = Some(Job::Save(rx));
+    }
+
+    fn save_as(&mut self, ctx: &egui::Context) {
+        let Some(doc) = &self.doc else { return };
+        let stem = doc.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let mut dlg = rfd::FileDialog::new().add_filter("JPEG image", &["jpg"]).set_file_name(format!("{stem}_360.jpg"));
+        if let Some(dir) = doc.path.parent() {
+            dlg = dlg.set_directory(dir);
+        }
+        if let Some(p) = dlg.save_file() {
+            self.start_save(ctx, p);
+        }
+    }
+
+    fn poll_job(&mut self, ctx: &egui::Context) {
+        let Some(job) = &self.job else { return };
+        match job {
+            Job::Load(rx) => {
+                let Ok(res) = rx.try_recv() else { return };
+                self.job = None;
+                match res {
+                    Ok(doc) => {
+                        let same = self.doc.as_ref().map(|d| d.path == doc.path).unwrap_or(false);
+                        if !same {
+                            self.reset_view();
+                        }
+                        self.velocity = Vec2::ZERO;
+                        self.doc = Some(doc);
+                        self.doc_serial += 1;
+                        self.load_error = None;
+                        self.reset_edits();
+                    }
+                    Err(e) => {
+                        self.load_error = Some(e.clone());
+                        self.toast(ctx, format!("{} {e}", ic::WARNING_CIRCLE), true);
+                    }
+                }
+            }
+            Job::Save(rx) => {
+                let Ok(res) = rx.try_recv() else { return };
+                self.job = None;
+                self.last_save = Some(res.clone());
+                match res {
+                    Ok(path) => {
+                        let same = self.doc.as_ref().map(|d| d.path == path).unwrap_or(false);
+                        self.toast(ctx, format!("{} Saved {}", ic::CHECK_CIRCLE, file_name(&path)), false);
+                        let after = self.after_save.take();
+                        if same {
+                            self.reset_edits();
+                            match after {
+                                Some(a) => self.perform(ctx, a),
+                                // Reload so the view shows exactly what is in the file now.
+                                None => self.start_load(ctx, path),
+                            }
+                        } else if let Some(a) = after {
+                            self.reset_edits();
+                            self.perform(ctx, a);
+                        }
+                    }
+                    Err(e) => {
+                        self.after_save = None;
+                        self.toast(ctx, format!("{} {e}", ic::WARNING_CIRCLE), true);
+                    }
+                }
+            }
+        }
+    }
+
+    fn handle_global_input(&mut self, ctx: &egui::Context) {
+        let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
+        if let Some(p) = dropped.into_iter().find(|p| is_jpeg(p)) {
+            self.request(ctx, Action::Open(p));
+        }
+
+        if ctx.input(|i| i.viewport().close_requested()) && !self.allow_close {
+            if self.dirty() || matches!(self.job, Some(Job::Save(_))) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                if !self.busy() {
+                    self.confirm = Some(Action::Quit);
+                }
+            }
+        }
+
+        if ctx.egui_wants_keyboard_input() || self.confirm.is_some() {
+            return;
+        }
+        let (cmd, keys) = ctx.input(|i| {
+            (
+                i.modifiers.command,
+                [
+                    i.key_pressed(Key::O),
+                    i.key_pressed(Key::S),
+                    i.key_pressed(Key::F),
+                    i.key_pressed(Key::G),
+                    i.key_pressed(Key::R),
+                    i.key_pressed(Key::PageDown),
+                    i.key_pressed(Key::PageUp),
+                    i.key_pressed(Key::Z),
+                ],
+            )
+        });
+        let [o, s, f, g, r, next, prev, z] = keys;
+        if cmd && o {
+            self.request(ctx, Action::OpenDialog);
+        } else if cmd && s && self.dirty() && !self.busy() {
+            if let Some(p) = self.doc.as_ref().map(|d| d.path.clone()) {
+                self.start_save(ctx, p);
+            }
+        } else if cmd && z && self.dirty() && !self.busy() {
+            self.reset_edits();
+        } else if !cmd && self.doc.is_some() {
+            if f {
+                self.mode = if self.mode == Mode::Sphere { Mode::Flat } else { Mode::Sphere };
+            }
+            if g {
+                self.settings.show_grid = !self.settings.show_grid;
+            }
+            if r {
+                self.reset_view();
+            }
+        }
+        if next {
+            self.step(ctx, 1);
+        }
+        if prev {
+            self.step(ctx, -1);
+        }
+
+        // Arrow keys look around, +/- zoom.
+        let (dt, l, rt, up, dn, zin, zout) = ctx.input(|i| {
+            (
+                i.stable_dt.min(0.05),
+                i.key_down(Key::ArrowLeft),
+                i.key_down(Key::ArrowRight),
+                i.key_down(Key::ArrowUp),
+                i.key_down(Key::ArrowDown),
+                i.key_down(Key::Plus) || i.key_down(Key::Equals),
+                i.key_down(Key::Minus),
+            )
+        });
+        let speed = self.fov * 0.9 * dt;
+        let mut moved = false;
+        if l || rt || up || dn {
+            self.yaw = wrap180(self.yaw + (rt as i32 - l as i32) as f32 * speed);
+            self.pitch = (self.pitch + (up as i32 - dn as i32) as f32 * speed).clamp(-89.9, 89.9);
+            moved = true;
+        }
+        if zin || zout {
+            self.fov = (self.fov * (1.0 + (zout as i32 - zin as i32) as f32 * dt * 1.2)).clamp(20.0, 120.0);
+            moved = true;
+        }
+        if moved {
+            self.last_interaction = ctx.input(|i| i.time);
+            ctx.request_repaint();
+        }
+    }
+
+    fn top_bar(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        ui.horizontal_centered(|ui| {
+            ui.add_space(4.0);
+            ui.label(RichText::new(ic::GLOBE_HEMISPHERE_WEST).size(22.0).color(ACCENT));
+            ui.label(RichText::new("Pano360").size(16.0).strong().color(TEXT));
+            ui.add_space(10.0);
+            if theme::secondary(ui, !self.busy(), format!("{}  Open", ic::FOLDER_OPEN), 0.0)
+                .on_hover_text("Open a JPEG (Ctrl+O)")
+                .clicked()
+            {
+                self.request(&ctx, Action::OpenDialog);
+            }
+            ui.add_space(6.0);
+            ui.separator();
+            let can_step = self.doc.is_some() && self.list.len() > 1 && !self.busy();
+            if theme::icon_button(ui, can_step, ic::CARET_LEFT, "Previous image (Page Up)").clicked() {
+                self.step(&ctx, -1);
+            }
+            if theme::icon_button(ui, can_step, ic::CARET_RIGHT, "Next image (Page Down)").clicked() {
+                self.step(&ctx, 1);
+            }
+            if let Some(doc) = &self.doc {
+                let idx = self.list.iter().position(|p| p == &doc.path);
+                ui.label(RichText::new(doc.name()).size(14.0).color(TEXT));
+                self.hud.file_name = true;
+                if self.dirty() {
+                    ui.label(RichText::new(ic::CIRCLE).size(10.0).color(WARN)).on_hover_text("Unsaved changes");
+                }
+                if let Some(i) = idx {
+                    ui.label(RichText::new(format!("{} / {}", i + 1, self.list.len())).size(12.5).color(WEAK));
+                }
+            }
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(6.0);
+                let has = self.doc.is_some();
+                if theme::icon_button(ui, has, ic::ARROW_COUNTER_CLOCKWISE, "Reset view (R)").clicked() {
+                    self.reset_view();
+                }
+                let tip = if self.settings.show_grid { "Hide horizon guides (G)" } else { "Show horizon guides (G)" };
+                let grid = egui::Button::new(RichText::new(ic::GRID_FOUR).size(18.0))
+                    .selected(self.settings.show_grid)
+                    .frame(self.settings.show_grid)
+                    .min_size(Vec2::new(32.0, 30.0));
+                if ui.add_enabled(has, grid).on_hover_text(tip).clicked() {
+                    self.settings.show_grid = !self.settings.show_grid;
+                }
+                ui.add_space(6.0);
+                // Segmented control: 360 / flat.
+                egui::Frame::new().fill(theme::FIELD).corner_radius(9).inner_margin(Margin::same(3)).show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.x = 2.0;
+                    // Parent layout is right-to-left, so list the buttons in reverse.
+                    {
+                        for (mode, icon, label, tip) in [
+                            (Mode::Flat, ic::IMAGE_SQUARE, "Flat", "Whole panorama as a flat image (F)"),
+                            (Mode::Sphere, ic::GLOBE, "360°", "Look around in 360° (F)"),
+                        ] {
+                            let on = self.mode == mode;
+                            let btn = egui::Button::new(
+                                RichText::new(format!("{icon} {label}")).color(if on { Color32::WHITE } else { WEAK }),
+                            )
+                            .fill(if on { ACCENT } else { Color32::TRANSPARENT })
+                            .corner_radius(7)
+                            .min_size(Vec2::new(74.0, 26.0));
+                            if ui.add_enabled(has, btn).on_hover_text(tip).clicked() {
+                                self.mode = mode;
+                            }
+                        }
+                    }
+                });
+            });
+        });
+    }
+
+    fn status_bar(&mut self, ui: &mut Ui) {
+        ui.horizontal_centered(|ui| {
+            ui.add_space(6.0);
+            let hint = |ui: &mut Ui, icon: &str, text: &str| {
+                ui.label(RichText::new(icon).size(14.0).color(WEAK));
+                ui.label(RichText::new(text).size(12.0).color(WEAK));
+                ui.add_space(8.0);
+            };
+            if self.doc.is_some() {
+                match self.mode {
+                    Mode::Sphere => {
+                        hint(ui, ic::HAND_GRABBING, "Drag to look around");
+                        hint(ui, ic::MOUSE_SCROLL, "Scroll to zoom");
+                    }
+                    Mode::Flat => hint(ui, ic::CURSOR_CLICK, "Click to aim the 360° view, double-click to look there"),
+                }
+                hint(ui, ic::KEYBOARD, "F view · G guides · PgUp/PgDn browse");
+            } else {
+                hint(ui, ic::INFO, "Open or drop a 360° JPEG to start");
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.add_space(8.0);
+                if self.doc.is_some() {
+                    let t = format!(
+                        "{} {:.0}°    {} {:+.0}°    {} {:.0}°",
+                        ic::COMPASS,
+                        wrap360(self.yaw as f64),
+                        ic::ARROWS_DOWN_UP,
+                        self.pitch,
+                        ic::MAGNIFYING_GLASS,
+                        self.fov
+                    );
+                    ui.label(RichText::new(t).size(12.0).color(WEAK)).on_hover_text("View heading · tilt · field of view");
+                    self.hud.view_readout = true;
+                }
+            });
+        });
+    }
+
+    fn side_panel(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let Some(doc) = &self.doc else {
+            egui::Frame::new().inner_margin(Margin::same(14)).show(ui, |ui| {
+                theme::card(ui, ic::INFO, "How it works", |_| {}, |ui| {
+                    theme::hint(ui, "1. Open a 360° JPEG (or use Open With in digiKam).");
+                    theme::hint(ui, "2. Add or repair the 360° tags so viewers recognise it.");
+                    theme::hint(ui, "3. Set the starting view, or turn and level the image.");
+                    theme::hint(ui, "4. Save. Your other metadata (tags, ratings, GPS) is kept.");
+                });
+            });
+            return;
+        };
+
+        let name = doc.name();
+        let (w, h) = (doc.w, doc.h);
+        let file_size = doc.file_size;
+        let status = doc.status();
+        let problems = gpano::problems(&doc.found, w, h);
+        let found_any = doc.found.any();
+        let repaired = doc.repaired();
+        let full_sphere = repaired.is_full_sphere();
+        let full_horizontal = repaired.is_full_horizontal();
+        let busy = self.busy();
+
+        egui::Panel::bottom("save_bar")
+            .frame(
+                egui::Frame::new()
+                    .fill(theme::PANEL)
+                    .stroke(Stroke::new(1.0, BORDER))
+                    .inner_margin(Margin { left: 14, right: 14, top: 10, bottom: 12 }),
+            )
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                self.hud.save_section = true;
+                let dirty = self.dirty();
+                let pixel = self.has_pixel_edit();
+                let mut changes = Vec::new();
+                match &self.meta {
+                    MetaChange::Set(_) => changes.push("360° tags"),
+                    MetaChange::Remove => changes.push("remove 360° tags"),
+                    MetaChange::Keep => {}
+                }
+                if self.e_yaw.abs() > 1e-3 {
+                    changes.push("turn");
+                }
+                if self.e_pitch.abs() > 1e-3 || self.e_roll.abs() > 1e-3 {
+                    changes.push("level");
+                }
+
+                // Which of the two save modes applies.
+                ui.horizontal(|ui| {
+                    if !dirty {
+                        theme::hint(ui, &format!("{} No changes", ic::CHECK));
+                    } else if pixel {
+                        theme::badge(ui, ic::IMAGE, "Re-encodes image", WARN);
+                    } else {
+                        theme::badge(ui, ic::SPARKLE, "Lossless", OK);
+                    }
+                    if dirty {
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let undo = egui::Button::new(RichText::new(format!("{} Undo all", ic::ARROW_U_UP_LEFT)).size(12.5)).frame(false);
+                            if ui.add_enabled(!busy, undo).on_hover_text("Discard all changes (Ctrl+Z)").clicked() {
+                                self.reset_edits();
+                            }
+                        });
+                    }
+                });
+                if dirty {
+                    let t = format!("{} {}", ic::PENCIL_SIMPLE, capitalize(&changes.join(", ")));
+                    ui.label(RichText::new(t).size(12.5).color(TEXT));
+                    if pixel {
+                        theme::hint(ui, "The image data is encoded again. EXIF, XMP, ICC profile and all other metadata are kept.");
+                        self.quality_controls(ui);
+                    } else {
+                        theme::hint(ui, "Only metadata is written. The image data is copied byte for byte.");
+                    }
+                }
+                let full = ui.available_width();
+                let (label, tip) = if !dirty {
+                    (format!("{}  Save", ic::FLOPPY_DISK), "Nothing to save yet")
+                } else if pixel {
+                    (format!("{}  Save – re-encode image", ic::FLOPPY_DISK), "Write the turned/levelled image into this file (Ctrl+S)")
+                } else {
+                    (format!("{}  Save – metadata only", ic::FLOPPY_DISK), "Write only the tags into this file, image untouched (Ctrl+S)")
+                };
+                if theme::primary(ui, dirty && !busy, label, full).on_hover_text(tip).clicked() {
+                    if let Some(p) = self.doc.as_ref().map(|d| d.path.clone()) {
+                        self.start_save(&ctx, p);
+                    }
+                }
+                ui.horizontal(|ui| {
+                    let copy = egui::Button::new(RichText::new(format!("{} Save as copy…", ic::COPY)).size(13.0));
+                    if ui.add_enabled(dirty && !busy, copy).clicked() {
+                        self.save_as(&ctx);
+                    }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        ui.checkbox(&mut self.settings.keep_backup, RichText::new("Keep .bak backup").size(12.5))
+                            .on_hover_text("Before the first overwrite, copy the original to name.jpg.bak next to it.");
+                    });
+                });
+            });
+
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            egui::Frame::new().inner_margin(Margin { left: 12, right: 12, top: 12, bottom: 8 }).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+
+                let title: String = if name.chars().count() > 30 {
+                    format!("{}…", name.chars().take(29).collect::<String>())
+                } else {
+                    name.clone()
+                };
+                theme::card(ui, ic::FILE_IMAGE, &title, |_| {}, |ui| {
+                    let ratio_ok = w.abs_diff(2 * h) <= 2;
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 5.0;
+                        theme::hint(ui, &format!("{w} × {h} px"));
+                        theme::hint(ui, "·");
+                        theme::hint(ui, &format!("{:.1} MB", file_size as f64 / 1_048_576.0));
+                        theme::hint(ui, "·");
+                        if ratio_ok {
+                            ui.label(RichText::new(format!("{} 2:1", ic::CHECK)).size(12.5).color(OK))
+                                .on_hover_text("Correct shape for a full 360 × 180° panorama");
+                        } else {
+                            let t = format!("{} {:.2}:1", ic::WARNING, w as f32 / h as f32);
+                            ui.label(RichText::new(t).size(12.5).color(WARN))
+                                .on_hover_text("Not 2:1 – treated as a partial panorama (top and bottom missing).");
+                        }
+                    });
+                });
+
+                self.metadata_card(ui, status, &problems, found_any);
+                self.start_view_card(ui);
+                self.recenter_card(ui, full_sphere, full_horizontal);
+            });
+        });
+    }
+
+    fn metadata_card(&mut self, ui: &mut Ui, status: Status, problems: &[String], found_any: bool) {
+        self.hud.metadata_card = true;
+        let pending = self.meta.clone();
+        theme::card(
+            ui,
+            ic::TAG,
+            "360° metadata",
+            |ui| match (&pending, status) {
+                (MetaChange::Set(_), _) => theme::badge(ui, ic::CLOCK, "On save", ACCENT),
+                (MetaChange::Remove, _) => theme::badge(ui, ic::CLOCK, "Removing", WARN),
+                (_, Status::Ok) => theme::badge(ui, ic::CHECK_CIRCLE, "Ready", OK),
+                (_, Status::Incomplete) => theme::badge(ui, ic::WARNING_CIRCLE, "Incomplete", WARN),
+                (_, Status::Missing) => theme::badge(ui, ic::X_CIRCLE, "Missing", BAD),
+            },
+            |ui| {
+                match &pending {
+                    MetaChange::Set(_) => {
+                        theme::hint(ui, "Correct GPano tags will be written when you save. Your other metadata stays untouched.")
+                    }
+                    MetaChange::Remove => theme::hint(ui, "All GPano tags will be removed when you save."),
+                    MetaChange::Keep => {
+                        if problems.is_empty() {
+                            theme::hint(ui, "All required GPano tags are present and match the image. 360° viewers will recognise it.");
+                        } else {
+                            let dot = if status == Status::Missing { BAD } else { WARN };
+                            for p in problems {
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 6.0;
+                                    ui.label(RichText::new(ic::DOT_OUTLINE).color(dot));
+                                    theme::hint(ui, p);
+                                });
+                            }
+                        }
+                    }
+                }
+                ui.add_space(2.0);
+                let full = ui.available_width();
+                match (&pending, status) {
+                    (MetaChange::Keep, Status::Missing) => {
+                        if theme::primary(ui, true, format!("{}  Add 360° metadata", ic::MAGIC_WAND), full).clicked() {
+                            self.add_or_repair();
+                        }
+                    }
+                    (MetaChange::Keep, Status::Incomplete) => {
+                        if theme::primary(ui, true, format!("{}  Repair 360° metadata", ic::WRENCH), full).clicked() {
+                            self.add_or_repair();
+                        }
+                    }
+                    (MetaChange::Keep, Status::Ok) => {}
+                    _ => {
+                        if theme::secondary(ui, true, format!("{}  Undo", ic::ARROW_U_UP_LEFT), full).clicked() {
+                            self.meta = MetaChange::Keep;
+                        }
+                    }
+                }
+
+                if let Some(mut g) = self.working_gpano() {
+                    let before = g.clone();
+                    egui::CollapsingHeader::new(RichText::new(format!("{} All tags", ic::SLIDERS_HORIZONTAL)).size(13.0).color(WEAK))
+                        .id_salt("gpano_details")
+                        .show(ui, |ui| gpano_editor(ui, &mut g));
+                    if g != before {
+                        self.meta = MetaChange::Set(g);
+                    }
+                }
+                if found_any && self.meta != MetaChange::Remove {
+                    let rm = egui::Button::new(RichText::new(format!("{} Remove 360° tags", ic::TRASH)).size(12.5).color(WEAK)).frame(false);
+                    if ui.add(rm).on_hover_text("Strip all GPano tags from this file on save").clicked() {
+                        self.meta = MetaChange::Remove;
+                    }
+                }
+            },
+        );
+    }
+
+    fn start_view_card(&mut self, ui: &mut Ui) {
+        self.hud.start_view_card = true;
+        let g = self.working_gpano();
+        let init = g.as_ref().and_then(|g| g.init_heading.map(|hd| (hd, g.init_pitch.unwrap_or(0.0), g.init_fov)));
+        let pose = g.as_ref().and_then(|g| g.pose_heading).unwrap_or(0.0);
+        theme::card(
+            ui,
+            ic::EYE,
+            "Starting view",
+            |ui| theme::badge(ui, ic::SPARKLE, "Lossless", OK),
+            |ui| {
+                theme::hint(ui, "Where 360° viewers start looking. Only metadata changes.");
+                match init {
+                    Some((hd, pt, fv)) => {
+                        let fov_txt = fv.map(|f| format!(", zoom {f:.0}°")).unwrap_or_default();
+                        let t = format!("{} Heading {hd:.0}°, tilt {pt:+.0}°{fov_txt}", ic::NAVIGATION_ARROW);
+                        ui.label(RichText::new(t).size(13.0).color(TEXT));
+                    }
+                    None => {
+                        let t = format!("{} Not set – viewers start at the image center", ic::NAVIGATION_ARROW);
+                        ui.label(RichText::new(t).size(13.0).color(WEAK));
+                    }
+                }
+                ui.horizontal(|ui| {
+                    let use_btn = egui::Button::new(format!("{} Use current view", ic::CROSSHAIR_SIMPLE)).min_size(Vec2::new(0.0, 30.0));
+                    if ui.add(use_btn).on_hover_text("Viewers will open the photo looking where you look now").clicked() {
+                        self.use_current_view();
+                    }
+                    if let Some((hd, pt, fv)) = init {
+                        if theme::icon_button(ui, true, ic::EYE, "Preview the starting view").clicked() {
+                            self.yaw = wrap180((hd - pose) as f32 - self.e_yaw);
+                            self.pitch = (pt as f32).clamp(-89.9, 89.9);
+                            if let Some(f) = fv {
+                                self.fov = (f as f32).clamp(20.0, 120.0);
+                            }
+                            self.mode = Mode::Sphere;
+                        }
+                        if theme::icon_button(ui, true, ic::X, "Clear the starting view").clicked() {
+                            if let Some(mut ng) = g.clone() {
+                                ng.init_heading = None;
+                                ng.init_pitch = None;
+                                ng.init_fov = None;
+                                self.meta = MetaChange::Set(ng);
+                            }
+                        }
+                    }
+                });
+            },
+        );
+    }
+
+    fn recenter_card(&mut self, ui: &mut Ui, full_sphere: bool, full_horizontal: bool) {
+        self.hud.recenter_card = true;
+        let ctx = ui.ctx().clone();
+        theme::card(
+            ui,
+            ic::ARROWS_CLOCKWISE,
+            "Recenter & level",
+            |ui| theme::badge(ui, ic::IMAGE, "Changes pixels", WEAK),
+            |ui| {
+                if !full_horizontal {
+                    theme::hint(ui, "Only available for full 360° panoramas.");
+                    return;
+                }
+                let full = ui.available_width();
+                if theme::secondary(ui, true, format!("{}  Center on current view", ic::CROSSHAIR), full)
+                    .on_hover_text("Turn the image so what you look at now becomes its center")
+                    .clicked()
+                {
+                    let (lon, _) = self.view_dir_source();
+                    self.e_yaw = (lon * 10.0).round() / 10.0;
+                    self.yaw = 0.0;
+                    self.last_interaction = ctx.input(|i| i.time);
+                }
+                ui.add_space(2.0);
+                let mut changed = false;
+                changed |= angle_row(ui, ic::ARROWS_LEFT_RIGHT, "Turn", &mut self.e_yaw, 180.0, true, "Horizontal shift with wrap-around (yaw)");
+                changed |= angle_row(ui, ic::ARROWS_DOWN_UP, "Tilt", &mut self.e_pitch, 45.0, full_sphere, "Tip the horizon forward or back (pitch)");
+                changed |= angle_row(ui, ic::ARROW_ARC_RIGHT, "Roll", &mut self.e_roll, 45.0, full_sphere, "Rotate a crooked horizon (roll)");
+                if changed {
+                    self.last_interaction = ctx.input(|i| i.time);
+                    if self.e_pitch.abs() > 1e-3 || self.e_roll.abs() > 1e-3 {
+                        self.settings.show_grid = true;
+                    }
+                }
+                if !full_sphere {
+                    theme::hint(ui, "Tilt and roll need a full 360 × 180° panorama.");
+                }
+                if self.has_pixel_edit() {
+                    let turn_only = self.e_pitch.abs() < 1e-3 && self.e_roll.abs() < 1e-3;
+                    let text = if turn_only {
+                        let snapped = self.effective_turn();
+                        let snap = if (snapped - self.e_yaw).abs() > 0.005 {
+                            format!(" Snapped to whole pixel columns: {snapped:.2}°.")
+                        } else {
+                            String::new()
+                        };
+                        format!("{} Turning only moves pixel columns (no resampling).{snap}", ic::INFO)
+                    } else {
+                        format!("{} Tilt and roll re-project every pixel with bilinear resampling.", ic::INFO)
+                    };
+                    theme::hint(ui, &text);
+                    theme::hint(ui, &format!("{} Saving encodes the JPEG again – choose the quality below.", ic::ARROW_DOWN));
+                }
+            },
+        );
+    }
+
+    /// JPEG quality for saves that re-encode the image.
+    fn quality_controls(&mut self, ui: &mut Ui) {
+        let Some(src) = self.doc.as_ref().map(|d| d.src_info.clone()) else { return };
+        let reusable = src.reusable();
+        if !reusable {
+            self.settings.same_as_original = false;
+        }
+        egui::Frame::new().fill(theme::FIELD).corner_radius(8).inner_margin(Margin::same(8)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 4.0;
+            ui.label(RichText::new(format!("{} JPEG quality", ic::SLIDERS)).size(13.0).strong().color(TEXT));
+            let orig = match src.quality {
+                Some(q) => format!("≈{q} · {}", src.subsampling_label()),
+                None => "unknown".to_string(),
+            };
+            ui.add_enabled_ui(reusable, |ui| {
+                ui.horizontal(|ui| {
+                    ui.radio_value(&mut self.settings.same_as_original, true, RichText::new("Same as original").size(13.0))
+                        .on_hover_text(
+                            "Reuses the original's own compression tables and colour sampling, \
+                             so quality and file size stay as close to the original as possible.",
+                        );
+                    theme::hint(ui, &orig);
+                });
+            });
+            if !reusable {
+                theme::hint(ui, "The original's compression can't be reused for this file.");
+            }
+            ui.horizontal(|ui| {
+                ui.radio_value(&mut self.settings.same_as_original, false, RichText::new("Custom").size(13.0));
+                ui.add_enabled_ui(!self.settings.same_as_original, |ui| {
+                    ui.spacing_mut().slider_width = (ui.available_width() - 60.0).max(60.0);
+                    ui.add(egui::Slider::new(&mut self.settings.quality, 50..=100))
+                        .on_hover_text("Higher is better and bigger. 90–95 is visually lossless for most photos.");
+                });
+            });
+            if !self.settings.same_as_original && src.components != 1 {
+                ui.checkbox(&mut self.settings.full_color, RichText::new("Full colour detail (4:4:4)").size(12.5))
+                    .on_hover_text("Keep colour at full resolution. Off uses 4:2:0, which makes smaller files.");
+            }
+            if let Some(q) = src.quality {
+                if !self.settings.same_as_original && self.settings.quality < q {
+                    theme::hint(ui, &format!("{} Lower than the original (≈{q}).", ic::WARNING));
+                }
+            }
+            if !self.settings.same_as_original {
+                let t = format!("{} {}", ic::ARROW_RIGHT, self.settings.encode_choice().describe(&src));
+                ui.label(RichText::new(t).size(12.0).color(WEAK));
+            }
+        });
+    }
+
+    fn viewer(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let rect = ui.available_rect_before_wrap();
+        self.viewer_rect = rect;
+        let resp = ui.allocate_rect(rect, Sense::click_and_drag());
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, CornerRadius::ZERO, BG);
+        let now = ctx.input(|i| i.time);
+        let dt = ctx.input(|i| i.stable_dt).min(0.05);
+
+        if let Some(pano) = self.doc.as_ref().map(|d| d.pano.clone()) {
+            let ppp = ctx.pixels_per_point();
+            match self.mode {
+                Mode::Sphere => {
+                    let deg_per_pt = self.fov / rect.width().max(1.0);
+                    if resp.drag_started() {
+                        self.velocity = Vec2::ZERO;
+                    }
+                    if resp.dragged() {
+                        let d = resp.drag_delta();
+                        self.yaw -= d.x * deg_per_pt;
+                        self.pitch = (self.pitch + d.y * deg_per_pt).clamp(-89.9, 89.9);
+                        if dt > 0.0 {
+                            let v = Vec2::new(-d.x, d.y) * deg_per_pt / dt;
+                            self.velocity = self.velocity * 0.5 + v * 0.5;
+                        }
+                        self.last_interaction = now;
+                        ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
+                    } else {
+                        if resp.hovered() {
+                            ctx.set_cursor_icon(egui::CursorIcon::Grab);
+                        }
+                        if self.velocity.length() > 2.0 {
+                            self.yaw += self.velocity.x * dt;
+                            self.pitch = (self.pitch + self.velocity.y * dt).clamp(-89.9, 89.9);
+                            self.velocity *= (-dt * 6.0).exp();
+                            self.last_interaction = now;
+                            ctx.request_repaint();
+                        } else {
+                            self.velocity = Vec2::ZERO;
+                        }
+                    }
+                    if resp.hovered() {
+                        let (scroll, zoom) = ctx.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
+                        if scroll != 0.0 || zoom != 1.0 {
+                            self.fov = (self.fov * (-scroll * 0.0015).exp() / zoom).clamp(20.0, 120.0);
+                            self.last_interaction = now;
+                        }
+                    }
+                    if resp.double_clicked() {
+                        self.fov = if self.fov > 60.0 { 50.0 } else { 90.0 };
+                        self.last_interaction = now;
+                    }
+                    self.yaw = wrap180(self.yaw);
+
+                    let fast = now - self.last_interaction < 0.18;
+                    let scale = if fast { 0.5 } else { 1.0 };
+                    let pw = ((rect.width() * ppp * scale) as usize).clamp(16, 3200);
+                    let ph = ((rect.height() * ppp * scale) as usize).clamp(16, 2000);
+                    let key = RenderKey {
+                        mode: Mode::Sphere,
+                        w: pw,
+                        h: ph,
+                        view: [self.yaw, self.pitch, self.fov],
+                        edit: [self.e_yaw, self.e_pitch, self.e_roll],
+                        fast,
+                        doc: self.doc_serial,
+                    };
+                    if self.last_key != Some(key) {
+                        let m = render::mul(&self.edit_matrix(), &render::view_matrix(self.yaw, self.pitch));
+                        let px = pano.render_perspective(pw, ph, self.fov, &m, fast);
+                        self.upload(&ctx, pw, ph, px);
+                        self.last_key = Some(key);
+                    }
+                    if fast {
+                        ctx.request_repaint_after(std::time::Duration::from_millis(200));
+                    }
+                    if let Some(t) = &self.texture {
+                        painter.image(t.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                    }
+                    if self.settings.show_grid {
+                        self.draw_sphere_guides(&painter, rect);
+                    }
+                }
+                Mode::Flat => {
+                    let avail = rect.shrink2(Vec2::new(24.0, 34.0));
+                    let mut iw = avail.width();
+                    let mut ih = iw / 2.0;
+                    if ih > avail.height() {
+                        ih = avail.height();
+                        iw = ih * 2.0;
+                    }
+                    let img = Rect::from_center_size(avail.center() - Vec2::new(0.0, 6.0), Vec2::new(iw, ih));
+
+                    if let Some(pos) = resp.interact_pointer_pos() {
+                        if (resp.dragged() || resp.clicked() || resp.double_clicked()) && img.expand(4.0).contains(pos) {
+                            let u = ((pos.x - img.min.x) / img.width()).clamp(0.0, 1.0);
+                            let v = ((pos.y - img.min.y) / img.height()).clamp(0.0, 1.0);
+                            self.yaw = wrap180(u * 360.0 - 180.0);
+                            self.pitch = (90.0 - v * 180.0).clamp(-89.9, 89.9);
+                        }
+                    }
+                    if resp.double_clicked() {
+                        self.mode = Mode::Sphere;
+                    }
+                    if resp.hover_pos().map(|p| img.contains(p)).unwrap_or(false) {
+                        ctx.set_cursor_icon(egui::CursorIcon::Crosshair);
+                    }
+
+                    let fast = now - self.last_interaction < 0.18;
+                    let scale = if fast { 0.5 } else { 1.0 };
+                    let pw = ((iw * ppp * scale) as usize).clamp(16, 4096);
+                    let ph = (pw / 2).max(8);
+                    let key = RenderKey {
+                        mode: Mode::Flat,
+                        w: pw,
+                        h: ph,
+                        view: [0.0; 3],
+                        edit: [self.e_yaw, self.e_pitch, self.e_roll],
+                        fast,
+                        doc: self.doc_serial,
+                    };
+                    if self.last_key != Some(key) {
+                        let px = pano.render_flat(pw, ph, &self.edit_matrix(), fast);
+                        self.upload(&ctx, pw, ph, px);
+                        self.last_key = Some(key);
+                    }
+                    if fast {
+                        ctx.request_repaint_after(std::time::Duration::from_millis(200));
+                    }
+                    if let Some(t) = &self.texture {
+                        painter.image(t.id(), img, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                    }
+                    painter.rect_stroke(img, CornerRadius::ZERO, Stroke::new(1.0, BORDER), egui::StrokeKind::Outside);
+                    self.draw_flat_guides(&painter, img);
+                }
+            }
+        } else if !self.busy() {
+            self.empty_state(ui, rect);
+        }
+
+        // Drop target highlight.
+        if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
+            let r = rect.shrink(14.0);
+            painter.rect_filled(r, CornerRadius::same(16), ACCENT.gamma_multiply(0.12));
+            painter.rect_stroke(r, CornerRadius::same(16), Stroke::new(2.0, ACCENT), egui::StrokeKind::Inside);
+            painter.text(r.center() - Vec2::new(0.0, 18.0), Align2::CENTER_CENTER, ic::DOWNLOAD_SIMPLE, FontId::proportional(40.0), ACCENT);
+            painter.text(r.center() + Vec2::new(0.0, 22.0), Align2::CENTER_CENTER, "Drop to open", FontId::proportional(18.0), TEXT);
+        }
+
+        // Busy overlay with a spinning arc.
+        if self.busy() {
+            if self.doc.is_some() {
+                painter.rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(120));
+            }
+            let pill = Rect::from_center_size(rect.center(), Vec2::new(330.0, 54.0));
+            painter.rect_filled(pill, CornerRadius::same(27), theme::CARD);
+            painter.rect_stroke(pill, CornerRadius::same(27), Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);
+            let t = now as f32 * 6.0;
+            let c = pill.left_center() + Vec2::new(30.0, 0.0);
+            let pts: Vec<Pos2> = (0..=20)
+                .map(|i| {
+                    let a = t + i as f32 / 20.0 * 4.5;
+                    c + Vec2::new(a.cos(), a.sin()) * 10.0
+                })
+                .collect();
+            painter.add(Shape::line(pts, Stroke::new(2.5, ACCENT)));
+            painter.text(pill.left_center() + Vec2::new(52.0, 0.0), Align2::LEFT_CENTER, &self.job_label, FontId::proportional(14.0), TEXT);
+            ctx.request_repaint();
+        }
+
+        // Toast.
+        let mut expired = false;
+        if let Some(t) = &self.toast {
+            if now > t.until {
+                expired = true;
+            } else {
+                let alpha = ((t.until - now) as f32 * 3.0).clamp(0.0, 1.0);
+                let color = if t.error { BAD } else { TEXT };
+                let galley = painter.layout_no_wrap(t.text.clone(), FontId::proportional(14.0), color.gamma_multiply(alpha));
+                let size = galley.size() + Vec2::new(36.0, 20.0);
+                let r = Rect::from_center_size(Pos2::new(rect.center().x, rect.max.y - 40.0), size);
+                painter.rect_filled(r, CornerRadius::same(99), theme::CARD.gamma_multiply(alpha));
+                let edge = if t.error { BAD } else { OK };
+                painter.rect_stroke(r, CornerRadius::same(99), Stroke::new(1.0, edge.gamma_multiply(alpha)), egui::StrokeKind::Inside);
+                painter.galley(r.min + Vec2::new(18.0, 10.0), galley, TEXT);
+                ctx.request_repaint_after(std::time::Duration::from_millis(100));
+            }
+        }
+        if expired {
+            self.toast = None;
+        }
+    }
+
+    fn upload(&mut self, ctx: &egui::Context, w: usize, h: usize, px: Vec<Color32>) {
+        let img = ColorImage::new([w, h], px);
+        match &mut self.texture {
+            Some(t) => t.set(img, TextureOptions::LINEAR),
+            None => self.texture = Some(ctx.load_texture("pano-view", img, TextureOptions::LINEAR)),
+        }
+    }
+
+    fn empty_state(&mut self, ui: &mut Ui, rect: Rect) {
+        let ctx = ui.ctx().clone();
+        let inner = Rect::from_center_size(rect.center(), Vec2::new(440.0, 320.0));
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(Layout::top_down(Align::Center)));
+        let ui = &mut child;
+        ui.add_space(10.0);
+        ui.label(RichText::new(ic::PANORAMA).size(72.0).color(ACCENT.gamma_multiply(0.85)));
+        ui.add_space(4.0);
+        ui.label(RichText::new("Open a 360° panorama").size(22.0).strong().color(TEXT));
+        ui.label(
+            RichText::new("Drop a JPEG here or choose one. View it in 360°, fix its 360° tags, recenter and level it.")
+                .size(13.5)
+                .color(WEAK),
+        );
+        ui.add_space(14.0);
+        if theme::primary(ui, true, format!("{}  Open image…", ic::FOLDER_OPEN), 200.0).clicked() {
+            self.request(&ctx, Action::OpenDialog);
+        }
+        ui.add_space(14.0);
+        let tip = format!("{} Tip: in digiKam right-click a photo → Open With → Pano360", ic::LIGHTBULB);
+        ui.label(RichText::new(tip).size(12.5).color(WEAK));
+        if let Some(e) = &self.load_error {
+            ui.add_space(8.0);
+            ui.label(RichText::new(format!("{} {e}", ic::WARNING_CIRCLE)).size(12.5).color(BAD));
+        }
+    }
+
+    fn draw_sphere_guides(&self, painter: &egui::Painter, rect: Rect) {
+        let vt = render::transpose(&render::view_matrix(self.yaw, self.pitch));
+        let tx = (self.fov.to_radians() / 2.0).tan();
+        let ty = tx * rect.height() / rect.width();
+        let project = |d: [f32; 3]| -> Option<Pos2> {
+            let c = render::apply(&vt, d);
+            if c[2] <= 0.02 {
+                return None;
+            }
+            let x = rect.center().x + (c[0] / c[2]) / tx * rect.width() / 2.0;
+            let y = rect.center().y - (c[1] / c[2]) / ty * rect.height() / 2.0;
+            Some(Pos2::new(x, y))
+        };
+        let bounds = rect.expand(400.0);
+        let draw_curve = |points: Vec<[f32; 3]>, stroke: Stroke| {
+            let mut run: Vec<Pos2> = Vec::new();
+            for d in points {
+                match project(d) {
+                    Some(p) if bounds.contains(p) => run.push(p),
+                    _ => {
+                        if run.len() > 1 {
+                            painter.add(Shape::line(std::mem::take(&mut run), stroke));
+                        }
+                        run.clear();
+                    }
+                }
+            }
+            if run.len() > 1 {
+                painter.add(Shape::line(run, stroke));
+            }
+        };
+        let faint = Stroke::new(1.0, Color32::from_white_alpha(70));
+        for lat in [-60.0f32, -30.0, 30.0, 60.0] {
+            draw_curve((0..=360).map(|i| render::lonlat_to_dir((i as f32).to_radians(), lat.to_radians())).collect(), faint);
+        }
+        for k in 0..8 {
+            let lon = (k as f32 * 45.0).to_radians();
+            let s = if k == 0 { Stroke::new(1.5, Color32::from_white_alpha(140)) } else { faint };
+            draw_curve((-89..=89).map(|i| render::lonlat_to_dir(lon, (i as f32).to_radians())).collect(), s);
+        }
+        draw_curve(
+            (0..=720).map(|i| render::lonlat_to_dir((i as f32 * 0.5).to_radians(), 0.0)).collect(),
+            Stroke::new(2.0, ACCENT),
+        );
+        let c = rect.center();
+        let s = Stroke::new(1.5, Color32::from_white_alpha(200));
+        painter.line_segment([c - Vec2::new(10.0, 0.0), c - Vec2::new(3.0, 0.0)], s);
+        painter.line_segment([c + Vec2::new(3.0, 0.0), c + Vec2::new(10.0, 0.0)], s);
+        painter.line_segment([c - Vec2::new(0.0, 10.0), c - Vec2::new(0.0, 3.0)], s);
+        painter.line_segment([c + Vec2::new(0.0, 3.0), c + Vec2::new(0.0, 10.0)], s);
+    }
+
+    fn draw_flat_guides(&self, painter: &egui::Painter, img: Rect) {
+        let x_of = |lon: f32| img.min.x + (lon + 180.0) / 360.0 * img.width();
+        let y_of = |lat: f32| img.min.y + (90.0 - lat) / 180.0 * img.height();
+        if self.settings.show_grid {
+            let faint = Stroke::new(1.0, Color32::from_white_alpha(60));
+            for k in -3..=3 {
+                let x = x_of(k as f32 * 45.0);
+                let s = if k == 0 { Stroke::new(1.5, Color32::from_white_alpha(140)) } else { faint };
+                painter.line_segment([Pos2::new(x, img.min.y), Pos2::new(x, img.max.y)], s);
+            }
+            for lat in [-60.0, -30.0, 30.0, 60.0] {
+                let y = y_of(lat);
+                painter.line_segment([Pos2::new(img.min.x, y), Pos2::new(img.max.x, y)], faint);
+            }
+            let y = y_of(0.0);
+            painter.line_segment([Pos2::new(img.min.x, y), Pos2::new(img.max.x, y)], Stroke::new(2.0, ACCENT));
+        }
+        for k in -4..=4 {
+            let lon = k as f32 * 45.0;
+            painter.text(Pos2::new(x_of(lon), img.max.y + 12.0), Align2::CENTER_CENTER, format!("{lon:.0}°"), FontId::proportional(11.0), WEAK);
+        }
+        // Where the 360° view is looking, with its approximate field of view.
+        let p = Pos2::new(x_of(wrap180(self.yaw)), y_of(self.pitch));
+        let half_w = self.fov / 360.0 * img.width() / 2.0;
+        let half_h = (self.fov * 0.6) / 180.0 * img.height() / 2.0;
+        let frame = Rect::from_center_size(p, Vec2::new(half_w * 2.0, half_h * 2.0));
+        painter.rect_stroke(frame, CornerRadius::same(4), Stroke::new(1.5, Color32::from_white_alpha(200)), egui::StrokeKind::Middle);
+        painter.circle_filled(p, 4.0, ACCENT);
+        painter.circle_stroke(p, 4.0, Stroke::new(1.5, Color32::WHITE));
+    }
+
+    fn confirm_dialog(&mut self, ctx: &egui::Context) {
+        let Some(action) = self.confirm.clone() else { return };
+        let name = self.doc.as_ref().map(|d| d.name()).unwrap_or_default();
+        let mut choice: Option<u8> = None;
+        let frame = egui::Frame::new()
+            .fill(theme::CARD)
+            .corner_radius(12)
+            .stroke(Stroke::new(1.0, BORDER))
+            .inner_margin(Margin::same(20));
+        egui::Modal::new(egui::Id::unique("pano360-unsaved")).frame(frame).show(ctx, |ui| {
+            ui.set_width(380.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(ic::WARNING_CIRCLE).size(22.0).color(WARN));
+                ui.label(RichText::new("Unsaved changes").size(17.0).strong().color(TEXT));
+            });
+            ui.add_space(4.0);
+            ui.label(RichText::new(format!("Save the changes to {name} first?")).color(WEAK));
+            ui.add_space(12.0);
+            ui.horizontal(|ui| {
+                if theme::primary(ui, true, format!("{} Save", ic::FLOPPY_DISK), 110.0).clicked() {
+                    choice = Some(0);
+                }
+                if theme::secondary(ui, true, "Don't save", 110.0).clicked() {
+                    choice = Some(1);
+                }
+                if ui.add(egui::Button::new("Cancel").frame(false).min_size(Vec2::new(80.0, 34.0))).clicked() {
+                    choice = Some(2);
+                }
+            });
+            if ui.input(|i| i.key_pressed(Key::Escape)) {
+                choice = Some(2);
+            }
+        });
+        match choice {
+            Some(0) => {
+                self.confirm = None;
+                self.after_save = Some(action);
+                if let Some(p) = self.doc.as_ref().map(|d| d.path.clone()) {
+                    self.start_save(ctx, p);
+                }
+            }
+            Some(1) => {
+                self.confirm = None;
+                self.reset_edits();
+                self.perform(ctx, action);
+            }
+            Some(2) => self.confirm = None,
+            _ => {}
+        }
+    }
+
+    fn update_title(&mut self, ctx: &egui::Context) {
+        let title = match &self.doc {
+            Some(d) => format!("{}{} — Pano360", if self.dirty() { "● " } else { "" }, d.name()),
+            None => "Pano360".to_string(),
+        };
+        if title != self.last_title {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));
+            self.last_title = title;
+        }
+    }
+}
+
+fn capitalize(s: &str) -> String {
+    let mut c = s.chars();
+    match c.next() {
+        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
+        None => String::new(),
+    }
+}
+
+fn angle_row(ui: &mut Ui, icon: &str, label: &str, value: &mut f32, max: f32, enabled: bool, tip: &str) -> bool {
+    let mut changed = false;
+    ui.add_enabled_ui(enabled, |ui| {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new(icon).size(16.0).color(WEAK)).on_hover_text(tip);
+            ui.add_sized(Vec2::new(34.0, 20.0), egui::Label::new(RichText::new(label).size(13.0)));
+            ui.spacing_mut().slider_width = (ui.available_width() - 26.0 - 80.0).max(60.0);
+            let r = ui
+                .add(egui::Slider::new(value, -max..=max).step_by(0.1).fixed_decimals(1).suffix("°"))
+                .on_hover_text(tip);
+            changed |= r.changed();
+            let reset = egui::Button::new(RichText::new(ic::ARROW_COUNTER_CLOCKWISE).size(14.0)).frame(false);
+            if ui.add_enabled(value.abs() > 1e-3, reset).on_hover_text("Reset").clicked() {
+                *value = 0.0;
+                changed = true;
+            }
+        });
+    });
+    changed
+}
+
+fn gpano_editor(ui: &mut Ui, g: &mut GPano) {
+    egui::Grid::new("gpano_grid").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+        let lbl = |ui: &mut Ui, t: &str, tip: &str| {
+            ui.label(RichText::new(t).size(12.5).color(WEAK)).on_hover_text(tip);
+        };
+        lbl(ui, "Projection", "ProjectionType");
+        ui.label(RichText::new(&g.projection).size(12.5));
+        ui.end_row();
+        lbl(ui, "Panorama viewer", "UsePanoramaViewer");
+        ui.checkbox(&mut g.use_viewer, "");
+        ui.end_row();
+        for (name, tip, v) in [
+            ("Full width", "FullPanoWidthPixels", &mut g.full_w),
+            ("Full height", "FullPanoHeightPixels", &mut g.full_h),
+            ("Image width", "CroppedAreaImageWidthPixels", &mut g.crop_w),
+            ("Image height", "CroppedAreaImageHeightPixels", &mut g.crop_h),
+            ("Crop left", "CroppedAreaLeftPixels", &mut g.crop_left),
+            ("Crop top", "CroppedAreaTopPixels", &mut g.crop_top),
+        ] {
+            lbl(ui, name, tip);
+            ui.add(egui::DragValue::new(v).range(0..=200_000).suffix(" px"));
+            ui.end_row();
+        }
+        let opt = |ui: &mut Ui, name: &str, tip: &str, v: &mut Option<f64>, range: std::ops::RangeInclusive<f64>| {
+            ui.label(RichText::new(name).size(12.5).color(WEAK)).on_hover_text(tip);
+            ui.horizontal(|ui| {
+                let mut on = v.is_some();
+                if ui.checkbox(&mut on, "").changed() {
+                    *v = if on { Some(0.0) } else { None };
+                }
+                if let Some(x) = v {
+                    ui.add(egui::DragValue::new(x).range(range).speed(0.5).fixed_decimals(1).suffix("°"));
+                }
+            });
+            ui.end_row();
+        };
+        opt(
+            ui,
+            "Compass heading",
+            "PoseHeadingDegrees – compass direction of the image center. Some sites (Facebook) also use it as the starting direction.",
+            &mut g.pose_heading,
+            0.0..=359.9,
+        );
+        opt(ui, "Pose pitch", "PosePitchDegrees", &mut g.pose_pitch, -90.0..=90.0);
+        opt(ui, "Pose roll", "PoseRollDegrees", &mut g.pose_roll, -180.0..=180.0);
+        opt(ui, "Start heading", "InitialViewHeadingDegrees", &mut g.init_heading, 0.0..=359.0);
+        opt(ui, "Start tilt", "InitialViewPitchDegrees", &mut g.init_pitch, -90.0..=90.0);
+        opt(ui, "Start zoom", "InitialHorizontalFOVDegrees", &mut g.init_fov, 10.0..=150.0);
+    });
+}
+
+/// Checks a saved copy against the open document.
+fn verify_copy(path: &Path, doc: &Doc) -> Result<Doc, String> {
+    let saved = load(path.to_path_buf())?;
+    if (saved.w, saved.h) != (doc.w, doc.h) {
+        return Err(format!("size changed to {} × {}", saved.w, saved.h));
+    }
+    // Unrelated metadata must survive: the comment segment and the other XMP properties.
+    let comments = |j: &Jpeg| j.head.iter().filter(|s| s.marker == 0xFE).map(|s| s.data.clone()).collect::<Vec<_>>();
+    if comments(&saved.jpeg) != comments(&doc.jpeg) {
+        return Err("a comment segment was lost".into());
+    }
+    if let Some(x) = &doc.xmp {
+        if x.contains("xmp:Rating=\"4\"") && !saved.xmp.as_deref().unwrap_or("").contains("xmp:Rating=\"4\"") {
+            return Err("the rating in the XMP was lost".into());
+        }
+    }
+    Ok(saved)
+}
+
+impl App {
+    /// Drives `--screenshot` and `--self-test`. Runs once per frame after drawing.
+    fn auto_tick(&mut self, ctx: &egui::Context) {
+        let Some(mut a) = self.auto.take() else { return };
+        a.frame += 1;
+        a.phase_frame += 1;
+        ctx.request_repaint();
+        let ready = self.doc.is_some() && self.job.is_none();
+        match a.kind.clone() {
+            auto::Kind::Screenshot(path) => {
+                if !a.shot_requested && ((ready && a.frame >= 120) || a.frame >= 900) {
+                    a.request_screenshot(ctx, path);
+                } else if a.shot_requested && a.shot_finished() && !a.finished {
+                    if let Some(e) = a.shot_error.lock().unwrap().take() {
+                        eprintln!("screenshot failed: {e}");
+                    }
+                    a.finished = true;
+                }
+            }
+            auto::Kind::SelfTest(path) => {
+                if !a.finished {
+                    self.self_test_step(ctx, &mut a);
+                    if a.frame > 3000 && !a.finished {
+                        a.record("timeout", false, format!("stopped in phase {} after {} frames", a.phase, a.frame));
+                        a.finished = true;
+                    }
+                    if a.finished {
+                        let _ = std::fs::create_dir_all(path.parent().unwrap_or(Path::new(".")));
+                        a.write_report(&path);
+                    }
+                }
+            }
+        }
+        if a.finished {
+            self.allow_close = true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        self.auto = Some(a);
+    }
+
+    fn self_test_step(&mut self, ctx: &egui::Context, a: &mut Auto) {
+        let ready = self.doc.is_some() && self.job.is_none();
+        let work = a.work_dir.clone();
+        let saved_ok = |app: &App| matches!(app.last_save, Some(Ok(_)));
+        match a.phase {
+            // Wait for the panorama, then hold the right arrow key.
+            0 => {
+                if ready && a.phase_frame >= 5 {
+                    a.mark = self.yaw;
+                    a.key(Key::ArrowRight, true);
+                    a.next_phase();
+                } else if a.frame > 900 {
+                    a.record("move", false, format!("no panorama loaded: {}", self.load_error.clone().unwrap_or_default()));
+                    a.finished = true;
+                }
+            }
+            1 => {
+                if a.phase_frame >= 40 {
+                    a.key(Key::ArrowRight, false);
+                    a.next_phase();
+                }
+            }
+            // Measure the key turn, then drag the view to the left with the mouse.
+            2 => {
+                if a.phase_frame >= 3 {
+                    let key_turn = wrap180(self.yaw - a.mark);
+                    a.record("move: arrow keys", key_turn > 1.0, format!("holding → turned the view {key_turn:.1}°"));
+                    let c = self.viewer_rect.center();
+                    a.pointer_move(c);
+                    a.pointer_button(c, true);
+                    a.mark = self.yaw;
+                    a.next_phase();
+                }
+            }
+            3 => {
+                let c = self.viewer_rect.center();
+                let k = a.phase_frame.min(20) as f32;
+                let p = c - Vec2::new(10.0 * k, 0.0);
+                a.pointer_move(p);
+                if a.phase_frame >= 20 {
+                    a.pointer_button(p, false);
+                    a.next_phase();
+                }
+            }
+            4 => {
+                if a.phase_frame >= 2 {
+                    let drag_turn = wrap180(self.yaw - a.mark);
+                    // Dragging left looks right (yaw grows).
+                    let ok = drag_turn > 5.0;
+                    let key_ok = a.steps.iter().any(|s| s.step == "move: arrow keys" && s.passed);
+                    a.record("move", ok && key_ok, format!("mouse drag of 200 px turned the view {drag_turn:.1}° (yaw now {:.1}°)", wrap360(self.yaw as f64)));
+                    a.tap(Key::F);
+                    a.next_phase();
+                }
+            }
+            5 => {
+                if a.phase_frame >= 4 {
+                    a.mark = if self.mode == Mode::Flat { 1.0 } else { 0.0 };
+                    a.tap(Key::F);
+                    a.next_phase();
+                }
+            }
+            // Flat/360 toggle, the on-screen information, then a lossless metadata save.
+            6 => {
+                if a.phase_frame >= 4 {
+                    let ok = a.mark == 1.0 && self.mode == Mode::Sphere;
+                    a.record("flat view", ok, "F switched to the flat view and back to 360°");
+                    let h = self.hud;
+                    let mut drawn = Vec::new();
+                    let mut missing = Vec::new();
+                    for (on, name) in [
+                        (h.file_name, "file name"),
+                        (h.view_readout, "heading/tilt/zoom readout"),
+                        (h.metadata_card, "360° metadata card"),
+                        (h.start_view_card, "starting view card"),
+                        (h.recenter_card, "recenter & level card"),
+                        (h.save_section, "save section"),
+                    ] {
+                        if on { drawn.push(name) } else { missing.push(name) }
+                    }
+                    let detail = if missing.is_empty() {
+                        format!("drawn: {}", drawn.join(", "))
+                    } else {
+                        format!("missing: {}", missing.join(", "))
+                    };
+                    a.record("hud", missing.is_empty(), detail);
+
+                    let _ = std::fs::create_dir_all(&work);
+                    self.add_or_repair();
+                    self.use_current_view();
+                    self.start_save(ctx, work.join("selftest-lossless.jpg"));
+                    a.next_phase();
+                }
+            }
+            7 => {
+                if self.job.is_none() && self.last_save.is_some() {
+                    let doc = self.doc.as_ref().unwrap();
+                    let res = match &self.last_save {
+                        Some(Ok(p)) => verify_copy(p, doc).and_then(|s| {
+                            if s.jpeg.rest != doc.jpeg.rest {
+                                return Err("image data changed".into());
+                            }
+                            if s.status() != Status::Ok {
+                                return Err("tags still incomplete".into());
+                            }
+                            let g = s.repaired();
+                            Ok(format!(
+                                "tags added, start view heading {:.0}° stored, image data byte-identical, rating and comment kept",
+                                g.init_heading.unwrap_or(-1.0)
+                            ))
+                        }),
+                        Some(Err(e)) => Err(e.clone()),
+                        None => Err("no result".into()),
+                    };
+                    a.record("save lossless", res.is_ok(), res.unwrap_or_else(|e| e));
+                    self.reset_edits();
+                    self.e_yaw = 90.0;
+                    self.settings.same_as_original = true;
+                    self.start_save(ctx, work.join("selftest-turned.jpg"));
+                    a.next_phase();
+                }
+            }
+            8 => {
+                if self.job.is_none() && self.last_save.is_some() {
+                    let doc = self.doc.as_ref().unwrap();
+                    let res = match &self.last_save {
+                        Some(Ok(p)) => verify_copy(p, doc).and_then(|s| {
+                            if s.src_info.luma != doc.src_info.luma || s.src_info.sampling != doc.src_info.sampling {
+                                return Err("compression differs from the original".into());
+                            }
+                            // Output column 0 must show source column w/4 (90° of 360°).
+                            let (w, h) = (doc.w as usize, doc.h as usize);
+                            let a0 = &doc.pano.levels[0].rgb;
+                            let b0 = &s.pano.levels[0].rgb;
+                            let mut diff = 0u64;
+                            for y in 0..h {
+                                for c in 0..3 {
+                                    diff += (a0[(y * w + w / 4) * 3 + c] as i64 - b0[(y * w) * 3 + c] as i64).unsigned_abs();
+                                }
+                            }
+                            let mean = diff as f64 / (h * 3) as f64;
+                            if mean > 8.0 {
+                                return Err(format!("columns not shifted as expected (mean difference {mean:.1})"));
+                            }
+                            Ok(format!(
+                                "turned 90°, re-encoded with the original's tables (≈Q{} {}), column shift exact (mean diff {mean:.1})",
+                                s.src_info.quality.unwrap_or(0),
+                                s.src_info.subsampling_label()
+                            ))
+                        }),
+                        Some(Err(e)) => Err(e.clone()),
+                        None => Err("no result".into()),
+                    };
+                    a.record("save re-encoded", res.is_ok(), res.unwrap_or_else(|e| e));
+                    self.reset_edits();
+                    self.e_roll = 4.0;
+                    self.settings.same_as_original = false;
+                    self.settings.quality = 85;
+                    self.settings.full_color = false;
+                    self.start_save(ctx, work.join("selftest-levelled.jpg"));
+                    a.next_phase();
+                }
+            }
+            9 => {
+                if self.job.is_none() && self.last_save.is_some() {
+                    let doc = self.doc.as_ref().unwrap();
+                    let ok_save = saved_ok(self);
+                    let res = match &self.last_save {
+                        Some(Ok(p)) => verify_copy(p, doc).and_then(|s| {
+                            let q = s.src_info.quality.unwrap_or(0);
+                            if q.abs_diff(85) > 1 || s.src_info.sampling != (2, 2) {
+                                return Err(format!("expected quality 85 4:2:0, got ≈{q} {}", s.src_info.subsampling_label()));
+                            }
+                            Ok(format!("rolled 4°, re-encoded at custom quality ≈{q} {}", s.src_info.subsampling_label()))
+                        }),
+                        Some(Err(e)) => Err(e.clone()),
+                        None => Err("no result".into()),
+                    };
+                    a.record("level + custom quality", res.is_ok() && ok_save, res.unwrap_or_else(|e| e));
+                    self.reset_edits();
+                    self.settings = Settings::default();
+                    let saves: Vec<_> = a.steps.iter().filter(|s| s.step.starts_with("save") || s.step.starts_with("level")).cloned().collect();
+                    let all = saves.len() == 3 && saves.iter().all(|s| s.passed);
+                    a.record(
+                        "act",
+                        all,
+                        format!("{} of 3 saves verified: lossless tags + start view, 90° turn, 4° level", saves.iter().filter(|s| s.passed).count()),
+                    );
+                    a.finished = true;
+                }
+            }
+            _ => a.finished = true,
+        }
+    }
+}
+
+impl eframe::App for App {
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        if let Some(a) = &mut self.auto {
+            // The window never takes focus during checks; treat it as focused so input is handled.
+            raw_input.focused = true;
+            raw_input.events.append(&mut a.events);
+        }
+    }
+
+    fn ui(&mut self, ui: &mut Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.hud = HudSeen::default();
+        self.poll_job(&ctx);
+        self.handle_global_input(&ctx);
+
+        let bar = |m: Margin| egui::Frame::new().fill(theme::PANEL).inner_margin(m).stroke(Stroke::new(1.0, BORDER));
+        egui::Panel::top("top_bar").frame(bar(Margin::symmetric(8, 0))).exact_size(50.0).show(ui, |ui| self.top_bar(ui));
+        egui::Panel::bottom("status_bar").frame(bar(Margin::symmetric(8, 0))).exact_size(28.0).show(ui, |ui| self.status_bar(ui));
+        egui::Panel::right("side")
+            .frame(bar(Margin::ZERO))
+            .resizable(false)
+            .exact_size(360.0)
+            .show(ui, |ui| self.side_panel(ui));
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG)).show(ui, |ui| self.viewer(ui));
+
+        self.confirm_dialog(&ctx);
+        self.update_title(&ctx);
+        self.auto_tick(&ctx);
+    }
+
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        // Automated runs must not change the person's saved settings.
+        if self.auto.is_none() {
+            eframe::set_value(storage, eframe::APP_KEY, &self.settings);
+        }
+    }
+
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [BG.r() as f32 / 255.0, BG.g() as f32 / 255.0, BG.b() as f32 / 255.0, 1.0]
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_copy(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join("pano360-unit");
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join(name);
+        let img = image::RgbImage::from_fn(256, 128, |x, y| image::Rgb([x as u8, y as u8 * 2, 90]));
+        img.save_with_format(&p, image::ImageFormat::Jpeg).unwrap();
+        let _ = std::fs::remove_file(p.with_extension("jpg.bak"));
+        p
+    }
+
+    #[test]
+    fn add_metadata_then_turn_and_save() {
+        let p = temp_copy("cycle.jpg");
+        let doc = load(p.clone()).unwrap();
+        assert_eq!(doc.status(), Status::Missing);
+        let g = doc.repaired();
+        // 1) metadata only
+        save(SaveTask {
+            jpeg: doc.jpeg.clone(),
+            xmp: doc.xmp.clone(),
+            pano: doc.pano.clone(),
+            edit: None,
+            meta: Some(Some(g.clone())),
+            target: p.clone(),
+            backup: true,
+            encode: Settings::default().encode_choice(),
+            src_info: SourceInfo::default(),
+        })
+        .unwrap();
+        let doc2 = load(p.clone()).unwrap();
+        assert_eq!(doc2.status(), Status::Ok);
+        assert_eq!(doc2.jpeg.rest, doc.jpeg.rest, "metadata save must not touch image data");
+        assert!(PathBuf::from(format!("{}.bak", p.display())).exists());
+        // 2) turn by 90 degrees, metadata preserved
+        save(SaveTask {
+            jpeg: doc2.jpeg.clone(),
+            xmp: doc2.xmp.clone(),
+            pano: doc2.pano.clone(),
+            edit: Some([90.0, 0.0, 0.0]),
+            meta: None,
+            target: p.clone(),
+            backup: true,
+            encode: Settings::default().encode_choice(),
+            src_info: doc2.src_info.clone(),
+        })
+        .unwrap();
+        let doc3 = load(p.clone()).unwrap();
+        assert_eq!(doc3.status(), Status::Ok);
+        // "Same as original" reuses the original's compression.
+        assert_eq!(doc3.src_info.luma, doc2.src_info.luma);
+        assert_eq!(doc3.src_info.chroma, doc2.src_info.chroma);
+        assert_eq!(doc3.src_info.sampling, doc2.src_info.sampling);
+        assert_eq!((doc3.w, doc3.h), (256, 128));
+        // Column 0 of the result should look like source column 64 (red channel ~ x).
+        let r = doc3.pano.levels[0].rgb[(64 * 256) * 3] as i32;
+        assert!((r - 64).abs() < 12, "red at column 0 was {r}");
+    }
+}

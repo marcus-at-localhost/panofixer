@@ -1,0 +1,4 @@
+# The windows crates need dlltool, and GNU dlltool needs an assembler next to it.
+# Rust's minimal GNU toolchain has no assembler, so binutils from WinLibs live here.
+[target.x86_64-pc-windows-gnu]
+rustflags = ["-C", "dlltool=C:/Users/mo/.cargo/mingw-binutils/dlltool.exe"]
