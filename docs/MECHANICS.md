@@ -68,6 +68,16 @@ editing and saving. There is no external original to measure: every value comes 
 | Backup | `name.jpg.bak` before the first overwrite, on by default, never replaced | `save` |
 | Largest XMP packet | 65 533 bytes; padding is trimmed first if needed | `Jpeg::set_xmp` in src/jpeg.rs |
 
+## Street View publishing
+
+| Value | Number | Source |
+| --- | --- | --- |
+| Minimum size warning | 7.5 megapixels | `streetview::MIN_MEGAPIXELS` (estimated from Google's guidance) |
+| Sign-in timeout | 5 minutes | `streetview::sign_in` |
+| Heading sent | PoseHeadingDegrees, else EXIF GPSImgDirection | `App::sv_heading` |
+| Capture time without UTC offset | treated as UTC | `PhotoInfo::taken_rfc3339` |
+| Blocks publishing | missing/incomplete 360° tags, no GPS, unsaved changes, not signed in | `App::sv_checks` |
+
 ## Keys
 
 | Key | Action |

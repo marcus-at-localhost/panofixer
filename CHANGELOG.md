@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+### Added
+
+- **Publish to Google Street View** from the new Street View section: it reads the photo's GPS position, compass heading and capture date, shows what is missing, and uploads after a confirmation. Sign-in happens in your browser with your own Google Cloud project; the one-time setup is explained step by step in the app.
+
 ### Changed
 
 - Updated the opening tips to explain drag and drop and the Windows **Open with** menu.

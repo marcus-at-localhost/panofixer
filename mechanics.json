@@ -339,6 +339,44 @@
    "group": "controls",
    "value": "F11",
    "source": "src/app.rs App::handle_global_input"
+  },
+  {
+   "name": "Street View minimum size",
+   "group": "publishing",
+   "value": 7.5,
+   "unit": "megapixels",
+   "estimated": true
+  },
+  {
+   "name": "Street View sign-in timeout",
+   "group": "publishing",
+   "value": 300,
+   "unit": "s",
+   "source": "src/streetview.rs sign_in"
+  },
+  {
+   "name": "Street View OAuth scope",
+   "group": "publishing",
+   "value": "https://www.googleapis.com/auth/streetviewpublish",
+   "source": "src/streetview.rs SCOPE"
+  },
+  {
+   "name": "Street View heading source",
+   "group": "publishing",
+   "value": "PoseHeadingDegrees, else EXIF GPSImgDirection",
+   "source": "src/app.rs App::sv_heading"
+  },
+  {
+   "name": "Street View capture time without offset",
+   "group": "publishing",
+   "value": "treated as UTC",
+   "source": "src/exif.rs PhotoInfo::taken_rfc3339"
+  },
+  {
+   "name": "publish needs confirmation",
+   "group": "publishing",
+   "value": true,
+   "source": "src/app.rs App::sv_confirm_dialog"
   }
  ]
 }

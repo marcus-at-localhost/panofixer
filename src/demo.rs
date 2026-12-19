@@ -3,6 +3,9 @@
 
 use std::path::{Path, PathBuf};
 
+/// Sample location written into the demo panorama.
+pub const DEMO_GPS: (f64, f64) = (47.3769, 8.5417);
+
 pub fn image(w: u32) -> image::RgbImage {
     let h = w / 2;
     let colors: [[u8; 3]; 8] = [
@@ -52,6 +55,8 @@ pub fn write(dir: &Path) -> Result<PathBuf, String> {
          </rdf:RDF></x:xmpmeta>",
     ))?;
     j.head.insert(1, crate::jpeg::Segment { marker: 0xFE, data: b"Pano360 demo panorama".to_vec() });
+    // A sample position, camera direction and date, as a phone or 360° camera writes them.
+    j.head.insert(1, crate::jpeg::Segment { marker: 0xE1, data: crate::exif::build_exif(DEMO_GPS.0, DEMO_GPS.1, 408.0, 0.0, "2024-06-01T12:00:00") });
     std::fs::write(&p, j.to_bytes()).map_err(|e| e.to_string())?;
     Ok(p)
 }

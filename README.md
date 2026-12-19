@@ -66,6 +66,31 @@ Pano360 can restore those tags and choose where the viewer looks first without r
 
 </details>
 
+## Publish to Google Street View
+
+Photos with GPS can be published to Google Maps from the **Street View** section of the side panel. It lists what
+the upload needs: 360° tags, a GPS position (from EXIF or XMP), the compass heading (`PoseHeadingDegrees`, else the
+EXIF camera direction), the capture date, at least 7.5 megapixels and no unsaved changes. Red items block the
+upload, amber items are warnings. Publishing asks for confirmation first, because the photo becomes public.
+
+Pano360 uploads through **your own** free Google Cloud project. One-time setup (the app shows these steps with links
+under **Connect Google account…**):
+
+1. Create a project in the [Google Cloud console](https://console.cloud.google.com/projectcreate).
+2. Turn on the [Street View Publish API](https://console.cloud.google.com/apis/library/streetviewpublish.googleapis.com).
+3. Set up the [OAuth consent screen](https://console.cloud.google.com/apis/credentials/consent): External, an app
+   name, your email, and add your own Google account under **Test users**.
+4. [Create an OAuth client ID](https://console.cloud.google.com/apis/credentials/oauthclient) of type **Desktop app**
+   and download its JSON.
+5. In Pano360 choose **Load client JSON…** (or paste the Client ID and secret) and **Save & sign in**. Your browser
+   opens Google's sign-in; allow access and return to Pano360.
+
+The client and the sign-in are stored only on your PC in `%APPDATA%\Pano360\google-account.json`; **Sign out**
+deletes the sign-in there and revokes it at Google. Uploaded photos are listed in
+`%APPDATA%\Pano360\streetview-history.json`, so the panel warns before the same file is published twice. Google
+reviews new photos, so they can take a while to appear on the map; remove them in Google Maps under
+Contribute → Photos.
+
 ## Open photos from Windows
 
 In File Explorer, right-click a JPEG, select **Open with → Choose another app**, and browse to
@@ -106,7 +131,8 @@ with the actual path to your copy.
 rustflags = ["-C", "dlltool=C:/mingw64/bin/dlltool.exe"]
 ```
 Tests: `cargo test` (GPano read/write, JPEG segment round-trip, XMP padding trim, quality estimate, re-encoding with
-the original's tables, recenter maths, a full open → tag → turn → save cycle).
+the original's tables, recenter maths, a full open → tag → turn → save cycle, EXIF/XMP GPS reading, PKCE, the
+sign-in redirect and the Street View request body). Tests and automated checks never contact Google.
 
 Automated checks (they open the window without focus, behind other windows, and change no settings):
 
@@ -115,7 +141,8 @@ Automated checks (they open the window without focus, behind other windows, and 
   (lossless tags + starting view, 90° turn with "Same as original", 4° roll at custom quality 85) plus a 640 × 640
   tiny planet export into
   `%TEMP%\pano360-auto-out` and verifies each one: image data untouched / compression reused / columns shifted /
-  rating and comment kept. Results go to the JSON file.
+  rating and comment kept. It also checks the Street View list for the demo photo (GPS, heading and date read;
+  missing tags and unsaved changes block publishing). Results go to the JSON file.
 
 Without a file both use a generated demo panorama in `%TEMP%\pano360-auto`. All numbers behind the viewer and
 editor are listed in the [mechanics reference](docs/MECHANICS.md).

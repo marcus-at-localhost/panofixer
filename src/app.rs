@@ -3,6 +3,8 @@ use crate::gpano::{self, GPano, Status};
 use crate::jpeg::Jpeg;
 use crate::quality::{self, EncodeChoice, SourceInfo};
 use crate::render::{self, Level, Pano, Placement};
+use crate::streetview::{self as sv, Account, Published};
+use crate::exif::{self, PhotoInfo};
 use crate::theme::{self, ACCENT, BAD, BG, BORDER, OK, TEXT, WARN, WEAK};
 use eframe::egui::{
     self, Align, Align2, Color32, ColorImage, CornerRadius, FontId, Key, Layout, Margin, Pos2, Rect, RichText, Sense,
@@ -12,6 +14,7 @@ use egui_phosphor::regular as ic;
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 #[derive(Serialize, Deserialize)]
@@ -61,11 +64,12 @@ struct Folds {
     meta: bool,
     start: bool,
     recenter: bool,
+    streetview: bool,
 }
 
 impl Default for Folds {
     fn default() -> Self {
-        Folds { file: true, view: true, meta: true, start: true, recenter: true }
+        Folds { file: true, view: true, meta: true, start: true, recenter: true, streetview: true }
     }
 }
 
@@ -144,6 +148,38 @@ const DIST_MAX: f32 = 1.5;
 /// Zooming out widens the field of view up to here, then adds lens distortion.
 const ZOOM_WIDE_FOV: f32 = 120.0;
 
+/// Street View publishing state.
+#[derive(Default)]
+struct StreetView {
+    account: Account,
+    history: Vec<Published>,
+    /// Background sign-in or upload.
+    rx: Option<Receiver<sv::Msg>>,
+    cancel: Arc<AtomicBool>,
+    /// What the background work is doing now ("Uploading 12.3 MB…").
+    progress: String,
+    signing_in: bool,
+    error: Option<String>,
+    /// Last photo published in this session (for the link).
+    result: Option<Published>,
+    setup: Option<SvSetup>,
+    /// "Publish to Street View?" confirmation is open.
+    confirm: bool,
+}
+
+struct SvSetup {
+    client_id: String,
+    client_secret: String,
+    error: Option<String>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Check {
+    Ok,
+    Warn,
+    Block,
+}
+
 struct ExportDialog {
     /// false = flat photo of the current view, true = 360° copy.
     panorama: bool,
@@ -173,6 +209,7 @@ struct HudSeen {
     recenter_card: bool,
     save_section: bool,
     view_card: bool,
+    streetview_card: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -191,6 +228,8 @@ struct Doc {
     w: u32,
     h: u32,
     src_info: SourceInfo,
+    /// GPS, direction and capture time (for Street View).
+    photo: PhotoInfo,
 }
 
 impl Doc {
@@ -261,6 +300,7 @@ pub struct App {
     fullscreen: bool,
     /// Where the viewer toolbar was drawn last frame (keeps the view from reacting under it).
     toolbar_rect: Rect,
+    sv: StreetView,
     velocity: Vec2,
     last_interaction: f64,
     e_yaw: f32,
@@ -331,7 +371,8 @@ fn load(path: PathBuf) -> Result<Doc, String> {
     };
     let pano = Pano::new(Level { w: w as usize, h: h as usize, rgb: img.into_raw() }, placement);
     let src_info = SourceInfo::read(&jpeg);
-    Ok(Doc { path, file_size: bytes.len() as u64, jpeg, xmp, found, pano: Arc::new(pano), w, h, src_info })
+    let photo = exif::read(&jpeg, xmp.as_deref());
+    Ok(Doc { path, file_size: bytes.len() as u64, jpeg, xmp, found, pano: Arc::new(pano), w, h, src_info, photo })
 }
 
 struct SaveTask {
@@ -404,6 +445,8 @@ impl App {
         } else {
             cc.storage.and_then(|s| eframe::get_value(s, eframe::APP_KEY)).unwrap_or_default()
         };
+        let sv_account = if auto.is_some() { Account::default() } else { sv::load_account() };
+        let sv_history = if auto.is_some() { Vec::new() } else { sv::load_history() };
         let mut app = App {
             settings,
             doc: None,
@@ -420,6 +463,7 @@ impl App {
             last_export: None,
             fullscreen: false,
             toolbar_rect: Rect::NOTHING,
+            sv: StreetView::default(),
             velocity: Vec2::ZERO,
             last_interaction: 0.0,
             e_yaw: 0.0,
@@ -440,6 +484,8 @@ impl App {
             hud: HudSeen::default(),
             auto: auto.map(Auto::new),
         };
+        app.sv.account = sv_account;
+        app.sv.history = sv_history;
         let files: Vec<PathBuf> = args.into_iter().filter(|p| is_jpeg(p)).collect();
         if let Some(first) = files.first().cloned() {
             if files.len() > 1 {
@@ -869,7 +915,7 @@ impl App {
             }
         }
 
-        if ctx.egui_wants_keyboard_input() || self.confirm.is_some() || self.export.is_some() {
+        if ctx.egui_wants_keyboard_input() || self.confirm.is_some() || self.export.is_some() || self.sv.setup.is_some() || self.sv.confirm {
             return;
         }
         let (cmd, keys) = ctx.input(|i| {
@@ -1225,6 +1271,7 @@ impl App {
                 self.metadata_card(ui, status, &problems, found_any);
                 self.start_view_card(ui);
                 self.recenter_card(ui, full_sphere, full_horizontal);
+                self.streetview_card(ui);
             });
         });
     }
@@ -1388,6 +1435,442 @@ impl App {
                 }
             }
         });
+    }
+
+    /// Compass heading of the image center: the 360° tags first, then the camera's EXIF direction.
+    fn sv_heading(&self) -> Option<f64> {
+        let doc = self.doc.as_ref()?;
+        doc.found.pose_heading.or(doc.photo.direction)
+    }
+
+    /// What Street View publishing needs, in plain words. `Block` items stop publishing.
+    fn sv_checks(&self) -> Vec<(Check, String, String)> {
+        let Some(doc) = &self.doc else { return Vec::new() };
+        let mut c = Vec::new();
+        if doc.status() == Status::Ok {
+            c.push((Check::Ok, "360° tags present".to_string(), String::new()));
+        } else {
+            c.push((Check::Block, "360° tags missing or incomplete".into(), "Add or repair them under 360° metadata, then save.".into()));
+        }
+        if !doc.repaired().is_full_sphere() {
+            c.push((Check::Warn, "Not a full 360 × 180° panorama".into(), "Google may reject partial panoramas.".into()));
+        }
+        match doc.photo.gps {
+            Some((lat, lng)) => c.push((Check::Ok, format!("Location {lat:.5}, {lng:.5}"), "From the photo's GPS data.".into())),
+            None => c.push((
+                Check::Block,
+                "No GPS position in the photo".into(),
+                "Add a location with your photo manager's geotagging tool, then reopen the photo.".into(),
+            )),
+        }
+        match self.sv_heading() {
+            Some(h) => c.push((Check::Ok, format!("Compass heading {:.0}°", h.rem_euclid(360.0)), String::new())),
+            None => c.push((
+                Check::Warn,
+                "No compass heading".into(),
+                "Google may turn the photo the wrong way. Set \"Compass heading\" under 360° metadata → All tags.".into(),
+            )),
+        }
+        match &doc.photo.taken {
+            Some(t) => c.push((Check::Ok, format!("Taken {}", t.replace('T', " ")), String::new())),
+            None => c.push((Check::Warn, "No capture date".into(), "Google will use the upload date.".into())),
+        }
+        let mp = doc.w as f64 * doc.h as f64 / 1e6;
+        if mp < sv::MIN_MEGAPIXELS {
+            c.push((Check::Warn, format!("Only {mp:.1} megapixels"), format!("Google asks for at least {} MP for 360° photos.", sv::MIN_MEGAPIXELS)));
+        }
+        if self.dirty() {
+            c.push((Check::Block, "Unsaved changes".into(), "The file on disk is uploaded – save first.".into()));
+        }
+        let path = doc.path.display().to_string();
+        if let Some(p) = self.sv.history.iter().rev().find(|p| p.file == path && p.size == doc.file_size) {
+            c.push((Check::Warn, "Already published".into(), format!("This file was uploaded before (photo {}).", p.photo_id)));
+        }
+        c
+    }
+
+    fn sv_busy(&self) -> bool {
+        self.sv.rx.is_some()
+    }
+
+    fn sv_poll(&mut self, ctx: &egui::Context) {
+        let Some(rx) = self.sv.rx.take() else { return };
+        let mut done = false;
+        let msgs: Vec<sv::Msg> = rx.try_iter().collect();
+        self.sv.rx = Some(rx);
+        for m in msgs {
+            match m {
+                sv::Msg::Progress(t) => self.sv.progress = t,
+                sv::Msg::SignedIn(a) => {
+                    self.sv.account = a;
+                    self.sv.error = None;
+                    done = true;
+                    self.toast(ctx, format!("{} Google account connected", ic::CHECK_CIRCLE), false);
+                }
+                sv::Msg::Published(p) => {
+                    self.sv.error = None;
+                    self.sv.history.push(p.clone());
+                    self.sv.result = Some(p);
+                    done = true;
+                    self.toast(ctx, format!("{} Published to Street View", ic::CHECK_CIRCLE), false);
+                }
+                sv::Msg::Failed(e) => {
+                    self.sv.error = Some(e);
+                    done = true;
+                }
+            }
+        }
+        if done {
+            self.sv.rx = None;
+            self.sv.signing_in = false;
+            self.sv.progress.clear();
+        } else {
+            ctx.request_repaint_after(std::time::Duration::from_millis(250));
+        }
+    }
+
+    fn sv_start_sign_in(&mut self, ctx: &egui::Context) {
+        if self.auto.is_some() || self.sv_busy() {
+            return;
+        }
+        let (tx, rx) = channel();
+        self.sv.cancel = Arc::new(AtomicBool::new(false));
+        self.sv.error = None;
+        self.sv.signing_in = true;
+        self.sv.progress = "Opening your browser…".into();
+        sv::spawn_sign_in(self.sv.account.clone(), self.sv.cancel.clone(), tx, ctx.clone());
+        self.sv.rx = Some(rx);
+    }
+
+    fn sv_start_publish(&mut self, ctx: &egui::Context) {
+        if self.auto.is_some() || self.sv_busy() {
+            return;
+        }
+        let Some(doc) = &self.doc else { return };
+        let Some((lat, lng)) = doc.photo.gps else { return };
+        let pose = sv::Pose {
+            lat,
+            lng,
+            altitude: doc.photo.altitude,
+            heading: self.sv_heading(),
+            capture_time: doc.photo.taken_rfc3339(),
+        };
+        let (tx, rx) = channel();
+        self.sv.error = None;
+        self.sv.result = None;
+        self.sv.progress = "Starting…".into();
+        sv::spawn_publish(self.sv.account.clone(), doc.path.clone(), pose, tx, ctx.clone());
+        self.sv.rx = Some(rx);
+    }
+
+    fn streetview_card(&mut self, ui: &mut Ui) {
+        self.hud.streetview_card = true;
+        let ctx = ui.ctx().clone();
+        let checks = self.sv_checks();
+        let blocked = checks.iter().any(|c| c.0 == Check::Block);
+        let signed_in = self.sv.account.signed_in();
+        let ready = !blocked && signed_in;
+        let gps = self.doc.as_ref().and_then(|d| d.photo.gps);
+        let mut open = self.settings.folds.streetview;
+        theme::fold_card(
+            ui,
+            &mut open,
+            ic::MAP_TRIFOLD,
+            "Street View",
+            |ui| {
+                if blocked {
+                    theme::badge(ui, ic::X_CIRCLE, "Not ready", WEAK);
+                } else if ready {
+                    theme::badge(ui, ic::CHECK_CIRCLE, "Ready", OK);
+                } else {
+                    theme::badge(ui, ic::USER_CIRCLE, "Sign in", ACCENT);
+                }
+            },
+            |ui| {
+                theme::hint(ui, "Publish this panorama on Google Maps. It becomes public under your Google account.");
+                ui.add_space(2.0);
+                ui.spacing_mut().item_spacing.y = 3.0;
+                for (state, title, detail) in &checks {
+                    let (icon, color) = match state {
+                        Check::Ok => (ic::CHECK_CIRCLE, OK),
+                        Check::Warn => (ic::WARNING_CIRCLE, WARN),
+                        Check::Block => (ic::X_CIRCLE, BAD),
+                    };
+                    ui.horizontal(|ui| {
+                        ui.set_min_height(22.0);
+                        ui.spacing_mut().item_spacing.x = 6.0;
+                        let r = ui.label(RichText::new(format!("{icon} {title}")).size(12.5).color(if *state == Check::Ok { TEXT } else { color }));
+                        if !detail.is_empty() {
+                            r.on_hover_text(detail);
+                        }
+                        if title.starts_with("Location") {
+                            if let Some((lat, lng)) = gps {
+                                let b = egui::Button::new(RichText::new(ic::ARROW_SQUARE_OUT).size(14.0).color(ACCENT)).frame_when_inactive(false).min_size(Vec2::new(22.0, 22.0));
+                                if ui.add(b).on_hover_text("Show this place in Google Maps").clicked() {
+                                    let _ = open::that(format!("https://www.google.com/maps/search/?api=1&query={lat:.6},{lng:.6}"));
+                                }
+                            }
+                        }
+                    });
+                    if *state != Check::Ok && !detail.is_empty() {
+                        ui.horizontal(|ui| {
+                            ui.add_space(20.0);
+                            ui.add(egui::Label::new(RichText::new(detail).size(12.0).color(WEAK)).wrap());
+                        });
+                    }
+                }
+                ui.spacing_mut().item_spacing.y = 8.0;
+                ui.add_space(2.0);
+                ui.separator();
+
+                // Account row.
+                ui.horizontal(|ui| {
+                    if signed_in {
+                        ui.label(RichText::new(format!("{} Google account connected", ic::GOOGLE_LOGO)).size(12.5).color(OK));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            let b = egui::Button::new(RichText::new(format!("{} Sign out", ic::SIGN_OUT)).size(12.5)).frame(false);
+                            if ui.add_enabled(!self.sv_busy(), b).on_hover_text("Forget the sign-in on this PC and revoke it at Google").clicked() {
+                                self.sv.account = sv::sign_out(&self.sv.account);
+                            }
+                        });
+                    } else {
+                        ui.label(RichText::new(format!("{} Not connected", ic::GOOGLE_LOGO)).size(12.5).color(WEAK));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if self.sv.account.has_client() {
+                                let b = egui::Button::new(RichText::new(format!("{} Setup", ic::KEY)).size(12.5)).frame(false);
+                                if ui.add_enabled(!self.sv_busy(), b).on_hover_text("Change the Google Cloud client").clicked() {
+                                    self.sv_open_setup();
+                                }
+                            }
+                        });
+                    }
+                });
+                let full = ui.available_width();
+                if self.sv_busy() {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Spinner::new().size(16.0).color(ACCENT));
+                        ui.label(RichText::new(&self.sv.progress).size(12.5).color(TEXT));
+                    });
+                    if self.sv.signing_in && theme::secondary(ui, true, "Cancel sign-in", full).clicked() {
+                        self.sv.cancel.store(true, Ordering::SeqCst);
+                    }
+                } else if !signed_in {
+                    if theme::secondary(ui, self.auto.is_none(), format!("{}  Connect Google account…", ic::SIGN_IN), full)
+                        .on_hover_text("Sign in through your browser (one-time setup with your own Google Cloud project)")
+                        .clicked()
+                    {
+                        if self.sv.account.has_client() {
+                            self.sv_start_sign_in(&ctx);
+                        } else {
+                            self.sv_open_setup();
+                        }
+                    }
+                } else {
+                    let tip = if blocked { "Fix the red items above first" } else { "Upload the saved file with its location" };
+                    if theme::primary(ui, ready, format!("{}  Publish to Street View…", ic::CLOUD_ARROW_UP), full).on_hover_text(tip).clicked() {
+                        self.sv.confirm = true;
+                    }
+                }
+                if let Some(e) = &self.sv.error {
+                    ui.add(egui::Label::new(RichText::new(format!("{} {e}", ic::WARNING_CIRCLE)).size(12.5).color(BAD)).wrap());
+                }
+                if let Some(p) = self.sv.result.clone() {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new(format!("{} Published", ic::CHECK_CIRCLE)).size(12.5).color(OK));
+                        if !p.share_link.is_empty() && ui.link(RichText::new("Open in Google Maps").size(12.5)).clicked() {
+                            let _ = open::that(&p.share_link);
+                        }
+                    });
+                    theme::hint(ui, "Google reviews new photos; it can take a while until they show on the map.");
+                }
+            },
+        );
+        self.settings.folds.streetview = open;
+    }
+
+    fn sv_open_setup(&mut self) {
+        self.sv.setup = Some(SvSetup {
+            client_id: self.sv.account.client_id.clone(),
+            client_secret: self.sv.account.client_secret.clone(),
+            error: None,
+        });
+    }
+
+    /// One-time setup: the person's own Google Cloud project and OAuth client.
+    fn sv_setup_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut d) = self.sv.setup.take() else { return };
+        let mut close = false;
+        let mut go = false;
+        let frame = egui::Frame::new().fill(theme::CARD).corner_radius(12).stroke(Stroke::new(1.0, BORDER)).inner_margin(Margin::same(20));
+        egui::Modal::new(egui::Id::unique("pano360-sv-setup")).frame(frame).show(ctx, |ui| {
+            ui.set_width(470.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(ic::GOOGLE_LOGO).size(22.0).color(ACCENT));
+                ui.label(RichText::new("Connect your Google account").size(17.0).strong().color(TEXT));
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if theme::icon_button(ui, true, ic::X, "Close (Esc)").clicked() {
+                        close = true;
+                    }
+                });
+            });
+            theme::hint(ui, "Pano360 publishes through your own free Google Cloud project. One-time setup, about 5 minutes:");
+            ui.add_space(4.0);
+            let step = |ui: &mut Ui, n: u8, text: &str, url: &str| {
+                ui.horizontal(|ui| {
+                    // Step number in a small accent circle, text left-aligned and wrapping.
+                    let (r, _) = ui.allocate_exact_size(Vec2::new(22.0, 22.0), Sense::hover());
+                    ui.painter().circle_filled(r.center(), 10.0, ACCENT.gamma_multiply(0.2));
+                    ui.painter().text(r.center(), Align2::CENTER_CENTER, n.to_string(), FontId::proportional(12.0), ACCENT);
+                    let w = ui.available_width() - 80.0;
+                    ui.allocate_ui_with_layout(Vec2::new(w, 0.0), Layout::left_to_right(Align::Center), |ui| {
+                        ui.set_width(w);
+                        ui.add(egui::Label::new(RichText::new(text).size(12.5).color(TEXT)).wrap());
+                    });
+                    if theme::bar_button(ui, true, &format!("Open {}", ic::ARROW_SQUARE_OUT)).on_hover_text(url).clicked() {
+                        let _ = open::that(url);
+                    }
+                });
+            };
+            step(ui, 1, "Create a project (any name) in the Google Cloud console.", sv::CONSOLE_NEW_PROJECT);
+            step(ui, 2, "Turn on the \"Street View Publish API\" for that project.", sv::CONSOLE_ENABLE_API);
+            step(
+                ui,
+                3,
+                "Set up the consent screen: choose External, enter an app name and your email, then add your own Google account under Test users.",
+                sv::CONSOLE_CONSENT,
+            );
+            step(ui, 4, "Create an OAuth client ID of type \"Desktop app\" and download its JSON file.", sv::CONSOLE_NEW_CLIENT);
+            ui.add_space(4.0);
+            ui.separator();
+            ui.horizontal(|ui| {
+                let (r, _) = ui.allocate_exact_size(Vec2::new(22.0, 22.0), Sense::hover());
+                ui.painter().circle_filled(r.center(), 10.0, ACCENT.gamma_multiply(0.2));
+                ui.painter().text(r.center(), Align2::CENTER_CENTER, "5", FontId::proportional(12.0), ACCENT);
+                ui.label(RichText::new("Load that JSON file, or paste the two values:").size(12.5).color(TEXT));
+            });
+            if theme::secondary(ui, true, format!("{}  Load client JSON…", ic::FILE_ARROW_UP), ui.available_width()).clicked() {
+                if let Some(p) = rfd::FileDialog::new().add_filter("Google client JSON", &["json"]).pick_file() {
+                    match std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|t| sv::parse_client_json(&t)) {
+                        Ok((id, secret)) => {
+                            d.client_id = id;
+                            d.client_secret = secret;
+                            d.error = None;
+                        }
+                        Err(e) => d.error = Some(e),
+                    }
+                }
+            }
+            egui::Grid::new("sv_client").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
+                ui.label(RichText::new("Client ID").size(12.5).color(WEAK));
+                ui.add(egui::TextEdit::singleline(&mut d.client_id).hint_text("….apps.googleusercontent.com").desired_width(340.0));
+                ui.end_row();
+                ui.label(RichText::new("Client secret").size(12.5).color(WEAK));
+                ui.add(egui::TextEdit::singleline(&mut d.client_secret).password(true).desired_width(340.0));
+                ui.end_row();
+            });
+            theme::hint(ui, &format!("{} Stored only on this PC, in {}.", ic::LOCK_SIMPLE, sv::data_dir().display()));
+            if let Some(e) = &d.error {
+                ui.label(RichText::new(format!("{} {e}", ic::WARNING_CIRCLE)).size(12.5).color(BAD));
+            }
+            ui.add_space(8.0);
+            let ok = d.client_id.trim().ends_with(".apps.googleusercontent.com");
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if theme::primary(ui, ok, format!("{}  Save & sign in", ic::SIGN_IN), 150.0)
+                        .on_disabled_hover_text("The Client ID ends with .apps.googleusercontent.com")
+                        .clicked()
+                    {
+                        go = true;
+                    }
+                    if ui.add(egui::Button::new("Cancel").frame(false).min_size(Vec2::new(80.0, 34.0))).clicked() {
+                        close = true;
+                    }
+                });
+            });
+            if ui.input(|i| i.key_pressed(Key::Escape)) {
+                close = true;
+            }
+        });
+        if go {
+            let mut a = self.sv.account.clone();
+            if a.client_id.trim() != d.client_id.trim() {
+                a.refresh_token.clear();
+            }
+            a.client_id = d.client_id.trim().to_string();
+            a.client_secret = d.client_secret.trim().to_string();
+            match sv::save_account(&a) {
+                Ok(()) => {
+                    self.sv.account = a;
+                    self.sv_start_sign_in(ctx);
+                }
+                Err(e) => {
+                    d.error = Some(e);
+                    self.sv.setup = Some(d);
+                }
+            }
+        } else if !close {
+            self.sv.setup = Some(d);
+        }
+    }
+
+    /// Publishing makes the photo public, so it is confirmed first.
+    fn sv_confirm_dialog(&mut self, ctx: &egui::Context) {
+        if !self.sv.confirm {
+            return;
+        }
+        let Some(doc) = &self.doc else {
+            self.sv.confirm = false;
+            return;
+        };
+        let name = doc.name();
+        let (lat, lng) = doc.photo.gps.unwrap_or_default();
+        let size = doc.file_size as f64 / 1_048_576.0;
+        let heading = self.sv_heading().map(|h| format!("{:.0}°", h.rem_euclid(360.0))).unwrap_or_else(|| "not set".into());
+        let mut choice = None;
+        let frame = egui::Frame::new().fill(theme::CARD).corner_radius(12).stroke(Stroke::new(1.0, BORDER)).inner_margin(Margin::same(20));
+        egui::Modal::new(egui::Id::unique("pano360-sv-confirm")).frame(frame).show(ctx, |ui| {
+            ui.set_width(400.0);
+            ui.horizontal(|ui| {
+                ui.label(RichText::new(ic::CLOUD_ARROW_UP).size(22.0).color(ACCENT));
+                ui.label(RichText::new("Publish to Street View?").size(17.0).strong().color(TEXT));
+            });
+            ui.add_space(4.0);
+            egui::Grid::new("sv_confirm").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
+                for (k, v) in [
+                    ("Photo", format!("{name} ({size:.1} MB)")),
+                    ("Location", format!("{lat:.5}, {lng:.5}")),
+                    ("Heading", heading.clone()),
+                ] {
+                    ui.label(RichText::new(k).size(12.5).color(WEAK));
+                    ui.label(RichText::new(v).size(12.5).color(TEXT));
+                    ui.end_row();
+                }
+            });
+            ui.add_space(6.0);
+            theme::hint(ui, "The photo becomes public on Google Maps under your Google account. You can remove it later in Google Maps (Contribute → Photos).");
+            ui.add_space(10.0);
+            ui.horizontal(|ui| {
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    if theme::primary(ui, true, format!("{}  Publish", ic::CLOUD_ARROW_UP), 120.0).clicked() {
+                        choice = Some(true);
+                    }
+                    if ui.add(egui::Button::new("Cancel").frame(false).min_size(Vec2::new(80.0, 34.0))).clicked() {
+                        choice = Some(false);
+                    }
+                });
+            });
+            if ui.input(|i| i.key_pressed(Key::Escape)) {
+                choice = Some(false);
+            }
+        });
+        match choice {
+            Some(true) => {
+                self.sv.confirm = false;
+                self.sv_start_publish(ctx);
+            }
+            Some(false) => self.sv.confirm = false,
+            None => {}
+        }
     }
 
     fn metadata_card(&mut self, ui: &mut Ui, status: Status, problems: &[String], found_any: bool) {
@@ -2455,6 +2938,7 @@ impl App {
                         (h.recenter_card, "recenter & level card"),
                         (h.save_section, "save section"),
                         (h.view_card, "view card (direction, lens, frame)"),
+                        (h.streetview_card, "Street View card"),
                     ] {
                         if on { drawn.push(name) } else { missing.push(name) }
                     }
@@ -2617,6 +3101,30 @@ impl App {
                         None => Err("no result".into()),
                     };
                     a.record("export", res.is_ok(), res.unwrap_or_else(|e| e));
+                    // Street View: what the card reports for the demo (has GPS, no 360° tags, not signed in).
+                    let sv_res = (|| -> Result<String, String> {
+                        let doc = self.doc.as_ref().ok_or("no photo")?;
+                        let (lat, lng) = doc.photo.gps.ok_or("GPS not read from EXIF")?;
+                        if (lat - crate::demo::DEMO_GPS.0).abs() > 1e-4 || (lng - crate::demo::DEMO_GPS.1).abs() > 1e-4 {
+                            return Err(format!("GPS read as {lat}, {lng}"));
+                        }
+                        let checks = self.sv_checks();
+                        let has = |st: Check, start: &str| checks.iter().any(|c| c.0 == st && c.1.starts_with(start));
+                        if !(has(Check::Ok, "Location") && has(Check::Ok, "Compass heading") && has(Check::Ok, "Taken") && has(Check::Block, "360° tags")) {
+                            return Err("checklist does not match the demo photo".into());
+                        }
+                        if self.sv.account.signed_in() {
+                            return Err("self-test must not use a Google account".into());
+                        }
+                        self.add_or_repair();
+                        let unsaved = self.sv_checks().iter().any(|c| c.0 == Check::Block && c.1 == "Unsaved changes");
+                        self.reset_edits();
+                        if !unsaved {
+                            return Err("unsaved changes not reported".into());
+                        }
+                        Ok(format!("GPS {lat:.4}, {lng:.4}, heading and date read; blocks on missing tags and unsaved changes; no upload without sign-in"))
+                    })();
+                    a.record("street view checks", sv_res.is_ok(), sv_res.unwrap_or_else(|e| e));
                     self.settings = Settings::default();
                     self.reset_view();
                     let done: Vec<_> = a
@@ -2655,6 +3163,7 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         self.hud = HudSeen::default();
         self.poll_job(&ctx);
+        self.sv_poll(&ctx);
         self.handle_global_input(&ctx);
 
         let bar = |m: Margin| egui::Frame::new().fill(theme::PANEL).inner_margin(m).stroke(Stroke::new(1.0, BORDER));
@@ -2670,6 +3179,8 @@ impl eframe::App for App {
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG)).show(ui, |ui| self.viewer(ui));
 
         self.export_dialog(&ctx);
+        self.sv_setup_dialog(&ctx);
+        self.sv_confirm_dialog(&ctx);
         self.confirm_dialog(&ctx);
         self.update_title(&ctx);
         self.auto_tick(&ctx);

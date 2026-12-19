@@ -4,10 +4,12 @@
 mod app;
 mod auto;
 mod demo;
+mod exif;
 mod gpano;
 mod jpeg;
 mod quality;
 mod render;
+mod streetview;
 mod theme;
 
 use eframe::egui;
