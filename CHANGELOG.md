@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added
+
+- **Insta360 X5 RAW (DNG) photos**: drop a `.dng` and Pano360 develops it with RawTherapee's Natural look, stitches both lenses into a leveled 11904 × 5952 panorama and opens it in the editor. A quick preview shows within a second, the full image after about 20–30 seconds, with progress and Cancel. **Save as JPEG…** writes `<name>-Natural.jpg` (quality 95, 360° tags, date and GPS); the DNG is never changed.
+- RawTherapee is optional and not included: the first DNG offers a one-click download of the tested version (official release, SHA-256 checked, no admin rights) or uses an existing installation. **Settings** (gear icon) shows the engine and offers update, switch back, stop using and clean-up. Nothing is uploaded; work files are removed even after a crash.
+
+### Fixed
+
+- British spellings ("colour", "recognise") in the interface are now American English.
+
 ## [0.4.0] - 2026-12-19
 
 ### Added

@@ -1,4 +1,4 @@
-//! Renders the app icon from the same Phosphor glyph and colour as the header
+//! Renders the app icon from the same Phosphor glyph and color as the header
 //! (GLOBE_HEMISPHERE_WEST in the accent blue) and writes:
 //!   assets/icon-256.png  – window/taskbar icon (loaded by main.rs)
 //!   assets/pano360.ico   – embedded into pano360.exe by build.rs

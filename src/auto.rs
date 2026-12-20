@@ -47,6 +47,8 @@ pub struct Auto {
     /// Release Ctrl again in the frame after a shortcut.
     pub release_ctrl: bool,
     pub work_dir: PathBuf,
+    /// Optional RAW check (`PANO360_SELFTEST_DNG`): the DNG, its SHA-256 before, preview seen.
+    pub raw: Option<(PathBuf, String, bool)>,
 }
 
 impl Auto {
@@ -67,6 +69,7 @@ impl Auto {
             release_ctrl: false,
             // Saved copies go next to, not into, the demo folder so browsing stays at one image.
             work_dir: std::env::temp_dir().join("pano360-auto-out"),
+            raw: None,
         }
     }
 

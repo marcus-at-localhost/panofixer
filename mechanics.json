@@ -168,7 +168,7 @@
    "source": "src/app.rs App::quality_controls"
   },
   {
-   "name": "custom full colour 4:4:4",
+   "name": "custom full color 4:4:4",
    "group": "saving",
    "value": true,
    "source": "src/app.rs Settings::default"
@@ -200,99 +200,99 @@
    "source": "src/app.rs HISTORY_MAX"
   },
   {
-   "name": "colour slider range",
-   "group": "colour",
+   "name": "color slider range",
+   "group": "color",
    "value": "-100..100 (Enhance 0..100)",
    "source": "src/grade.rs ADJUST_FIELDS, src/app.rs App::color_card"
   },
   {
    "name": "exposure full scale",
-   "group": "colour",
+   "group": "color",
    "value": 2,
    "unit": "stops at ±100",
    "source": "src/grade.rs Prepared::new"
   },
   {
    "name": "enhance saturation gain at 43",
-   "group": "colour",
+   "group": "color",
    "value": 1.172,
    "source": "src/grade.rs ENH_SAT, fitted to reference exports (docs/GRADING.md)"
   },
   {
    "name": "enhance value curve",
-   "group": "colour",
+   "group": "color",
    "value": "Bernstein degree 8 on max(R,G,B), weights -0.0699 -0.0572 0.2021 -0.1712 0.1207 0.0216 0.0808 at 43",
    "source": "src/grade.rs ENH_CURVE, fitted to reference exports (docs/GRADING.md)"
   },
   {
    "name": "black point lift at -41",
-   "group": "colour",
+   "group": "color",
    "value": 12.9,
    "unit": "8-bit levels at black, fading as (1-L)^2",
    "source": "src/grade.rs BP_LIFT, fitted"
   },
   {
    "name": "brightness gain",
-   "group": "colour",
+   "group": "color",
    "value": 1.095,
    "unit": "x slider, shape c^1.764 (1-c)",
    "source": "src/grade.rs BR_GAIN, BR_POW, fitted"
   },
   {
    "name": "temperature gains",
-   "group": "colour",
+   "group": "color",
    "value": "R 2^(0.151 t), B 2^(-0.219 t), linear light",
    "source": "src/grade.rs TEMP_R, TEMP_B, fitted"
   },
   {
    "name": "vibrance gain",
-   "group": "colour",
+   "group": "color",
    "value": "1 + 1.406 v (1-s)^6.27",
    "source": "src/grade.rs VIB_GAIN, VIB_POW, fitted"
   },
   {
    "name": "combined preset error vs reference",
-   "group": "colour",
+   "group": "color",
    "value": 5.18,
    "unit": "8-bit RMS (was 11.15)",
    "source": "examples/grade_eval.rs"
   },
   {
    "name": "woodland preset",
-   "group": "colour",
+   "group": "color",
    "value": "Enhance 43; Highlights -1, Contrast +1, Brightness +19, Black point -41, Saturation +5, Vibrance +30, Temperature -7",
    "source": "reference export settings (one backlit woodland scene); calibrated on that scene only (docs/GRADING.md)"
   },
   {
    "name": "LUT 3D maximum size",
-   "group": "colour",
+   "group": "color",
    "value": 129,
    "unit": "entries per side",
    "source": "src/lut.rs MAX_3D"
   },
   {
    "name": "LUT interpolation",
-   "group": "colour",
+   "group": "color",
    "value": "tetrahedral",
    "source": "src/lut.rs Table3::sample"
   },
   {
    "name": "LUT export size",
-   "group": "colour",
+   "group": "color",
    "value": 33,
    "unit": "entries per side",
    "source": "src/lut.rs EXPORT_SIZE"
   },
   {
    "name": "LUT export round-trip error",
-   "group": "colour",
+   "group": "color",
    "value": 0.06,
    "unit": "8-bit levels mean (max 3)",
    "source": "measured: self-test step 'color lut' on the demo panorama"
   },
   {
    "name": "8K grade time",
-   "group": "colour",
+   "group": "color",
    "value": 0.55,
    "unit": "s",
    "source": "measured 0.52-0.57 s: cargo test --release grade_8k -- --ignored"
@@ -406,7 +406,7 @@
    "source": "src/render.rs ball_outline_ratio; Insta360 Studio screenshot attachments/picture-8.png measures 0.938"
   },
   {
-   "name": "outside the sphere colour",
+   "name": "outside the sphere color",
    "group": "rendering",
    "value": "black",
    "source": "src/render.rs BACKGROUND (as Insta360 Studio, attachments/picture-8.png)"
@@ -512,6 +512,59 @@
    "group": "publishing",
    "value": true,
    "source": "src/app.rs App::sv_confirm_dialog"
+  },
+  {
+   "name": "RAW engine",
+   "group": "raw",
+   "value": "RawTherapee 5.13, optional, SHA-256 pinned",
+   "source": "assets/raw/engines.json"
+  },
+  {
+   "name": "RAW look",
+   "group": "raw",
+   "value": "Natural (x5-natural.pp3, profile set x5-rt-1)",
+   "source": "src/rawjob.rs PROFILES"
+  },
+  {
+   "name": "RAW quick preview width",
+   "group": "raw",
+   "value": 2048,
+   "unit": "px",
+   "source": "src/rawjob.rs PREVIEW_W"
+  },
+  {
+   "name": "RAW output size",
+   "group": "raw",
+   "value": "11904 x 5952",
+   "unit": "px",
+   "source": "src/x5.rs RAW_W, RAW_H"
+  },
+  {
+   "name": "RAW output JPEG quality",
+   "group": "raw",
+   "value": 95,
+   "unit": "libjpeg scale, 4:4:4",
+   "source": "src/rawjob.rs OUTPUT_QUALITY"
+  },
+  {
+   "name": "RAW stitch model",
+   "group": "raw",
+   "value": "x5-72mp-1",
+   "source": "src/x5.rs STITCH_MODEL"
+  },
+  {
+   "name": "RAW seam blend slope",
+   "group": "raw",
+   "value": 12,
+   "unit": "per unit z",
+   "source": "src/x5.rs stitch"
+  },
+  {
+   "name": "RAW develop time",
+   "group": "raw",
+   "value": "16-27",
+   "unit": "s (test PC, measured)",
+   "source": "src/rawjob.rs develop"
   }
  ]
 }

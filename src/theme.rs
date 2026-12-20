@@ -1,4 +1,4 @@
-//! Colours, fonts and small reusable widgets.
+//! Colors, fonts and small reusable widgets.
 
 use eframe::egui::{
     self, Color32, CornerRadius, FontFamily, FontId, Margin, Response, RichText, Stroke, TextStyle, Ui, Vec2,
@@ -38,7 +38,7 @@ pub fn apply(ctx: &egui::Context) {
         s.slider_width = 150.0;
         s.window_margin = Margin::same(16);
 
-        // Desktop-app behaviour: labels and headings are not selectable text, and everything
+        // Desktop-app behavior: labels and headings are not selectable text, and everything
         // clickable shows the pointing hand.
         style.interaction.selectable_labels = false;
         style.visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);

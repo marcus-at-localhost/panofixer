@@ -418,7 +418,7 @@ pub fn publish(account: &Account, file: PathBuf, pose: Pose, backup: bool, tx: &
         share_link: photo["shareLink"].as_str().unwrap_or_default().to_string(),
         at: now_secs(),
     };
-    // Mark the file itself (lossless metadata write), so it is recognised later anywhere.
+    // Mark the file itself (lossless metadata write), so it is recognized later anywhere.
     let marker = if published.photo_id.is_empty() {
         Err("Google sent no photo ID.".to_string())
     } else {

@@ -276,7 +276,7 @@ mod tests {
     }
 
     #[test]
-    fn custom_quality_and_full_colour() {
+    fn custom_quality_and_full_color() {
         let img = image::RgbImage::from_fn(64, 32, |x, y| image::Rgb([(x * 4) as u8, (y * 8) as u8, 128]));
         let src = SourceInfo { components: 3, ..Default::default() };
         let out = encode(img.as_raw(), 64, 32, &EncodeChoice { same_as_original: false, quality: 90, full_color: true }, &src).unwrap();

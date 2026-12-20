@@ -1,4 +1,4 @@
-# Colour grading
+# Color grading
 
 Pano360 grades still JPEGs non-destructively. The original pixels stay untouched until you save; the
 grade is a settings snapshot that is part of the undo history.
@@ -10,7 +10,7 @@ Calibration); the others use Pano360's own shapes.
 
 | Group | Control | Model | Status |
 | --- | --- | --- | --- |
-| Enhance | Strength | Curve on the brightest channel (HSV value), colours scaled with it, saturation × (1 + 0.172·s) about it; s = strength / 43 | calibrated at 43, linear beyond |
+| Enhance | Strength | Curve on the brightest channel (HSV value), colors scaled with it, saturation × (1 + 0.172·s) about it; s = strength / 43 | calibrated at 43, linear beyond |
 | Adjust | Exposure | Linear-light gain, ±100 = ±2 stops | own |
 | | Highlights | Luma-additive bump peaking at 2/3, ±0.14 × 6.75·L²(1−L) | own |
 | | Shadows | Luma-additive bump peaking at 1/3, ±0.14 × 6.75·L(1−L)² | own |
@@ -30,13 +30,13 @@ Each group has a bypass switch. A grade whose active groups are all zero (or byp
 1. Enhance on the encoded values.
 2. White balance and exposure in linear RGB.
 3. Luma-additive tone (black point, shadows, highlights, contrast): every channel moves by the same
-   amount, so colourfulness is kept. The tables are forced to be non-decreasing.
+   amount, so colorfulness is kept. The tables are forced to be non-decreasing.
 4. Brightness per channel.
 5. Saturation and vibrance about the pixel's luma.
 6. Gamut compression towards the pixel's own luma (keeps hue and luma).
 7. Look (LUT), blended with the result by its Amount, then 8-bit rounding.
 
-The transform is global (the same input colour always gives the same output). It runs after sampling
+The transform is global (the same input color always gives the same output). It runs after sampling
 in the 360° view, the flat view and flat exports, and on the original pixel grid for saves. With
 Turn/Tilt/Roll the panorama is re-projected first and graded once before a single JPEG encode.
 Missing areas and the black outside the sphere are not graded. A partial panorama can be graded even
@@ -53,13 +53,13 @@ export to within 0.5 levels on average.
 Findings:
 
 - Black point, brightness, temperature and vibrance are **global**: after the best possible global
-  colour lookup the residual (1.6–1.8 levels RMS) equals the JPEG baseline between two neutral
+  color lookup the residual (1.6–1.8 levels RMS) equals the JPEG baseline between two neutral
   exports.
 - Black point −41 lifts black by 12.9 levels and fades as (1−L)² (fit residual 0.4 levels on the grey
-  curve); colourfulness unchanged, so it is applied luma-additively.
-- Brightness fits best per channel (it compresses colour in bright tones and expands it in dark ones).
+  curve); colorfulness unchanged, so it is applied luma-additively.
+- Brightness fits best per channel (it compresses color in bright tones and expands it in dark ones).
 - Temperature −7 mainly raises blue (+2 levels on mid greys) and lowers red slightly.
-- Vibrance weights muted colours strongly ((1−s)^6.3).
+- Vibrance weights muted colors strongly ((1−s)^6.3).
 - The enhance-type effect is **mostly global but partly local**: after a global lookup 3.7 levels RMS
   remain, about +2 levels in dark surroundings and −0.8 in bright ones. Its global part behaves like
   a curve on the brightest channel with a saturation boost about it (blue sky gets darker at equal
@@ -111,7 +111,7 @@ The reader is Pano360's own (`src/lut.rs`); the `.cube` crates checked on crates
 
 ## Not available yet
 
-Definition, clarity, haze reduction and colour noise reduction need local (spatial) processing and
+Definition, clarity, haze reduction and color noise reduction need local (spatial) processing and
 are not implemented.
 
 ## Presets

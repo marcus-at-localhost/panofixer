@@ -1,4 +1,4 @@
-//! Evaluate the colour grade against reference exports (developer tool).
+//! Evaluate the color grade against reference exports (developer tool).
 //!
 //!   cargo run --release --example grade_eval -- <original.jpg> <reference-dir>
 //!

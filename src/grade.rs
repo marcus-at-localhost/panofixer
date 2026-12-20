@@ -1,4 +1,4 @@
-//! Non-destructive colour grading for still JPEGs: a global per-pixel transform shared by the
+//! Non-destructive color grading for still JPEGs: a global per-pixel transform shared by the
 //! viewer, flat exports and full-resolution saves. The original pixels are never changed; a
 //! `Grade` is a small settings snapshot that is compiled into lookup tables (`Prepared`).
 //!
@@ -68,8 +68,8 @@ pub const ADJUST_FIELDS: [Field; 10] = [
     ("Contrast", "S-curve around the middle grey", |g| &mut g.contrast),
     ("Brightness", "Midtones lighter (+) or darker (−); black and white stay fixed", |g| &mut g.brightness),
     ("Black point", "+ deepens blacks (more of the darkest tones become black), − lifts them (faded look)", |g| &mut g.black_point),
-    ("Saturation", "All colours stronger (+) or weaker (−); −100 = black and white", |g| &mut g.saturation),
-    ("Vibrance", "Boosts muted colours more than already strong ones; greys stay grey", |g| &mut g.vibrance),
+    ("Saturation", "All colors stronger (+) or weaker (−); −100 = black and white", |g| &mut g.saturation),
+    ("Vibrance", "Boosts muted colors more than already strong ones; greys stay grey", |g| &mut g.vibrance),
     ("Temperature", "Cooler (−, bluer) or warmer (+, more yellow)", |g| &mut g.temperature),
     ("Tint", "Greener (−) or more magenta (+)", |g| &mut g.tint),
 ];
@@ -83,7 +83,7 @@ pub struct Preset {
 
 pub fn presets() -> [Preset; 2] {
     [
-        Preset { name: "Neutral", tip: "No colour changes", grade: Grade::default() },
+        Preset { name: "Neutral", tip: "No color changes", grade: Grade::default() },
         Preset {
             name: "Woodland backlight",
             tip: "Enhance 43 with Highlights −1, Contrast +1, Brightness +19, Black point −41, Saturation +5, Vibrance +30, \
@@ -370,7 +370,7 @@ impl Prepared {
         if i >= 255 { self.dec[255] } else { self.dec[i] + (self.dec[i + 1] - self.dec[i]) * f }
     }
 
-    /// Grade one sRGB pixel; result in 0…1 (sRGB encoded), before quantisation.
+    /// Grade one sRGB pixel; result in 0…1 (sRGB encoded), before quantization.
     #[inline]
     pub fn apply_f(&self, px: [u8; 3]) -> [f32; 3] {
         self.apply_rgb([px[0] as f32 / 255.0, px[1] as f32 / 255.0, px[2] as f32 / 255.0])
@@ -381,7 +381,7 @@ impl Prepared {
     pub fn apply_rgb(&self, mut c: [f32; 3]) -> [f32; 3] {
         let luma = |c: &[f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
 
-        // 1. Enhance: curve on the brightest channel, colours scaled with it and saturated about it.
+        // 1. Enhance: curve on the brightest channel, colors scaled with it and saturated about it.
         if let Some((curve, k)) = &self.enh {
             let v = c[0].max(c[1]).max(c[2]);
             if v > 1e-4 {
@@ -398,7 +398,7 @@ impl Prepared {
                 *x = self.encode(self.decode(*x) * g);
             }
         }
-        // 3. Luma-additive tone: every channel moves by the same amount (colourfulness kept).
+        // 3. Luma-additive tone: every channel moves by the same amount (colorfulness kept).
         if let Some(t) = &self.tone {
             let l = luma(&c);
             let d = lookup(t, l.clamp(0.0, 1.0)) - l.clamp(0.0, 1.0);
@@ -570,7 +570,7 @@ mod tests {
     }
 
     #[test]
-    fn vibrance_favours_muted_colours() {
+    fn vibrance_favors_muted_colors() {
         let p = with(|g| g.vibrance = 100.0).prepare().unwrap();
         let chroma = |c: [u8; 3]| *c.iter().max().unwrap() as f32 - *c.iter().min().unwrap() as f32;
         let muted = [120u8, 128, 140];

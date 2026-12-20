@@ -1,0 +1,18 @@
+{
+ "engines": [
+  {
+   "engine": "RawTherapee",
+   "version": "5.13",
+   "platform": "windows-x86_64",
+   "url": "https://github.com/RawTherapee/RawTherapee/releases/download/5.13/RawTherapee_5.13_win64_x86_64_release.zip",
+   "archive_bytes": 121500459,
+   "unpacked_bytes": 227315292,
+   "sha256": "ba29d23f3f12097c925bdab6d80e831a84ed3a88a81ce94606e4dcc796fa87ee",
+   "executable": "RawTherapee_5.13_win64_x86_64_release/rawtherapee-cli.exe",
+   "profile_set": "x5-rt-1",
+   "stitch_model": "x5-72mp-1",
+   "license": "GPL-3.0-or-later",
+   "source": "https://github.com/RawTherapee/RawTherapee/releases/tag/5.13"
+  }
+ ]
+}

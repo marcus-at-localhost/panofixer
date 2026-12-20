@@ -11,10 +11,13 @@ mod grade;
 mod lut;
 mod jpeg;
 mod quality;
+mod rawengine;
+mod rawjob;
 mod render;
 mod streetview;
 mod svmark;
 mod theme;
+mod x5;
 
 use eframe::egui;
 use std::path::PathBuf;
@@ -25,7 +28,116 @@ fn icon() -> egui::IconData {
     eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon-256.png")).unwrap_or_default()
 }
 
+/// `--develop <photo.dng> <out.jpg> [--engine <rawtherapee-cli.exe>] [--width N] [--cancel-after S]`: develop and stitch without
+/// the window (for testing). Writes `<out.jpg>.json` with the timings or the error.
+fn develop_cli(args: &[std::ffi::OsString]) -> i32 {
+    use std::sync::atomic::AtomicBool;
+    let (Some(dng), Some(out)) = (args.first().map(PathBuf::from), args.get(1).map(PathBuf::from)) else {
+        eprintln!("usage: pano360 --develop <photo.dng> <out.jpg> [--engine <rawtherapee-cli.exe>]");
+        return 2;
+    };
+    let engine = match args.iter().position(|a| a == "--engine").and_then(|i| args.get(i + 1)) {
+        Some(p) => rawengine::probe(std::path::Path::new(p)).map(|version| rawengine::Engine { exe: PathBuf::from(p), version, managed: false }),
+        None => rawengine::active().ok_or_else(|| "No RawTherapee engine is set up.".to_string()),
+    };
+    let width = args.iter().position(|a| a == "--width").and_then(|i| args.get(i + 1)).and_then(|v| v.to_str()?.parse().ok()).unwrap_or(x5::RAW_W);
+    let (tx, rx) = std::sync::mpsc::channel();
+    let res = engine.and_then(|e| {
+        let cancel = Arc::new(AtomicBool::new(false));
+        // `--cancel-after <seconds>`: test cancellation.
+        if let Some(secs) = args.iter().position(|a| a == "--cancel-after").and_then(|i| args.get(i + 1)).and_then(|v| v.to_str()?.parse::<u64>().ok()) {
+            let c = cancel.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_secs(secs));
+                c.store(true, std::sync::atomic::Ordering::Relaxed);
+            });
+        }
+        rawjob::spawn(dng.clone(), e, rawjob::default_profile(), width, cancel, tx, || {});
+        let mut last = String::new();
+        loop {
+            match rx.recv() {
+                Ok(rawjob::Msg::Stage(s, _)) if s != last && !s.contains(" s") => {
+                    println!("{s}");
+                    last = s;
+                }
+                Ok(rawjob::Msg::Done(r)) => break r,
+                Ok(_) => {}
+                Err(_) => break Err("The job stopped unexpectedly.".into()),
+            }
+        }
+    });
+    let report = match &res {
+        Ok(d) => {
+            let written = std::fs::write(&out, &d.jpeg).map_err(|e| e.to_string());
+            serde_json::json!({
+                "ok": written.is_ok(), "error": written.err(), "output": out, "width": d.w, "height": d.h,
+                "engine": d.info.engine, "profile": d.info.profile, "stitch": d.info.stitch, "leveled": d.info.leveled,
+                "seconds": d.info.timings.iter().map(|(k, v)| (k.to_string(), *v)).collect::<std::collections::BTreeMap<_, _>>(),
+            })
+        }
+        Err(e) => serde_json::json!({ "ok": false, "error": e }),
+    };
+    println!("{report}");
+    let mut rp = out.clone().into_os_string();
+    rp.push(".json");
+    let _ = std::fs::write(PathBuf::from(rp), serde_json::to_string_pretty(&report).unwrap_or_default());
+    if report["ok"] == true { 0 } else { 1 }
+}
+
+/// `--raw-engine status | install | use <rawtherapee-cli.exe> | rollback | off | clean`: manage the
+/// optional RAW engine without the window (for maintainers and tests).
+fn engine_cli(args: &[std::ffi::OsString]) -> i32 {
+    use std::sync::atomic::AtomicBool;
+    let cmd = args.first().and_then(|a| a.to_str()).unwrap_or("status");
+    let res: Result<String, String> = match cmd {
+        "status" => Ok(String::new()),
+        "install" => {
+            let m = rawengine::recommended();
+            let last = std::cell::RefCell::new(String::new());
+            rawengine::install(
+                &m,
+                &|p| {
+                    let t = match p {
+                        rawengine::Progress::Downloading { done, total } => format!("download {}%", done * 100 / total.max(1)),
+                        rawengine::Progress::Extracting { done, total } => format!("extract {}%", done * 100 / total.max(1)),
+                        other => format!("{other:?}"),
+                    };
+                    if *last.borrow() != t && (t.ends_with("0%") || !t.contains('%')) {
+                        println!("{t}");
+                    }
+                    *last.borrow_mut() = t;
+                },
+                &AtomicBool::new(false),
+            )
+            .map(|e| format!("installed {}", e.version))
+        }
+        "use" => match args.get(1) {
+            Some(p) => rawengine::use_external(std::path::Path::new(p)).map(|e| format!("using {}", e.exe.display())),
+            None => Err("use needs the path of rawtherapee-cli.exe".into()),
+        },
+        "rollback" => rawengine::rollback().map(|e| format!("using {} {}", e.version, e.exe.display())),
+        "off" => rawengine::deactivate().map(|_| "deactivated".into()),
+        "clean" => rawengine::remove_unused().map(|n| format!("removed {n}")),
+        other => Err(format!("unknown command {other}")),
+    };
+    let show = |e: Option<rawengine::Engine>| e.map(|e| serde_json::json!({"version": e.version, "managed": e.managed, "tested": e.tested(), "exe": e.exe}));
+    let report = serde_json::json!({
+        "ok": res.is_ok(), "result": res.as_ref().ok(), "error": res.as_ref().err(),
+        "active": show(rawengine::active()), "previous": show(rawengine::previous()),
+        "installed": rawengine::installed_versions(), "data": rawengine::data_root(),
+    });
+    println!("{report}");
+    if res.is_ok() { 0 } else { 1 }
+}
+
 fn main() -> eframe::Result {
+    let all: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
+    if all.first().map(|a| a == "--develop").unwrap_or(false) {
+        std::process::exit(develop_cli(&all[1..]));
+    }
+    if all.first().map(|a| a == "--raw-engine").unwrap_or(false) {
+        std::process::exit(engine_cli(&all[1..]));
+    }
     // Windows passes the selected files as arguments.
     // `--screenshot <file.png>` and `--self-test <file.json>` are for automated checks.
     let mut files: Vec<PathBuf> = Vec::new();

@@ -1,7 +1,7 @@
-//! Calibration helper for the colour grade (developer tool, not part of the app).
+//! Calibration helper for the color grade (developer tool, not part of the app).
 //!
 //!   cargo run --release --example grade_pairs -- chart chart.jpg
-//!       Writes a 4096 × 2048 test chart: grey ramp, grey and colour patches repeated on dark,
+//!       Writes a 4096 × 2048 test chart: grey ramp, grey and color patches repeated on dark,
 //!       mid and light surrounds, a saturation sweep and a sky-like gradient.
 //!
 //!   cargo run --release --example grade_pairs -- compare neutral.jpg graded.jpg [--preset N]
@@ -166,8 +166,8 @@ fn compare(a: &str, b: &str, preset: Option<usize>) {
         }
     }
 
-    // Spatial test: identical input colours (quantised to 4 levels per step) should map to one
-    // output colour for a global transform. Spread well above JPEG noise suggests local processing.
+    // Spatial test: identical input colors (quantized to 4 levels per step) should map to one
+    // output color for a global transform. Spread well above JPEG noise suggests local processing.
     let mut groups: std::collections::HashMap<[u8; 3], Vec<f32>> = std::collections::HashMap::new();
     for (x, y) in &pairs {
         groups.entry([x[0] / 4, x[1] / 4, x[2] / 4]).or_default().push(luma(*y));
@@ -179,7 +179,7 @@ fn compare(a: &str, b: &str, preset: Option<usize>) {
         .collect();
     let groups_used = spreads.len();
     println!(
-        "\nSame-input spread (output luma p90−p10 over {groups_used} colour groups): median {:.1}, p90 {:.1}",
+        "\nSame-input spread (output luma p90−p10 over {groups_used} color groups): median {:.1}, p90 {:.1}",
         percentile(&mut spreads, 0.5),
         percentile(&mut spreads, 0.9)
     );

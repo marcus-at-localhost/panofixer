@@ -1,4 +1,4 @@
-//! Colour lookup tables in the `.cube` format (Adobe / DaVinci Resolve): reading, applying and
+//! Color lookup tables in the `.cube` format (Adobe / DaVinci Resolve): reading, applying and
 //! writing.
 //!
 //! Supported keywords: `TITLE`, `LUT_3D_SIZE`, `LUT_1D_SIZE`, `DOMAIN_MIN`, `DOMAIN_MAX`,
@@ -107,7 +107,7 @@ impl Lut {
             }
         }
         if n1 == 0 && n3 == 0 {
-            return Err("no LUT_3D_SIZE or LUT_1D_SIZE – not a .cube colour table".into());
+            return Err("no LUT_3D_SIZE or LUT_1D_SIZE – not a .cube color table".into());
         }
         let want = n1 + n3 * n3 * n3;
         if rows.len() != want {

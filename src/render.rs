@@ -279,7 +279,7 @@ impl Pano {
     /// `dist` is the camera's distance from the sphere center (sphere radius 1):
     /// 0 = rectilinear ("dewarp"), 1 = stereographic ("tiny planet" when looking down),
     /// values in between give wide/fisheye looks, above 1 the sphere is seen from outside.
-    /// `hfov_deg` is the camera's own horizontal field of view. `grade` colours valid pixels only
+    /// `hfov_deg` is the camera's own horizontal field of view. `grade` colors valid pixels only
     /// (black outside the sphere and missing areas stay untouched).
     pub fn render_perspective(&self, w: usize, h: usize, hfov_deg: f32, dist: f32, m: &Mat3, fast: bool, grade: Option<&Prepared>) -> Vec<Color32> {
         let tx = (hfov_deg.to_radians() / 2.0).tan();

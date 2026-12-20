@@ -112,7 +112,7 @@ impl Tiff<'_> {
     }
 }
 
-fn parse_tiff(d: &[u8]) -> PhotoInfo {
+pub(crate) fn parse_tiff(d: &[u8]) -> PhotoInfo {
     let mut info = PhotoInfo::default();
     if d.len() < 8 {
         return info;
@@ -273,10 +273,145 @@ pub fn build_exif(lat: f64, lng: f64, altitude: f64, direction: f64, taken: &str
     seg
 }
 
+/// An EXIF segment payload for a newly created image (e.g. a developed RAW panorama): camera
+/// make and model, the creating software, and capture time and GPS when known.
+pub fn build_exif_for(make: &str, model: &str, software: &str, info: &PhotoInfo) -> Vec<u8> {
+    // Entries: (tag, type, count, inline value or data bytes).
+    enum V {
+        Long(u32),
+        Data(Vec<u8>),
+    }
+    fn ascii(s: &str) -> (u32, V) {
+        let mut b = s.as_bytes().to_vec();
+        b.push(0);
+        (b.len() as u32, V::Data(b))
+    }
+    fn rat(v: f64) -> [u8; 8] {
+        let n = (v.abs() * 10000.0).round() as u32;
+        let mut b = [0u8; 8];
+        b[..4].copy_from_slice(&n.to_be_bytes());
+        b[4..].copy_from_slice(&10000u32.to_be_bytes());
+        b
+    }
+    fn dms(v: f64) -> Vec<u8> {
+        let v = v.abs();
+        let d = v.floor();
+        let m = ((v - d) * 60.0).floor();
+        let s = ((v - d) * 60.0 - m) * 60.0;
+        [rat(d), rat(m), rat(s)].concat()
+    }
+    let mut ifd0: Vec<(u16, u16, u32, V)> = Vec::new();
+    for (tag, s) in [(0x010F, make), (0x0110, model), (0x0131, software)] {
+        if !s.is_empty() {
+            let (n, v) = ascii(s);
+            ifd0.push((tag, 2, n, v));
+        }
+    }
+    let mut exif: Vec<(u16, u16, u32, V)> = Vec::new();
+    if let Some(t) = &info.taken {
+        let (n, v) = ascii(&t.replacen('-', ":", 2).replace('T', " "));
+        exif.push((0x9003, 2, n, v));
+        if let Some(o) = info.offset.as_ref().filter(|o| o.len() == 6) {
+            let (n, v) = ascii(o);
+            exif.push((0x9011, 2, n, v));
+        }
+    }
+    let mut gps: Vec<(u16, u16, u32, V)> = Vec::new();
+    if let Some((lat, lng)) = info.gps {
+        gps.push((1, 2, 2, V::Data(vec![if lat < 0.0 { b'S' } else { b'N' }, 0])));
+        gps.push((2, 5, 3, V::Data(dms(lat))));
+        gps.push((3, 2, 2, V::Data(vec![if lng < 0.0 { b'W' } else { b'E' }, 0])));
+        gps.push((4, 5, 3, V::Data(dms(lng))));
+        if let Some(a) = info.altitude {
+            gps.push((5, 1, 1, V::Data(vec![(a < 0.0) as u8])));
+            gps.push((6, 5, 1, V::Data(rat(a).to_vec())));
+        }
+        if let Some(d) = info.direction {
+            gps.push((17, 5, 1, V::Data(rat(d).to_vec())));
+        }
+    }
+    // Pointers to the sub-directories are filled in once the layout is known.
+    if !exif.is_empty() {
+        ifd0.push((0x8769, 4, 1, V::Long(0)));
+    }
+    if !gps.is_empty() {
+        ifd0.push((0x8825, 4, 1, V::Long(0)));
+    }
+    let dir_len = |n: usize| (2 + n * 12 + 4) as u32;
+    let ifd0_at = 8u32;
+    let exif_at = ifd0_at + dir_len(ifd0.len());
+    let gps_at = exif_at + if exif.is_empty() { 0 } else { dir_len(exif.len()) };
+    let data_at = gps_at + if gps.is_empty() { 0 } else { dir_len(gps.len()) };
+    for e in ifd0.iter_mut() {
+        match e.0 {
+            0x8769 => e.3 = V::Long(exif_at),
+            0x8825 => e.3 = V::Long(gps_at),
+            _ => {}
+        }
+    }
+    let mut out = b"MM\0\x2a".to_vec();
+    out.extend_from_slice(&ifd0_at.to_be_bytes());
+    let mut data: Vec<u8> = Vec::new();
+    for dir in [&ifd0, &exif, &gps] {
+        if dir.is_empty() {
+            continue;
+        }
+        out.extend_from_slice(&(dir.len() as u16).to_be_bytes());
+        for (tag, typ, count, v) in dir.iter() {
+            out.extend_from_slice(&tag.to_be_bytes());
+            out.extend_from_slice(&typ.to_be_bytes());
+            out.extend_from_slice(&count.to_be_bytes());
+            match v {
+                V::Long(x) => out.extend_from_slice(&x.to_be_bytes()),
+                V::Data(b) if b.len() <= 4 => {
+                    let mut f = [0u8; 4];
+                    f[..b.len()].copy_from_slice(b);
+                    out.extend_from_slice(&f);
+                }
+                V::Data(b) => {
+                    out.extend_from_slice(&(data_at + data.len() as u32).to_be_bytes());
+                    data.extend_from_slice(b);
+                    if data.len() % 2 == 1 {
+                        data.push(0);
+                    }
+                }
+            }
+        }
+        out.extend_from_slice(&0u32.to_be_bytes());
+    }
+    out.extend_from_slice(&data);
+    let mut seg = b"Exif\0\0".to_vec();
+    seg.extend_from_slice(&out);
+    seg
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::jpeg::Segment;
+
+    #[test]
+    fn exif_for_new_images_round_trips() {
+        let info = PhotoInfo {
+            gps: Some((47.3769, -8.5417)),
+            altitude: Some(408.0),
+            direction: None,
+            taken: Some("2026-11-14T15:33:54".into()),
+            offset: Some("+01:00".into()),
+        };
+        let mut j = Jpeg { head: Vec::new(), rest: Vec::new() };
+        j.head.push(Segment { marker: 0xE1, data: build_exif_for("Arashi Vision", "Insta360 X5", "Pano360", &info) });
+        let r = read(&j, None);
+        let (lat, lng) = r.gps.unwrap();
+        assert!((lat - 47.3769).abs() < 1e-4 && (lng + 8.5417).abs() < 1e-4);
+        assert_eq!(r.taken_rfc3339().as_deref(), Some("2026-11-14T15:33:54+01:00"));
+        assert!((r.altitude.unwrap() - 408.0).abs() < 1e-3);
+        // Without date or GPS only IFD0 is written.
+        let bare = build_exif_for("A", "B", "C", &PhotoInfo::default());
+        let mut j = Jpeg { head: Vec::new(), rest: Vec::new() };
+        j.head.push(Segment { marker: 0xE1, data: bare });
+        assert_eq!(read(&j, None), PhotoInfo::default());
+    }
 
     #[test]
     fn reads_gps_direction_and_time_from_exif() {

@@ -6,7 +6,7 @@ use crate::render::{self, Level, Pano, Placement};
 use crate::streetview::{self as sv, Account, Published};
 use crate::exif::{self, PhotoInfo};
 use crate::grade::{self, Grade};
-use crate::{clip, lut, svmark};
+use crate::{clip, lut, rawengine, rawjob, svmark, x5};
 use crate::theme::{self, ACCENT, BAD, BG, BORDER, OK, TEXT, WARN, WEAK};
 use eframe::egui::{
     self, Align, Align2, Color32, ColorImage, CornerRadius, FontId, Key, Layout, Margin, Pos2, Rect, RichText, Sense,
@@ -18,6 +18,8 @@ use std::path::{Path, PathBuf};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+
+mod raw_ui;
 
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
@@ -238,6 +240,14 @@ struct Doc {
     photo: PhotoInfo,
     /// Street View photo ID stored in the file after an earlier upload.
     sv_mark: Option<svmark::Marker>,
+    /// Developed from a RAW file (`path` is the DNG); not saved anywhere yet.
+    raw: Option<RawDoc>,
+}
+
+struct RawDoc {
+    /// Full development (false = quick preview while it runs).
+    full: bool,
+    info: rawjob::Provenance,
 }
 
 impl Doc {
@@ -345,7 +355,7 @@ pub struct App {
     e_pitch: f32,
     e_roll: f32,
     meta: MetaChange,
-    /// Colour grade (non-destructive; applied to views, exports and saves).
+    /// Color grade (non-destructive; applied to views, exports and saves).
     grade: Grade,
     /// "Hold to compare": show the ungraded picture while held.
     compare: bool,
@@ -363,6 +373,14 @@ pub struct App {
     viewer_rect: Rect,
     hud: HudSeen,
     auto: Option<Auto>,
+    /// RAW development in progress (the view stays usable with its preview).
+    develop: Option<raw_ui::DevelopJob>,
+    /// "Develop RAW photos" engine setup dialog.
+    engine_dialog: Option<raw_ui::EngineDialog>,
+    /// Engine download in progress.
+    install: Option<raw_ui::Install>,
+    install_error: Option<String>,
+    settings_open: bool,
 }
 
 fn file_name(p: &Path) -> String {
@@ -376,6 +394,11 @@ fn is_jpeg(p: &Path) -> bool {
             e == "jpg" || e == "jpeg"
         })
         .unwrap_or(false)
+}
+
+/// JPEG panoramas and Insta360 X5 RAW files.
+fn is_supported(p: &Path) -> bool {
+    is_jpeg(p) || rawjob::is_dng(p)
 }
 
 fn list_jpegs(dir: &Path) -> Vec<PathBuf> {
@@ -401,6 +424,17 @@ fn load(path: PathBuf) -> Result<Doc, String> {
         .map_err(|e| format!("Could not decode the image: {e}"))?
         .to_rgb8();
     let (w, h) = img.dimensions();
+    Ok(make_doc(path, bytes.len() as u64, jpeg, img.into_raw(), w, h, None))
+}
+
+/// A document for a panorama developed from a RAW file (kept in memory until saved).
+fn doc_from_developed(dng: PathBuf, d: rawjob::Developed) -> Result<Doc, String> {
+    let jpeg = Jpeg::parse(&d.jpeg)?;
+    let raw = RawDoc { full: d.full, info: d.info };
+    Ok(make_doc(dng, d.jpeg.len() as u64, jpeg, d.rgb, d.w as u32, d.h as u32, Some(raw)))
+}
+
+fn make_doc(path: PathBuf, file_size: u64, jpeg: Jpeg, rgb: Vec<u8>, w: u32, h: u32, raw: Option<RawDoc>) -> Doc {
     let xmp = jpeg.xmp();
     let found = gpano::read(xmp.as_deref());
     let g = GPano::repaired(&found, w, h);
@@ -412,11 +446,11 @@ fn load(path: PathBuf) -> Result<Doc, String> {
         crop_w: w as f32,
         crop_h: h as f32,
     };
-    let pano = Pano::new(Level { w: w as usize, h: h as usize, rgb: img.into_raw() }, placement);
+    let pano = Pano::new(Level { w: w as usize, h: h as usize, rgb }, placement);
     let src_info = SourceInfo::read(&jpeg);
     let photo = exif::read(&jpeg, xmp.as_deref());
     let sv_mark = svmark::read(xmp.as_deref());
-    Ok(Doc { path, file_size: bytes.len() as u64, jpeg, xmp, found, pano: Arc::new(pano), w, h, src_info, photo, sv_mark })
+    Doc { path, file_size, jpeg, xmp, found, pano: Arc::new(pano), w, h, src_info, photo, sv_mark, raw }
 }
 
 struct SaveTask {
@@ -424,7 +458,7 @@ struct SaveTask {
     xmp: Option<String>,
     pano: Arc<Pano>,
     edit: Option<[f32; 3]>,
-    /// Colour grade snapshot; `None` keeps the pixels' colours.
+    /// Color grade snapshot; `None` keeps the pixels' colors.
     grade: Option<Grade>,
     meta: Option<Option<GPano>>,
     target: PathBuf,
@@ -541,10 +575,17 @@ impl App {
             viewer_rect: Rect::NOTHING,
             hud: HudSeen::default(),
             auto: auto.map(Auto::new),
+            develop: None,
+            engine_dialog: None,
+            install: None,
+            install_error: None,
+            settings_open: false,
         };
+        // Remove work folders a crash may have left behind (never touches running jobs).
+        std::thread::spawn(rawjob::cleanup_stale);
         app.sv.account = sv_account;
         app.sv.history = sv_history;
-        let files: Vec<PathBuf> = args.into_iter().filter(|p| is_jpeg(p)).collect();
+        let files: Vec<PathBuf> = args.into_iter().filter(|p| is_supported(p)).collect();
         if let Some(first) = files.first().cloned() {
             if files.len() > 1 {
                 app.list = files;
@@ -559,7 +600,7 @@ impl App {
         self.e_yaw.abs() > 1e-3 || self.e_pitch.abs() > 1e-3 || self.e_roll.abs() > 1e-3
     }
 
-    /// An effective colour grade (bypassed or all-zero grades don't count).
+    /// An effective color grade (bypassed or all-zero grades don't count).
     fn has_grade(&self) -> bool {
         !self.grade.is_identity()
     }
@@ -575,11 +616,17 @@ impl App {
     }
 
     fn dirty(&self) -> bool {
-        self.doc.is_some() && (self.has_pixel_edit() || self.meta != MetaChange::Keep)
+        // A panorama developed from RAW exists only in memory until it is saved.
+        self.doc.as_ref().map(|d| d.raw.is_some()).unwrap_or(false)
+            || (self.doc.is_some() && (self.has_pixel_edit() || self.meta != MetaChange::Keep))
     }
 
     fn busy(&self) -> bool {
-        self.job.is_some()
+        self.job.is_some() || self.develop.is_some()
+    }
+
+    fn is_raw_doc(&self) -> bool {
+        self.doc.as_ref().map(|d| d.raw.is_some()).unwrap_or(false)
     }
 
     fn edit_matrix(&self) -> render::Mat3 {
@@ -851,7 +898,10 @@ impl App {
         match action {
             Action::Open(p) => self.start_load(ctx, p),
             Action::OpenDialog => {
-                let mut dlg = rfd::FileDialog::new().add_filter("JPEG images", &["jpg", "jpeg", "JPG", "JPEG"]);
+                let mut dlg = rfd::FileDialog::new()
+                    .add_filter("Panoramas (JPEG, Insta360 X5 DNG)", &["jpg", "jpeg", "JPG", "JPEG", "dng", "DNG"])
+                    .add_filter("JPEG images", &["jpg", "jpeg", "JPG", "JPEG"])
+                    .add_filter("Insta360 X5 RAW (DNG)", &["dng", "DNG"]);
                 let dir = self
                     .doc
                     .as_ref()
@@ -873,6 +923,10 @@ impl App {
     }
 
     fn start_load(&mut self, ctx: &egui::Context, path: PathBuf) {
+        if rawjob::is_dng(&path) {
+            self.open_dng(ctx, path);
+            return;
+        }
         let (tx, rx) = channel();
         let c = ctx.clone();
         self.job_label = format!("Opening {}…", file_name(&path));
@@ -934,6 +988,12 @@ impl App {
     }
 
     fn start_save(&mut self, ctx: &egui::Context, target: PathBuf) {
+        if rawjob::is_dng(&target) {
+            // Never write into a RAW file.
+            self.after_save = None;
+            self.toast(ctx, format!("{} Save the developed panorama as a JPEG – the DNG is never changed.", ic::WARNING_CIRCLE), true);
+            return;
+        }
         let turn = self.effective_turn();
         let Some(doc) = &self.doc else { return };
         let geometry = self.has_geometry_edit();
@@ -986,12 +1046,15 @@ impl App {
     fn save_as(&mut self, ctx: &egui::Context) {
         let Some(doc) = &self.doc else { return };
         let stem = doc.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let mut dlg = rfd::FileDialog::new().add_filter("JPEG image", &["jpg"]).set_file_name(format!("{stem}_360.jpg"));
+        let name = if doc.raw.is_some() { format!("{stem}-{}.jpg", rawjob::default_profile().name) } else { format!("{stem}_360.jpg") };
+        let mut dlg = rfd::FileDialog::new().add_filter("JPEG image", &["jpg"]).set_file_name(name);
         if let Some(dir) = doc.path.parent() {
             dlg = dlg.set_directory(dir);
         }
         if let Some(p) = dlg.save_file() {
             self.start_save(ctx, p);
+        } else {
+            self.after_save = None;
         }
     }
 
@@ -1053,7 +1116,7 @@ impl App {
                 let rgb: Vec<u8> = px.iter().flat_map(|c| [c.r(), c.g(), c.b()]).collect();
                 let buf = quality::encode(&rgb, w as usize, h as usize, &choice, &src_info)?;
                 let mut out = Jpeg::parse(&buf)?;
-                // Keep camera, date, GPS (EXIF) and the colour profile; leave out the 360° XMP.
+                // Keep camera, date, GPS (EXIF) and the color profile; leave out the 360° XMP.
                 out.copy_exif_and_icc_from(&src_jpeg);
                 write_atomic(&target, &out.to_bytes())?;
                 Ok(target)
@@ -1098,7 +1161,14 @@ impl App {
                         let same = self.doc.as_ref().map(|d| d.path == path).unwrap_or(false);
                         self.toast(ctx, format!("{} Saved {}", ic::CHECK_CIRCLE, file_name(&path)), false);
                         let after = self.after_save.take();
-                        if same {
+                        if self.is_raw_doc() && is_jpeg(&path) {
+                            // The developed panorama now exists as a file: continue with it.
+                            self.reset_edits();
+                            match after {
+                                Some(a) => self.perform(ctx, a),
+                                None => self.start_load(ctx, path),
+                            }
+                        } else if same {
                             self.reset_edits();
                             match after {
                                 Some(a) => self.perform(ctx, a),
@@ -1130,7 +1200,7 @@ impl App {
 
     fn handle_global_input(&mut self, ctx: &egui::Context) {
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).collect());
-        if let Some(p) = dropped.into_iter().find(|p| is_jpeg(p)) {
+        if let Some(p) = dropped.into_iter().find(|p| is_supported(p)) {
             self.request(ctx, Action::Open(p));
         }
 
@@ -1143,7 +1213,14 @@ impl App {
             }
         }
 
-        if ctx.egui_wants_keyboard_input() || self.confirm.is_some() || self.export.is_some() || self.sv.setup.is_some() || self.sv.confirm {
+        if ctx.egui_wants_keyboard_input()
+            || self.confirm.is_some()
+            || self.export.is_some()
+            || self.sv.setup.is_some()
+            || self.sv.confirm
+            || self.engine_dialog.is_some()
+            || self.settings_open
+        {
             return;
         }
         let (cmd, keys) = ctx.input(|i| {
@@ -1176,7 +1253,9 @@ impl App {
         if cmd && o {
             self.request(ctx, Action::OpenDialog);
         } else if cmd && s && self.dirty() && !self.busy() {
-            if let Some(p) = self.doc.as_ref().map(|d| d.path.clone()) {
+            if self.is_raw_doc() {
+                self.save_as(ctx);
+            } else if let Some(p) = self.doc.as_ref().map(|d| d.path.clone()) {
                 self.start_save(ctx, p);
             }
         } else if cmd && (y || (z && shift)) && !self.busy() {
@@ -1283,6 +1362,9 @@ impl App {
                 if theme::tool_toggle(ui, true, ic::SIDEBAR_SIMPLE, self.settings.show_panel, panel_tip).clicked() {
                     self.settings.show_panel = !self.settings.show_panel;
                 }
+                if theme::icon_button(ui, true, ic::GEAR_SIX, "Settings (RAW processing)").clicked() {
+                    self.settings_open = true;
+                }
                 ui.add_space(4.0);
                 if theme::bar_button(ui, has && !self.busy(), &format!("{}  Export", ic::EXPORT))
                     .on_hover_text("Export the current view as a flat photo, or the 360° image as a copy (Ctrl+E)")
@@ -1344,7 +1426,7 @@ impl App {
                 }
                 hint(ui, ic::KEYBOARD, "1–4 lens · F flat · G guides · PgUp/PgDn browse");
             } else {
-                hint(ui, ic::INFO, "Open or drop a 360° JPEG to start");
+                hint(ui, ic::INFO, "Open or drop a 360° JPEG or an Insta360 X5 DNG to start");
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(8.0);
@@ -1372,7 +1454,7 @@ impl App {
             egui::Frame::new().inner_margin(Margin::same(14)).show(ui, |ui| {
                 theme::card(ui, ic::INFO, "How it works", |_| {}, |ui| {
                     theme::hint(ui, "1. Open a 360° JPEG or drag it into this window.");
-                    theme::hint(ui, "2. Add or repair the 360° tags so viewers recognise it.");
+                    theme::hint(ui, "2. Add or repair the 360° tags so viewers recognize it.");
                     theme::hint(ui, "3. Set the starting view, or turn and level the image.");
                     theme::hint(ui, "4. Save. Your other metadata (tags, ratings, GPS) is kept.");
                 });
@@ -1416,12 +1498,15 @@ impl App {
                     changes.push("level");
                 }
                 if self.has_grade() {
-                    changes.push("colour");
+                    changes.push("color");
                 }
 
                 // Which of the two save modes applies.
+                let raw = self.is_raw_doc();
                 ui.horizontal(|ui| {
-                    if !dirty {
+                    if raw {
+                        theme::badge(ui, ic::APERTURE, "Developed from RAW", ACCENT);
+                    } else if !dirty {
                         theme::hint(ui, &format!("{} No changes", ic::CHECK));
                     } else if pixel {
                         theme::badge(ui, ic::IMAGE, "Re-encodes image", WARN);
@@ -1448,7 +1533,16 @@ impl App {
                         });
                     }
                 });
-                if dirty {
+                if raw {
+                    if !changes.is_empty() {
+                        let t = format!("{} {}", ic::PENCIL_SIMPLE, capitalize(&changes.join(", ")));
+                        ui.label(RichText::new(t).size(12.5).color(TEXT));
+                    }
+                    theme::hint(ui, "New panorama, not saved yet. Saving writes a new JPEG next to the DNG; the DNG is never changed.");
+                    if pixel {
+                        self.quality_controls(ui);
+                    }
+                } else if dirty {
                     let t = format!("{} {}", ic::PENCIL_SIMPLE, capitalize(&changes.join(", ")));
                     ui.label(RichText::new(t).size(12.5).color(TEXT));
                     if pixel {
@@ -1459,6 +1553,17 @@ impl App {
                     }
                 }
                 let full = ui.available_width();
+                if self.is_raw_doc() {
+                    let ready = self.doc.as_ref().and_then(|d| d.raw.as_ref()).map(|r| r.full).unwrap_or(false);
+                    let label = format!("{}  Save as JPEG…", ic::FLOPPY_DISK);
+                    if theme::primary(ui, ready && !busy, label, full)
+                        .on_hover_text("Write the developed panorama (with your edits) as a new JPEG next to the DNG (Ctrl+S)")
+                        .clicked()
+                    {
+                        self.save_as(&ctx);
+                    }
+                    return;
+                }
                 let (label, tip) = if !dirty {
                     (format!("{}  Save", ic::FLOPPY_DISK), "Nothing to save yet")
                 } else if pixel {
@@ -1510,6 +1615,9 @@ impl App {
                                 .on_hover_text("Not 2:1 – treated as a partial panorama (top and bottom missing).");
                         }
                     });
+                    if let Some(raw) = self.doc.as_ref().and_then(|d| d.raw.as_ref()) {
+                        App::raw_info(ui, raw);
+                    }
                 });
                 self.settings.folds.file = open;
 
@@ -1974,7 +2082,7 @@ impl App {
                             }
                         });
                         if mark.is_some() {
-                            theme::hint(ui, "The ID is stored in the photo's metadata, so Pano360 recognises it even after renaming or moving.");
+                            theme::hint(ui, "The ID is stored in the photo's metadata, so Pano360 recognizes it even after renaming or moving.");
                         }
                     }
                     if fresh.is_some() {
@@ -2198,7 +2306,7 @@ impl App {
                     MetaChange::Remove => theme::hint(ui, "All GPano tags will be removed when you save."),
                     MetaChange::Keep => {
                         if problems.is_empty() {
-                            theme::hint(ui, "All required GPano tags are present and match the image. 360° viewers will recognise it.");
+                            theme::hint(ui, "All required GPano tags are present and match the image. 360° viewers will recognize it.");
                         } else {
                             let dot = if status == Status::Missing { BAD } else { WARN };
                             for p in problems {
@@ -2306,7 +2414,7 @@ impl App {
         self.settings.folds.start = open;
     }
 
-    /// Colour: presets, Enhance (one-slider boost) and Adjust (manual), each with its own bypass.
+    /// Color: presets, Enhance (one-slider boost) and Adjust (manual), each with its own bypass.
     fn color_card(&mut self, ui: &mut Ui) {
         self.hud.color_card = true;
         let now = ui.ctx().input(|i| i.time);
@@ -2350,7 +2458,7 @@ impl App {
                 };
 
                 let can = self.grade.enhance.abs() > 1e-3;
-                if group(ui, &mut self.grade.enhance_on, "Enhance", "One slider: lifts shadows, softens highlights and adds vibrance to muted colours. Untick to bypass.", can) {
+                if group(ui, &mut self.grade.enhance_on, "Enhance", "One slider: lifts shadows, softens highlights and adds vibrance to muted colors. Untick to bypass.", can) {
                     self.grade.enhance = 0.0;
                 }
                 let on = self.grade.enhance_on;
@@ -2375,7 +2483,7 @@ impl App {
                     ui,
                     &mut self.grade.look_on,
                     "Look (LUT)",
-                    "A colour look from a .cube file (3D LUT, e.g. from DaVinci Resolve, Premiere or Photoshop), applied after                      Enhance and Adjust. Values are treated as sRGB. Untick to bypass.",
+                    "A color look from a .cube file (3D LUT, e.g. from DaVinci Resolve, Premiere or Photoshop), applied after                      Enhance and Adjust. Values are treated as sRGB. Untick to bypass.",
                     can,
                 ) {
                     self.grade.look = None;
@@ -2411,7 +2519,7 @@ impl App {
                 let b = egui::Button::new(RichText::new(format!("{}  Hold to compare with the original", ic::EYE)).size(13.0))
                     .min_size(Vec2::new(full, 30.0))
                     .sense(Sense::click_and_drag());
-                let r = ui.add_enabled(active, b).on_hover_text("Press and hold to see the picture without colour changes");
+                let r = ui.add_enabled(active, b).on_hover_text("Press and hold to see the picture without color changes");
                 compare = active && r.is_pointer_button_down_on();
             },
         );
@@ -2554,7 +2662,7 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.radio_value(&mut self.settings.same_as_original, true, RichText::new("Same as original").size(13.0))
                         .on_hover_text(
-                            "Reuses the original's own compression tables and colour sampling, \
+                            "Reuses the original's own compression tables and color sampling, \
                              so quality and file size stay as close to the original as possible.",
                         );
                     theme::hint(ui, &orig);
@@ -2574,8 +2682,8 @@ impl App {
                 });
             });
             if !self.settings.same_as_original && src.components != 1 {
-                ui.checkbox(&mut self.settings.full_color, RichText::new("Full colour detail (4:4:4)").size(12.5))
-                    .on_hover_text("Keep colour at full resolution. Off uses 4:2:0, which makes smaller files.");
+                ui.checkbox(&mut self.settings.full_color, RichText::new("Full color detail (4:4:4)").size(12.5))
+                    .on_hover_text("Keep color at full resolution. Off uses 4:2:0, which makes smaller files.");
             }
             if let Some(q) = src.quality {
                 if !self.settings.same_as_original && self.settings.quality < q {
@@ -2754,8 +2862,11 @@ impl App {
             painter.text(r.center() + Vec2::new(0.0, 22.0), Align2::CENTER_CENTER, "Drop to open", FontId::proportional(18.0), TEXT);
         }
 
+        if self.develop.is_some() {
+            self.develop_card(ui, rect);
+        }
         // Busy overlay with a spinning arc.
-        if self.busy() {
+        if self.job.is_some() {
             if self.doc.is_some() {
                 painter.rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(120));
             }
@@ -2816,7 +2927,7 @@ impl App {
         ui.add_space(4.0);
         ui.label(RichText::new("Open a 360° panorama").size(22.0).strong().color(TEXT));
         ui.label(
-            RichText::new("Drop a JPEG here or choose one. View it in 360°, fix its 360° tags, recenter and level it.")
+            RichText::new("Drop a JPEG or an Insta360 X5 DNG here, or choose one. View it in 360°, fix its 360° tags, recenter and level it.")
                 .size(13.5)
                 .color(WEAK),
         );
@@ -3087,7 +3198,7 @@ impl App {
                     Some(i) => LENSES[i].name.to_string(),
                     None => format!("field of view {:.0}°, distortion {:.2}", self.fov, self.dist),
                 };
-                theme::hint(ui, &format!("{} Lens: {lens}. Keeps EXIF (camera, date, GPS) and the colour profile; no 360° tags.", ic::INFO));
+                theme::hint(ui, &format!("{} Lens: {lens}. Keeps EXIF (camera, date, GPS) and the color profile; no 360° tags.", ic::INFO));
             }
 
             let name_ok = !d.name.trim().is_empty() && !d.name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|']);
@@ -3165,7 +3276,9 @@ impl App {
             Some(0) => {
                 self.confirm = None;
                 self.after_save = Some(action);
-                if let Some(p) = self.doc.as_ref().map(|d| d.path.clone()) {
+                if self.is_raw_doc() {
+                    self.save_as(ctx);
+                } else if let Some(p) = self.doc.as_ref().map(|d| d.path.clone()) {
                     self.start_save(ctx, p);
                 }
             }
@@ -3189,6 +3302,12 @@ impl App {
             self.last_title = title;
         }
     }
+}
+
+/// SHA-256 of a file as hex (empty if it can't be read).
+fn sha256_file(p: &Path) -> String {
+    use sha2::{Digest, Sha256};
+    std::fs::read(p).map(|b| Sha256::digest(&b).iter().map(|x| format!("{x:02x}")).collect()).unwrap_or_default()
 }
 
 /// Add ".jpg" unless the name already ends in .jpg / .jpeg.
@@ -3231,7 +3350,7 @@ fn angle_row(ui: &mut Ui, icon: &str, label: &str, value: &mut f32, max: f32, en
     changed
 }
 
-/// One colour slider: label, slider with signed value, right-click copy/paste, reset.
+/// One color slider: label, slider with signed value, right-click copy/paste, reset.
 fn grade_row(ui: &mut Ui, label: &str, tip: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>, enabled: bool) -> bool {
     let mut changed = false;
     ui.add_enabled_ui(enabled, |ui| {
@@ -3347,10 +3466,12 @@ impl App {
         a.frame += 1;
         a.phase_frame += 1;
         ctx.request_repaint();
-        let ready = self.doc.is_some() && self.job.is_none();
+        let ready = self.doc.is_some() && self.job.is_none() && self.develop.is_none();
+        // RAW development takes a while: allow up to five minutes before giving up.
+        let limit = if self.develop.is_some() { 30_000 } else { 900 };
         match a.kind.clone() {
             auto::Kind::Screenshot(path) => {
-                if !a.shot_requested && ((ready && a.frame >= 120) || a.frame >= 900) {
+                if !a.shot_requested && ((ready && a.frame >= 120) || a.frame >= limit) {
                     a.request_screenshot(ctx, path);
                 } else if a.shot_requested && a.shot_finished() && !a.finished {
                     if let Some(e) = a.shot_error.lock().unwrap().take() {
@@ -3362,7 +3483,8 @@ impl App {
             auto::Kind::SelfTest(path) => {
                 if !a.finished {
                     self.self_test_step(ctx, &mut a);
-                    if a.frame > 3000 && !a.finished {
+                    let limit = if a.phase >= 19 { 40_000 } else { 3000 };
+                    if a.frame > limit && !a.finished {
                         a.record("timeout", false, format!("stopped in phase {} after {} frames", a.phase, a.frame));
                         a.finished = true;
                     }
@@ -3624,7 +3746,7 @@ impl App {
                             if var < 100.0 {
                                 return Err("exported picture is blank".into());
                             }
-                            // The center of a tiny planet looks straight down: the ground colour of the demo.
+                            // The center of a tiny planet looks straight down: the ground color of the demo.
                             let c = (320 * 640 + 320) * 3;
                             let (r, g, b) = (px[c] as i32, px[c + 1] as i32, px[c + 2] as i32);
                             let ground = |x: usize, y: usize| {
@@ -3703,9 +3825,9 @@ impl App {
                         let flagged = self.sv_checks().iter().any(|c| c.0 == Check::Warn && c.1 == "Already on Street View");
                         self.doc = orig;
                         if !flagged {
-                            return Err("published photo not recognised from its metadata".into());
+                            return Err("published photo not recognized from its metadata".into());
                         }
-                        Ok(format!("GPS {lat:.4}, {lng:.4}, heading and date read; blocks on missing tags and unsaved changes; no upload without sign-in; Street View ID saved into the file losslessly and recognised"))
+                        Ok(format!("GPS {lat:.4}, {lng:.4}, heading and date read; blocks on missing tags and unsaved changes; no upload without sign-in; Street View ID saved into the file losslessly and recognized"))
                     })();
                     a.record("street view checks", sv_res.is_ok(), sv_res.unwrap_or_else(|e| e));
                     self.settings = Settings::default();
@@ -3783,7 +3905,7 @@ impl App {
                         ),
                     );
                     self.clear_history();
-                    // Colour grade: woodland preset, saved as a copy and compared with the preview transform.
+                    // Color grade: woodland preset, saved as a copy and compared with the preview transform.
                     let preset = grade::presets()[1].grade;
                     let mut bypassed = preset;
                     bypassed.enhance_on = false;
@@ -3821,7 +3943,7 @@ impl App {
                             let samples = n.div_ceil(7) as f64 * 3.0;
                             let mean = diff as f64 / samples;
                             if mean > 4.0 {
-                                return Err(format!("saved colours differ from the preview transform by {mean:.1} on average"));
+                                return Err(format!("saved colors differ from the preview transform by {mean:.1} on average"));
                             }
                             if l_out <= l_in {
                                 return Err("preset did not brighten the picture".into());
@@ -3866,6 +3988,88 @@ impl App {
                     a.record("color lut", res.is_ok(), res.unwrap_or_else(|e| e));
                     self.reset_edits();
                     self.clear_history();
+                    // Optional: a real X5 DNG with the configured RAW engine.
+                    match std::env::var_os("PANO360_SELFTEST_DNG").map(PathBuf::from).filter(|p| p.is_file()) {
+                        Some(p) => {
+                            a.raw = Some((p, String::new(), false));
+                            a.next_phase();
+                        }
+                        None => a.finished = true,
+                    }
+                }
+            }
+            19 => {
+                let Some((p, _, _)) = a.raw.clone() else { a.finished = true; return };
+                let hash = sha256_file(&p);
+                a.raw = Some((p.clone(), hash, false));
+                self.request(ctx, Action::Open(p));
+                if self.develop.is_none() {
+                    a.record("raw dng", false, format!("development did not start: {}", self.load_error.clone().unwrap_or_default()));
+                    a.finished = true;
+                } else {
+                    a.next_phase();
+                }
+            }
+            20 => {
+                let preview = self.doc.as_ref().and_then(|d| d.raw.as_ref()).map(|r| !r.full).unwrap_or(false);
+                if let Some(r) = a.raw.as_mut() {
+                    r.2 |= preview && self.develop.is_some();
+                }
+                if self.develop.is_none() {
+                    let ok = self.doc.as_ref().map(|d| d.raw.as_ref().map(|r| r.full).unwrap_or(false) && d.w == x5::RAW_W as u32).unwrap_or(false);
+                    if !ok {
+                        a.record("raw dng", false, format!("no developed panorama: {}", self.load_error.clone().unwrap_or_default()));
+                        a.finished = true;
+                    } else {
+                        let _ = std::fs::create_dir_all(&work);
+                        self.last_save = None;
+                        self.start_save(ctx, work.join("selftest-raw-natural.jpg"));
+                        a.next_phase();
+                    }
+                }
+            }
+            21 => {
+                if self.job.is_none() && self.last_save.is_some() {
+                    let (dng, hash, saw_preview) = a.raw.clone().unwrap_or_default();
+                    let res = match self.last_save.clone() {
+                        Some(Ok(out)) => (|| -> Result<String, String> {
+                            let bytes = std::fs::read(&out).map_err(|e| e.to_string())?;
+                            let j = Jpeg::parse(&bytes)?;
+                            let img = image::load_from_memory(&bytes).map_err(|e| e.to_string())?;
+                            if (img.width(), img.height()) != (x5::RAW_W as u32, x5::RAW_H as u32) {
+                                return Err(format!("saved {} × {}", img.width(), img.height()));
+                            }
+                            let g = gpano::read(j.xmp().as_deref());
+                            if !GPano::repaired(&g, img.width(), img.height()).is_full_sphere() || g.projection.as_deref() != Some("equirectangular") {
+                                return Err("saved file lacks full-sphere 360° tags".into());
+                            }
+                            let exif_ok = j.head.iter().any(|s| s.marker == 0xE1 && s.data.starts_with(b"Exif") && s.data.windows(11).any(|w| w == b"Insta360 X5"));
+                            if !exif_ok {
+                                return Err("saved file lacks the camera EXIF".into());
+                            }
+                            if sha256_file(&dng) != hash {
+                                return Err("the DNG changed".into());
+                            }
+                            let leftovers = std::fs::read_dir(rawjob::jobs_dir())
+                                .map(|rd| rd.flatten().filter(|e| e.file_name().to_string_lossy().starts_with(&format!("{}-", std::process::id()))).count())
+                                .unwrap_or(0);
+                            if leftovers > 0 {
+                                return Err(format!("{leftovers} work folder(s) left behind"));
+                            }
+                            if !saw_preview {
+                                return Err("no quick preview was shown during development".into());
+                            }
+                            Ok(format!(
+                                "{} developed (quick preview first), saved as {} × {} JPEG with 360° tags and camera EXIF; DNG unchanged, work folder removed",
+                                file_name(&dng),
+                                img.width(),
+                                img.height()
+                            ))
+                        })(),
+                        Some(Err(e)) => Err(e),
+                        None => Err("no result".into()),
+                    };
+                    a.record("raw dng", res.is_ok(), res.unwrap_or_else(|e| e));
                     a.finished = true;
                 }
             }
@@ -3911,6 +4115,8 @@ impl eframe::App for App {
         }
         self.hud = HudSeen::default();
         self.poll_job(&ctx);
+        self.poll_develop(&ctx);
+        self.poll_install(&ctx);
         self.sv_poll(&ctx);
         self.track_history(&ctx);
         self.handle_global_input(&ctx);
@@ -3931,8 +4137,15 @@ impl eframe::App for App {
         self.sv_setup_dialog(&ctx);
         self.sv_confirm_dialog(&ctx);
         self.confirm_dialog(&ctx);
+        self.engine_dialog(&ctx);
+        self.settings_dialog(&ctx);
         self.update_title(&ctx);
         self.auto_tick(&ctx);
+    }
+
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        // Stop RawTherapee and remove the work folder before the process ends.
+        self.finish_develop_on_exit();
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

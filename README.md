@@ -89,6 +89,18 @@ Amount slider, and **Save as .cube…** exports the whole grade for other apps. 
 available yet. Details, processing order and a calibration tool:
 [docs/GRADING.md](docs/GRADING.md).
 
+## Insta360 X5 RAW photos (DNG)
+
+Drop an X5 `.dng` into the window and Pano360 develops and stitches it into a full 11904 × 5952 panorama: a quick
+preview appears first, the full image about 20–30 seconds later, then every editor feature works as with a JPEG.
+**Save as JPEG…** writes `<name>-Natural.jpg` with 360° tags and the camera's date and GPS; the DNG is never changed.
+
+Developing uses [RawTherapee](https://rawtherapee.com) (free, open source, GPL-3.0), which is not included. The first
+DNG asks once: **Download & enable** fetches the tested version from the official release and checks its SHA-256
+checksum (no admin rights), or point Pano360 to an existing installation. Everything runs on your PC; JPEG users never
+need it. The look is RawTherapee "Natural" with no extra sliders; stitching is Pano360's own (not Insta360's).
+Settings (gear icon) shows the engine and lets you switch back or remove it. Details: [docs/RAW.md](docs/RAW.md).
+
 ## Publish to Google Street View
 
 Photos with GPS can be published to Google Maps from the **Street View** section of the side panel. It lists what
@@ -189,7 +201,7 @@ show it too (GNU toolchain only; with MSVC the window icon still works).
 
 ## Limits
 
-- JPEG only (that's where the GPano XMP lives for most viewers and sites).
+- JPEG panoramas, plus Insta360 X5 DNG files when RawTherapee is set up. Other RAW cameras are not supported.
 - After Tilt or Roll, the embedded EXIF thumbnail can still show the old framing.
 - Tilt/Roll need a full 360 × 180° image. Partial panoramas can be viewed and tagged, and turned when they cover
   the full 360° horizontally.

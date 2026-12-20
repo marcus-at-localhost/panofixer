@@ -58,7 +58,7 @@ editing and saving. There is no external original to measure: every value comes 
 | Compass heading after a turn | PoseHeadingDegrees + turn (or InitialViewHeading − turn if there is no pose) | `App::start_save` |
 | Starting view written | heading and tilt as whole degrees, zoom rounded to 0.1° | `GPano::attributes` in src/gpano.rs |
 
-## Colour grade
+## Color grade
 
 | Value | Number | Source |
 | --- | --- | --- |
@@ -77,16 +77,32 @@ editing and saving. There is no external original to measure: every value comes 
 
 Full description: docs/GRADING.md.
 
+## RAW photos (Insta360 X5 DNG)
+
+| Value | Number | Source |
+| --- | --- | --- |
+| Accepted RAW | Insta360 X5, 11904 × 5952, 16-bit uncompressed, CFA `[1,2,0,1]` | `x5::quick_check` |
+| Engine | RawTherapee 5.13 (pinned, SHA-256 checked), optional | `assets/raw/engines.json` |
+| Look | Natural (`x5-natural.pp3`, profile set `x5-rt-1`), no sliders | `rawjob::PROFILES` |
+| Quick preview | 2048 px wide from 2 × 2 binned sensor data | `rawjob::PREVIEW_W`, `x5::preview_source` |
+| Full output | 11904 × 5952, JPEG quality 95, 4:4:4, GPano full sphere | `rawjob::OUTPUT_QUALITY`, `rawjob::output_jpeg` |
+| Stitch model | `x5-72mp-1`, seam blend `clip(0.5 + 12·z)` | `x5::STITCH_MODEL`, `x5::stitch` |
+| Leveling | gravity records in the DNG trailer (median) | `x5::Geometry::from_trailer` |
+| Time (test PC) | develop 16–27 s, stitch 1.4 s, encode 3.2 s | measured, `--develop` |
+| Default file name | `<name>-Natural.jpg` next to the DNG | `App::save_as` |
+
+Full description: docs/RAW.md.
+
 ## Saving – two modes
 
 | Value | Number | Source |
 | --- | --- | --- |
 | Metadata only (tags, starting view) | lossless: image data copied byte for byte | `save` in src/app.rs, `Jpeg::set_xmp` |
 | Pixel edits (turn, tilt, roll) | image encoded again, all metadata segments kept | `save`, `Jpeg::with_new_image_data` |
-| Default quality mode | "Same as original": reuse its quantization tables, colour sampling and baseline/progressive | `Settings::default`, `quality::encode` |
+| Default quality mode | "Same as original": reuse its quantization tables, color sampling and baseline/progressive | `Settings::default`, `quality::encode` |
 | Custom quality | default 92, range 50–100 | `Settings::default`, `App::quality_controls` |
-| Custom colour detail | 4:4:4 on by default, off = 4:2:0 | `Settings::default` |
-| Huffman tables | optimised (smaller file, no quality cost) | `quality::encode` |
+| Custom color detail | 4:4:4 on by default, off = 4:2:0 | `Settings::default` |
+| Huffman tables | optimized (smaller file, no quality cost) | `quality::encode` |
 | Quality estimate shown | closest libjpeg 1–100 scale for the file's tables | `quality::estimate_quality` |
 | Backup | `name.jpg.bak` before the first overwrite, on by default, never replaced | `save` |
 | Largest XMP packet | 65 533 bytes; padding is trimmed first if needed | `Jpeg::set_xmp` in src/jpeg.rs |
