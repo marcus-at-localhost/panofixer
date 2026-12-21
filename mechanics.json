@@ -782,7 +782,7 @@
   {
    "name": "fill context margin range",
    "group": "retouch",
-   "value": [4, 15],
+   "value": "4-15",
    "unit": "deg",
    "source": "src/retouch.rs CONTEXT_MIN_DEG/CONTEXT_EXTRA_MAX_DEG"
   },
