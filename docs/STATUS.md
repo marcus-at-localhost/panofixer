@@ -1,0 +1,101 @@
+# Status
+
+_Last updated: 2026-12-21, after committing the documentation handover. Update this file after every
+completed task._
+
+## Snapshot
+
+- **Version:** 0.6.0 (released 2026-12-21; `CHANGELOG.md` has an empty Unreleased section).
+- **Code state:** clean `main`; documentation handover committed on top of the 0.6.0 release, no
+  behavior change.
+- **Verification (2026-12-21, Windows x64 GNU toolchain):**
+  - `cargo test`: 102 tests, 101 passed, 0 failed, 1 ignored (`grade_8k_benchmark`, a manual benchmark).
+  - `cargo build --release`: succeeds; `dist/pano360.exe` rebuilt from the current source.
+  - `--screenshot` and `--self-test`: both pass on the generated demo panorama; all self-test steps green.
+  - `mechanics.json`: 110 values, 0 estimated; runtime behavior is not measured against them automatically.
+
+## Working functionality
+
+All items below are implemented, covered by tests and/or the self-test, and shipped in 0.6.0.
+
+- **JPEG panorama viewer:** 360° view with drag/arrow look, wheel/`+`/`-` zoom, inertia, image
+  pyramid, flat view, four lens presets (Dewarp, Wide, Fisheye, Tiny planet) plus free field of view
+  and distortion, rotation, aspect frames, horizon guides, full screen, foldable side panel.
+- **360° metadata:** GPano repair and editing, touching only GPano tags; EXIF, other XMP, ICC and
+  image data stay untouched; status/problems list; optional `.bak` backup; atomic save.
+- **Starting view (lossless):** "Use current view" writes the GPano initial-view tags without
+  touching pixels; the card offers preview and clear and shows the stored values. Individual tags
+  (including `PoseHeadingDegrees`) are edited under "All tags" in the 360° metadata card.
+- **Recenter & level (pixels change):** Turn (column shift, wrap-around), Tilt/Roll (sphere
+  re-projection), "Center on current view", compass heading updated after a turn. Two save modes
+  stay distinct: lossless metadata-only vs re-encode with "Same as original" or custom JPEG quality.
+- **Export:** flat photo of the framed view (up to 8000 px, quality 50–100, EXIF + ICC, no 360°
+  tags) or 360° copy; "Sharpest" = one panorama pixel per photo pixel.
+- **Color:** presets, Enhance, Adjust sliders with bypass/reset, hold-to-compare, Look (`.cube` LUT)
+  and grade export as 33³ `.cube`. Identity grade keeps the lossless save path.
+- **Undo/redo:** 100 steps, one per drag or typed value, includes tags, starting view, geometry edits,
+  grade, look and Balanced. Clipboard menus with the Windows clipboard in all inputs.
+- **RAW (DNG):** Insta360 ONE X2 and X5 photos developed via optional RawTherapee 5.13 (pinned,
+  checksum-verified download or existing install), stitched by Pano360, quick preview, progress and
+  Cancel, Natural/Embedded/Soft/Vivid profiles, Balanced color rendering, profile switching with
+  previous development kept for instant compare, save as new JPEG.
+- **INSP (ONE X2 360° photos):** parsed, decoded and stitched without a RAW engine; save as new
+  JPEG; source never changed.
+- **Optional optical-flow seam alignment:** off by default, local safeguard, applies to the next
+  supported DNG/INSP opened.
+- **Google Street View publishing:** checks, confirmation, OAuth via the person's own Google Cloud
+  desktop client, upload, and a lossless XMP marker in the photo; history fallback file.
+- **Windows integration:** files as arguments ("Open With", drag many files), Page Up/Down browsing
+  within the same file type, window icon embedded in the exe, native file dialogs.
+- **CLI and automation:** `--develop`, `--stitch` (single file or `--check` scan), `--raw-engine`,
+  `--screenshot`, `--self-test`; exclusive output creation; JSON reports.
+- **Release tooling:** `publish.ps1` / `publish.cmd`, GitHub Actions release workflow, changelog
+  notes script, `build-release.cmd`.
+
+Feature detail is in [README.md](../README.md), [MECHANICS.md](MECHANICS.md),
+[GRADING.md](GRADING.md), [RAW.md](RAW.md), [INSP.md](INSP.md).
+
+## Known limitations
+
+- **Inputs:** JPEG panoramas, ONE X2 INSP photos (6080 × 3040), ONE X2 DNGs (3040 × 6080) and X5 DNGs
+  (11904 × 5952) when RawTherapee is set up. Other RAW cameras and modes, square ONE X2 photos, X5
+  INSP photos and videos (`.insv`) are refused.
+- **RawTherapee is not bundled:** DNG support needs the one-time engine download or an existing
+  installation. JPEG and INSP users never need it.
+- **Leveling:** X5 DNGs are leveled from gravity data; ONE X2 DNG and INSP panoramas stay as shot.
+- **Balanced:** offered only for Natural (`x5-rt-1`) developed with RawTherapee 5.13 on the matching
+  camera. It was measured on study photos of one X5 and one ONE X2, can push bright blues too far
+  and clip a few saturated colors at 100 %. Soft, Vivid and Embedded are X5-only.
+- **Grading:** Definition and Clarity (local contrast, haze) are not available. Most sliders except
+  Enhance, Black point, Brightness, Vibrance and Temperature use Pano360's own scales, not reference
+  calibration; calibration used one backlit woodland scene.
+- **Geometry edits:** after Tilt or Roll the embedded EXIF thumbnail can still show the old framing.
+  Tilt/Roll need a full 360 × 180° image; partial panoramas can be viewed, tagged and turned only
+  when they cover 360° horizontally.
+- **XMP size:** a main XMP packet larger than 65,533 bytes (rare) cannot be rewritten; Extended XMP
+  segments are kept unchanged.
+- **Optical-flow seam alignment:** experimental; the quick preview keeps the base geometry; known to
+  be worse on one study scene (see open questions). Applies only to the next photo opened after
+  enabling it.
+- **Publishing:** requires the person's own Google Cloud project; Google reviews new photos before
+  they appear on the map. The executable is unsigned.
+
+## Open questions and unverified behavior
+
+1. **Initial-view heading convention (unresolved).** Do target 360° viewers read
+   `GPano:InitialViewHeadingDegrees` as an absolute compass heading relative to `PoseHeadingDegrees`
+   or relative to the image center? Current behavior: compass-absolute when `PoseHeadingDegrees`
+   exists (heading = pose + looked-at longitude); without a pose this equals the image-center
+   relative reading. What would settle it: saving a test panorama with a pose and a starting view and
+   opening it in the person's viewer/sites, or asking which sites they publish to.
+2. **Optical-flow seam alignment on real photos (unverified).** Coverage, run time, visible
+   improvement and the known local regression (262.5° region of scene 102) have not been checked on
+   the person's real ONE X2 / X5 photos. What would settle it: stitching the same real photo with
+   `--alignment standard` and `--alignment flow`, comparing the report and seam crops.
+3. **Mechanics values are not runtime-measured.** `mechanics.json` lists sources from code, but no
+   automated check compares runtime behavior with the sheet.
+
+## Unresolved bugs
+
+None known. No bug tracker lives in the repository; add reports with reproduction steps and the
+observed file behavior to this section when they appear.

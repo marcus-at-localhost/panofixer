@@ -1,0 +1,219 @@
+# Decisions
+
+Significant architectural decisions and why they were made. Add an entry when a decision changes
+how the app is structured or how a core promise (lossless saves, metadata safety, output quality) is
+kept. Numbers behind these decisions are in [MECHANICS.md](MECHANICS.md).
+
+## D1 – Native single-executable desktop app (eframe/egui)
+
+**Decision:** One Rust binary with a native eframe/egui window (`glow`), Phosphor icons, a
+code-rendered header globe, and files passed as command-line arguments for Windows "Open With".
+**Why:** The app is a local photo tool that must work offline without installers, servers or a
+browser. A single native UI keeps drag-and-drop, the system clipboard, multi-file opening and file
+dialogs simple, and matches the desktop-only scope (no website, preview or download page).
+
+## D2 – Two save modes with an explicit pixel-edit boundary
+
+**Decision:** Saving is either metadata-only (lossless) or a re-encode, decided by
+`App::has_pixel_edit`:
+- Lossless: GPano tags, starting view, or a zero/bypassed color grade leave image data untouched;
+  the image data is copied byte for byte. UI: green badge, "Save – metadata only".
+- Re-encode: Turn, Tilt, Roll or an active grade changes pixels. UI: amber badge, "Save – re-encodes
+  image", with JPEG quality controls ("Same as original" default, or custom).
+**Why:** Most fixes (repairing panorama tags, choosing the opening direction) should never cost
+image quality. Pixel edits inevitably require JPEG encoding, and hiding that would mislead the
+person. The boundary is one function so the warning, button label and actual save path cannot drift
+apart.
+
+## D3 – Segment-level JPEG rewriting
+
+**Decision:** `jpeg.rs` parses only header segments up to the first SOS; entropy-coded data is an
+opaque blob. XMP replacement rewrites only the main XMP APP1 packet, trimming trailing padding if
+needed; all other APP/COM segments, ICC, EXIF and image data are carried over untouched.
+`with_new_image_data` swaps the coded image and scan headers while keeping metadata segments.
+**Why:** Byte-exact lossless saves and preservation of unrelated metadata are core promises. A full
+JPEG re-encoder would break both. Limit: a main XMP packet over 65,533 bytes cannot be grown and is
+refused cleanly; Extended XMP is left as is.
+
+## D4 – GPano-only XMP edits
+
+**Decision:** `gpano.rs` reads and rewrites only the Google Photo Sphere (`GPano:*`) properties
+used by the app; unrelated XMP properties (ratings, captions, tags, GPS, Pano360's own Street View
+marker) are preserved. Missing tags can be suggested from image size; only real equirectangular
+images are treated as panoramas.
+**Why:** Tags may be missing or partial while the rest of the XMP is valuable. Rewriting the whole
+packet would risk losing other tools' metadata. Pano360's Street View marker lives in its own XMP
+namespace because EXIF has no field for an external photo ID.
+
+## D5 – Starting view is lossless; recentering is explicit and separate
+
+**Decision:** "Use current view" writes `InitialViewHeadingDegrees`, `InitialViewPitchDegrees` and
+`InitialHorizontalFOVDegrees` (clamped, no distortion) without touching pixels. Changing the actual
+center or horizon is a separate, explicit action under "Recenter & level": Turn, Tilt, Roll, or
+"Center on current view".
+- Turn (yaw) shifts pixel columns with wrap-around and no resampling (angle snapped to a column).
+- Tilt (pitch) and Roll re-project the full sphere; they need a complete 360 × 180° image.
+- `PoseHeadingDegrees` is updated after a turn so compass heading stays correct.
+**Why:** People often only need the viewer to open in a better direction, which should stay
+lossless. Pixel changes are framed as a deliberate quality-affecting choice. Column shifting keeps
+Turn sharp; sphere re-projection avoids pole stretching for tilt/roll.
+
+## D6 – "Same as original" re-encoding by default
+
+**Decision:** When pixels are re-encoded, the default reuses the file's own quantization tables,
+chroma sampling and baseline/progressive layout; the estimated original quality (1–100 scale) is shown. A
+custom mode offers quality 50–100 (default 92), optional full color detail (4:4:4, on by default),
+and warns when quality is below the original's estimate. Huffman tables are optimized.
+**Why:** Re-encoding at a guessed quality could silently change size and quality. Reusing the
+original's tables keeps the result as close as possible without asking the person to understand
+JPEG internals; the custom path exists for deliberate control.
+
+## D7 – Non-destructive color grade as a settings snapshot
+
+**Decision:** Color edits are a small serializable `Grade` snapshot compiled into lookup tables
+(`Prepared`) and applied identically in the viewer, flat exports and saves. Presets are presets of
+adjustments; Enhance and Adjust sliders each have bypass/reset; "Hold to compare" shows the
+original. An identity grade stays on the lossless path. Processing order: Balanced → Enhance →
+exposure/white balance → luma-additive tone → brightness → saturation/vibrance → gamut compression
+→ LUT.
+**Why:** The original pixels must remain untouched until save, undo/redo must treat a whole slider
+drag as one step, and every output path must agree. Calibrated controls (Enhance, Black point,
+Brightness, Vibrance, Temperature) are fitted to reference exports of one scene and labeled as such;
+the others use the app's own scales. Definition/Clarity are intentionally not offered yet rather
+than shipping uncalibrated controls.
+
+## D8 – LUT support and `.cube` export
+
+**Decision:** Load `.cube` LUTs (1D, 3D, or shaper + cube, up to 129³, input ranges respected) as an
+optional "Look" applied last with an Amount slider; export the complete grade as a 33³ `.cube`.
+**Why:** LUTs are the standard interchange for looks. Applying the look last and exporting the whole
+grade means what you see is what other tools get back.
+
+## D9 – Optional external RawTherapee for RAW development
+
+**Decision:** RawTherapee is not bundled. On the first supported DNG the app offers a pinned version
+download from the official release with SHA-256 verification into an app-managed folder, or the
+person's own installation. Managed engine processes are tied to a Windows Job Object so they cannot
+outlive the app. Stitching, leveling and JPEG output are Pano360's own code.
+**Why:** Licensing (GPL) and binary size make bundling unattractive; a pinned, verified download
+keeps the tested behavior reproducible without admin rights. Only JPEG in, JPEG out touches the
+common path, so JPEG users never need the engine.
+
+## D10 – Strict camera and mode identification
+
+**Decision:** DNG and INSP files are identified from TIFF model + sensor size + layout + calibration
+records, never from file names or aspect ratio. Only Insta360 ONE X2 (3040 × 6080, top/bottom) and
+X5 (11904 × 5952, side-by-side) DNGs and ONE X2 6080 × 3040 INSP photos are accepted; everything
+else is refused before any download with the detected model and size.
+**Why:** Guessing on unsupported modes produces broken panoramas. Failing early with a specific
+reason is cheaper for the person than a long failed development. X5 files are leveled once from
+gravity records; ONE X2 files stay as shot and are leveled manually.
+
+## D11 – Separation of input format, layout, geometry and stitching
+
+**Decision:** The stitcher is split into a format/layout layer (DNG vs INSP, camera, optics, seam
+capability), a geometry layer (shared-model calibrations stored as JSON in `assets/raw/geometry/`:
+`dual-x2-1` and `dual-x5-1`; the classic X5 geometry `x5-72mp-1` is built in), and a stitching
+stage. ONE X2 always uses the shared model; X5 defaults to classic and offers the experimental
+shared model in Settings → Stitching.
+**Why:** INSP photos, ONE X2 DNGs and X5 DNGs share the same seam and output code without
+duplicating the math. The classic X5 path is the tested default; the shared model (which won on four
+of five study scenes and lost on one) stays opt-in until it is more reliable.
+
+## D12 – Optical-flow seam alignment is opt-in and locally guarded
+
+**Decision:** "Improve seams with optical flow" (Settings → Stitching, off by default) estimates
+how the two lenses' images are offset along the seam and moves both halfway within a band around
+the seam, leaving blend weights unchanged. A local safeguard keeps a correction only where
+correlation clearly rises and edge energy does not collapse; failing knots are removed and neighbors
+halved; if overall sampled agreement does not improve, the app falls back to the base geometry and
+records the reason. It applies to the next supported DNG or INSP opened (not the quick preview).
+**Why:** Seam doubling on branches, hands and fine lines is a real artifact, but automatic warping
+can make some scenes worse. An explicit toggle, conservative checks and a clear fallback make the
+experiment safe to try. Real-photo validation is still open (see [STATUS.md](STATUS.md)).
+
+## D13 – Balanced color rendering tied to validated camera + profile + engine version
+
+**Decision:** Balanced is a measured hue-correction 3D table per camera (`balanced-x5-v1`,
+`balanced-x2-v1`), applied first in the grade at an amount from 0–100 % (starting at 50 %), only
+when the development is Natural (`x5-rt-1`) with RawTherapee 5.13 and the matching camera. Grays stay
+exact. Loading a copy of a Balanced table as a look is recognized and turns Balanced on instead of
+double-applying.
+**Why:** The correction was measured for one engine/profile combination; applying it elsewhere
+would distort colors. Keeping it in the grade means undo, compare, flat export, saves and `.cube`
+export all handle it once and consistently.
+
+## D14 – Explicit profile switching with one previous development kept
+
+**Decision:** Natural, Embedded (X5, only when the embedded profile validates), Soft and Vivid (X5)
+are developed again only on an explicit click. The open panorama stays visible and editable during
+development, with progress and Cancel. On completion the previous development is kept lossless
+(compressed, bounded) for instant "Switch back" and "Compare" at the same framing with Balanced off
+on both sides. The DNG is never modified; saving writes `<name>-<Profile>[-Balanced].jpg`.
+**Why:** Re-developing can take 20 seconds and people need to compare results without losing their
+framing, edits or history. Explicit action and bounded memory keep it predictable.
+
+## D15 – Undo/redo via whole-state snapshots
+
+**Decision:** Each edit snapshot covers edits only (tags, starting view, Turn/Tilt/Roll, grade,
+look, Balanced); view changes and lens changes are excluded. A slider drag or typed value is one
+step, up to 100 steps. Opening another photo or saving starts fresh history.
+**Why:** Snapshots are simple, exact and small; excluding view state matches what people expect
+"Undo" to mean in an editor.
+
+## D16 – Atomic saves, backups and never overwriting new outputs
+
+**Decision:** File saves write a temporary sibling file and replace the target on success; optional
+`.bak` (on by default, created only before the first overwrite, never replaced) protects the
+original. CLI outputs (`--develop`, `--stitch`) and reports use exclusive creation and refuse
+existing paths. RAW and INSP sources are never written.
+**Why:** A failed write must not corrupt the only copy of a photo. New outputs should never silently
+replace an existing file the person did not choose to overwrite.
+
+## D17 – Street View publishing with the person's own Google Cloud project
+
+**Decision:** OAuth 2.0 for desktop apps with PKCE and a loopback redirect listener; the person
+supplies their own OAuth client JSON or ID/secret, stored with the refresh token only on their PC
+in `%APPDATA%\Pano360\google-account.json`. After upload, the photo ID, share link and UTC time are
+written into the photo's XMP (`Pano360SV:*`) as a metadata-only change, with a history file as
+fallback. Red checks block publishing; amber checks warn; publishing asks for confirmation.
+**Why:** Shipping a shared client secret in a free desktop tool is not acceptable. The marker in the
+photo travels with the file across renames and PCs, so a second upload can be flagged.
+
+## D18 – Automation modes are part of the contract
+
+**Decision:** `--screenshot` and `--self-test` open the window without focus and, on Windows, behind
+other windows; they drive the same `App` code as a person would (synthesized key/mouse events) and
+write PNG or JSON results to the given paths. With no file they use a generated demo panorama in
+`%TEMP%`; `--self-test` writes its output copies to `%TEMP%\pano360-auto-out`. Window persistence is
+off in these runs.
+**Why:** Checks must be able to verify drawing, the core viewer/editor loop and the HUD without
+stealing focus or changing settings. Driving real app state catches regressions that unit tests on
+isolated modules miss.
+
+## D19 – Icon generated from code and embedded without resource compilers
+
+**Decision:** `examples/make_icon.rs` renders the header globe glyph into `assets/icon-256.png` and
+`assets/pano360.ico`; `build.rs` embeds the ICO into the executable as a COFF `.rsrc` object on the
+GNU toolchain.
+**Why:** Window, taskbar and "Open With" icon stay identical to the in-app header, and no extra
+resource compiler is needed on the build machine. With MSVC builds the window icon still works but
+explorer-level embedding is skipped.
+
+## D20 – Documentation split and single source per topic
+
+**Decision:** `README.md` is user-facing (features, keys, limits, build); `docs/MECHANICS.md` and
+`mechanics.json` hold the numbers; `docs/GRADING.md`, `docs/RAW.md`, `docs/INSP.md` hold feature
+detail; `docs/ARCHITECTURE.md`, `docs/DECISIONS.md`, `docs/STATUS.md` and `docs/ROADMAP.md` serve
+contributors; `AGENTS.md` holds the working rules and conventions, and `CLAUDE.md` points to it.
+`CHANGELOG.md` holds release notes.
+**Why:** Short task-oriented sessions with fresh agents need stable entry points. One topic per file
+avoids contradictions and stale duplicates; `AGENTS.md` is the only place for process rules.
+
+## D21 – Scope boundaries
+
+**Decision:** Desktop app only (Windows x64, GNU toolchain). No website, web preview, download page
+or visual matching. Supported inputs are limited to JPEG panoramas, ONE X2 INSP photos and the two
+documented Insta360 DNG modes; videos (`.insv`) and other cameras are out of scope.
+**Why:** A focused tool is easier to keep correct; the lossless metadata and quality guarantees only
+hold for formats the app understands completely.

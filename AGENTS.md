@@ -1,32 +1,73 @@
 # Agent notes – Pano360
 
-Native Windows desktop app (Rust, eframe/egui) for viewing and fixing 360° JPEG panoramas, and for developing
-Insta360 ONE X2 / X5 RAW (DNG) photos into panoramas (docs/RAW.md).
-Read `README.md` first; `docs/MECHANICS.md` / `mechanics.json` list the numbers behind viewer, editor and saving.
-`mechanics.json` must stay in the app root: Craft Anything reads it from there after each build.
+Pano360 is a standalone Windows desktop app (Rust, eframe/egui) for viewing and fixing 360° JPEG
+panoramas, stitching Insta360 ONE X2 360° photos (INSP), and developing Insta360 ONE X2 / X5 RAW
+(DNG) photos. Desktop app only: no website, web preview or download page.
 
-## Rules
+## Where to look
 
-- For GitHub CLI (`gh`) operations, use the account that owns this repository's `origin`
-  (currently `marcus-at-localhost`). Check `gh auth status` and switch with
-  `gh auth switch --hostname github.com --user marcus-at-localhost` if needed.
-- **Git: always commit.** This folder is a git repository. After every finished change (code, docs, assets),
-  run the tests and commit with a short American English message describing the change. Never leave work uncommitted
-  at the end of a turn. Don't commit build output (`target/`, `dist/`, `shots/` are ignored).
-- Desktop app only: no website, web preview or download page.
-- Keep the native egui UI with Phosphor icons and the Windows "Open With" integration (files as arguments).
-- Keep the two save modes distinct: metadata-only saves are lossless (image data byte for byte); pixel edits
-  (turn/tilt/roll) re-encode with the JPEG quality controls ("Same as original" or custom).
-- Use American English only for code, comments, UI text, documentation, and commit messages.
-- Never name other software products, apps or brands in UI text, documentation, changelog, comments or replies
-  (no editors, viewers, competitors' tools or websites). Describe them generically ("video and photo editors", "the
-  camera maker's software", "a metadata viewer"). Exceptions, only where they are needed to work: the supported
-  cameras (Insta360 ONE X2 / X5, to identify files), Google Street View (the publishing target) and RawTherapee
-  (the optional engine Pano360 downloads; its GPL attribution is required).
-- **README stays current:** every new user-visible feature gets a short description in README.md, and whenever the
-  interface changes, take a new app screenshot for the README (`docs/pano360.png`, see Releases).
+Read only what the task needs. This file is the single place for working rules and conventions;
+other documents hold their own topic.
+
+| File | Content |
+| --- | --- |
+| [README.md](README.md) | User-facing behavior, features, keys, build steps and limits |
+| [docs/STATUS.md](docs/STATUS.md) | Current state, verification snapshot, known limits, open questions |
+| [docs/ROADMAP.md](docs/ROADMAP.md) | Candidate and planned work, out of scope |
+| [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Source map, data flows, persistence, tests |
+| [docs/DECISIONS.md](docs/DECISIONS.md) | Significant architectural decisions and rationale |
+| [docs/MECHANICS.md](docs/MECHANICS.md), [mechanics.json](mechanics.json) | Numbers behind viewer, editor, saving and stitching |
+| [docs/GRADING.md](docs/GRADING.md), [docs/RAW.md](docs/RAW.md), [docs/INSP.md](docs/INSP.md) | Feature details |
+| [CHANGELOG.md](CHANGELOG.md) | User-visible changes; `## Unreleased` holds the next release notes |
+
+## Working rules
+
+- Read only relevant source sections.
+- Search before reading entire files.
+- Filter build and test output to relevant summaries and errors.
+- Use screenshots only when visual verification is necessary.
+- Batch related edits before rebuilding.
+- Update `docs/STATUS.md` after completing a task.
+- Record significant architectural decisions in `docs/DECISIONS.md`.
+- Keep permanent documentation concise.
+- Never rely on previous conversation history being available.
+
+## Project conventions
+
+- **Desktop app only.** Keep the native egui UI with Phosphor icons and the Windows "Open With"
+  integration (files arrive as command-line arguments). No website, web preview or download page.
+- **Keep the two save modes distinct.** Metadata-only saves are lossless (image data byte for byte);
+  pixel edits (Turn, Tilt, Roll or an active grade) re-encode with the JPEG quality controls ("Same
+  as original" or custom). Do not blur the boundary or the labels.
+- **Preserve unrelated metadata.** Only GPano tags (and Pano360's own Street View marker) are
+  rewritten; EXIF, other XMP, ICC and image data stay untouched.
+- **American English only** for code, comments, UI text, documentation and commit messages.
+- **Never name other software products, apps or brands** in UI text, documentation, changelog,
+  comments or replies (no editors, viewers, competitors' tools or websites). Describe them
+  generically ("video and photo editors", "the camera maker's software", "a metadata viewer").
+  Exceptions only where needed to work: the supported cameras (Insta360 ONE X2 / X5, to identify
+  files), Google Street View (the publishing target) and RawTherapee (the optional engine Pano360
+  downloads; its GPL attribution is required).
+- **README stays current.** Every new user-visible feature gets a short description in `README.md`.
+  Whenever the interface changes, refresh `docs/pano360.png` with a new app screenshot
+  (`pano360.exe --screenshot docs\pano360.png`) and check it.
+- **`mechanics.json` stays in the app root** (Craft Anything reads it from there after each build).
+  When a number that shapes viewing, editing, saving or stitching changes, update the code,
+  `docs/MECHANICS.md` and `mechanics.json` together.
+- **Git: always commit.** `app/` is its own git repository on `main`. After every finished change
+  (code, docs, assets), run the tests and commit with a short American English message describing
+  the change. Never leave work uncommitted at the end of a turn. Do not commit build output
+  (`target/`, `dist/`, `shots/` are ignored).
+- **GitHub CLI (`gh`):** use the account that owns `origin` (`marcus-at-localhost`). Check
+  `gh auth status` and switch with `gh auth switch --hostname github.com --user marcus-at-localhost`
+  if needed.
+- **Kept contracts:** `--screenshot <file.png>` and `--self-test <file.json>` (report shape
+  `{"version": 1, "steps": [{"step", "passed", "detail"}]}`) must keep working; `--self-test` must
+  pass all steps.
 
 ## Build and check
+
+Run from `app/`:
 
 ```
 cargo test
@@ -36,20 +77,36 @@ dist\pano360.exe --self-test shots\selftest.json   (all steps must pass)
 dist\pano360.exe --screenshot shots\now.png
 ```
 
-Toolchain: `stable-x86_64-pc-windows-gnu`; `.cargo/config.toml` is an optional local override for WinLibs dlltool.
+- Toolchain: `stable-x86_64-pc-windows-gnu`; MinGW-w64 binutils (`dlltool.exe` and `as.exe`) are
+  needed. `.cargo/config.toml` is an optional, ignored local override for the `dlltool` path.
+- `build-release.cmd` runs the release build and copies the executable to `dist\`.
+- `cargo test` runs unit tests only (no network; never contacts Google). `grade_8k_benchmark` is
+  ignored by default: `cargo test --release grade_8k -- --ignored --nocapture`.
+- `--screenshot` and `--self-test` open the window without focus and, on Windows, behind other
+  windows. With no file argument they use a generated demo panorama in `%TEMP%\pano360-auto`;
+  `--self-test` writes its output copies to `%TEMP%\pano360-auto-out`.
+- `--develop` and `--stitch` are headless CLI modes (see README); they write JSON reports next to
+  the output and refuse existing output paths.
 
 ## App icon
 
 The icon is the header glyph (Phosphor `GLOBE_HEMISPHERE_WEST`, accent blue `#4F8CFF`).
-`cargo run --example make_icon --features icon-tool` regenerates `assets/icon-256.png` (window icon) and
-`assets/pano360.ico`; `build.rs` embeds the ICO into the exe as a COFF `.rsrc` object (no windres needed).
-If the header icon or accent color changes, regenerate the icon too.
+`cargo run --example make_icon --features icon-tool` regenerates `assets/icon-256.png` (window icon)
+and `assets/pano360.ico`; `build.rs` embeds the ICO into the exe as a COFF `.rsrc` object (no windres
+needed; GNU toolchain only). Regenerate the icon if the header icon or accent color changes.
 
 ## Releases
 
-- After every bug fix or new feature, describe the user-visible change under Unreleased in CHANGELOG.md and explicitly offer the user a new release. Wait for authorization before tagging or publishing unless the user already requested a release.
-- Keep changes on main. Use standard headings under Unreleased. Use "### Added" for features, "### Fixed" for fixes, and "### Breaking changes" only for incompatible changes.
-- After user authorization, finish the checks above, commit changes, then run exactly `powershell.exe -NoProfile -File .\publish.ps1 -Publish -NonInteractive` from the app root. Omit -Version unless the user specifies one. Do not manually bump versions, merge, tag, push, switch gh accounts or create a release. The script handles the local release and GitHub Actions builds and publishes. If it fails, inspect the reported problem before retrying.
-- Ship CHANGELOG.md with the executable and use the matching section as GitHub release notes. See README.md for the tag workflow.
-- Refresh docs/pano360.png with a new app screenshot (`pano360.exe --screenshot docs\pano360.png`, check it) whenever
-  the interface changes, and before every release that changed the UI.
+- After every bug fix or new feature, describe the user-visible change under `## Unreleased` in
+  `CHANGELOG.md` and explicitly offer the person a new release. Wait for authorization before
+  tagging or publishing unless the person already requested a release.
+- Keep changes on `main`. Use standard headings under Unreleased: `### Added`, `### Changed`,
+  `### Fixed`, and `### Breaking changes` only for incompatible changes.
+- After authorization, finish the checks above, commit changes, then run exactly
+  `powershell.exe -NoProfile -File .\publish.ps1 -Publish -NonInteractive` from the app root.
+  Omit `-Version` unless the person specifies one. Do not manually bump versions, merge, tag, push,
+  switch gh accounts or create a release. If it fails, inspect the reported problem before retrying.
+- `publish.ps1` suggests the next version from the changelog headings, runs the tests, updates
+  `Cargo.toml`, `Cargo.lock` and the dated changelog section, commits, and atomically pushes `main`
+  with an annotated tag. GitHub Actions then builds and publishes the unsigned Windows x64
+  executable with checksum and changelog. A manual workflow run only builds a test artifact.

@@ -1,0 +1,143 @@
+# Architecture
+
+Pano360 is one Rust crate (`pano360`, `Cargo.toml` at the app root) that builds a single Windows
+desktop executable. There is no workspace and no web stack: the UI is eframe/egui (`glow` renderer,
+`persistence`, `clipboard`), icons are egui-phosphor glyphs, and the header globe is drawn in code.
+
+This file maps the source. Numbers behind behavior live in [MECHANICS.md](MECHANICS.md) and
+`../mechanics.json`; rationale lives in [DECISIONS.md](DECISIONS.md).
+
+## Entry points and process modes
+
+`src/main.rs` decides what the process does from its command line before opening a window:
+
+| Arguments | Mode |
+| --- | --- |
+| Files (JPEG, DNG, INSP) | Normal window; files load in order. This is also how Windows "Open With" and drag-many-files arrive. |
+| none | Normal window, empty state. |
+| `--screenshot <file.png>` | Automated run: load the given file (or a generated demo panorama), draw about 120 frames, save the window as PNG, exit. Window opens inactive and, on Windows, `AlwaysOnBottom`. |
+| `--self-test <file.json>` | Automated run: same hidden window behavior, scripted keys and mouse drags drive the real app state, saves verification reports and output files to `%TEMP%\pano360-auto-out`, exits. Scripts live in `src/app.rs` (`auto_*`), the event plumbing in `src/auto.rs`. |
+| `--develop <photo.dng> <out.jpg> [options]` | Headless RAW development + stitching; refuses to overwrite (`create_new`) and writes `<out.jpg>.json` report. |
+| `--stitch <photo.insp> <out.jpg> [options]` / `--stitch <file-or-folder> <report.json> --check` | Headless INSP stitching, or a folder/file check that never writes photos. |
+| `--raw-engine status \| install \| use <rawtherapee-cli.exe> \| rollback \| off \| clean` | Manage the optional RawTherapee engine from the command line; prints a JSON report. |
+
+Normal startup builds an `egui::ViewportBuilder` (1280 × 760, minimum 960 × 600, app id `pano360`,
+embedded icon) and runs `app::App::new`. Window persistence is disabled in automated runs so checks
+never change the person's settings.
+
+## Runtime structure
+
+`src/app.rs` (with child module `src/app/raw_ui.rs`) holds everything the window needs:
+
+- **`App`**: open document (`Doc`), view state (yaw, pitch, zoom, lens, distortion, rotation, flat
+  view, frame aspect), edits (Turn, Tilt, Roll, `Grade`, Balanced amount, LUT), settings, side panel
+  state, toasts, Street View state, undo/redo history and the current background job.
+- **`Doc`**: original JPEG bytes and parsed segments, decoded RGB pixels and size, original `GPano`
+  findings, optional RAW/INSP origin (`RawDoc` with profile, geometry, seam alignment result, previous
+  development).
+- **`Job`**: loads, saves and flat exports run on worker threads and report through `mpsc` channels;
+  RAW development, INSP stitching and Street View work have their own background tasks and polling in
+  `App::update`. The UI thread only polls, renders and applies results.
+- **`Settings` + `Folds`**: persisted through eframe storage under the `pano360` app id (window size,
+  backup toggle, quality mode/quality/color detail, guides, last folder, folded panel sections,
+  frame, export quality/folder, X5 stitch geometry, optical-flow seam toggle).
+- **Rendering**: `render.rs` projects the equirectangular source into the current lens/frame; the
+  view re-renders into an egui texture when the `RenderKey` (mode, size, view, edits, grade, document)
+  changes, using a lower-resolution quick preview while moving or dragging.
+
+## Source map
+
+| File | Responsibility |
+| --- | --- |
+| `src/main.rs` | Argument parsing, CLI modes (`--develop`, `--stitch`, `--raw-engine`), window setup, exclusive output creation (`create_new`). |
+| `src/app.rs` | `App` state, `update`, input and shortcuts, top/status bars, side panel cards (file, view, 360° metadata, starting view, recenter & level, color, export, Street View, settings), save/export orchestration, undo/redo history, self-test scripts. |
+| `src/app/raw_ui.rs` | RAW development card (Balanced, profile switching, compare), engine setup dialog, RAW progress UI. |
+| `src/auto.rs` | Event queue, frame counting, screenshot capture and report writing for `--screenshot` and `--self-test`. |
+| `src/render.rs` | Direction/camera math, equirectangular sampling with image pyramid, perspective lens rendering, full-sphere re-projection (Turn column shift; Tilt/Roll sphere re-projection). |
+| `src/jpeg.rs` | JPEG header segment parser/writer up to SOS; entropy data stays opaque. XMP get/set with padding trim, `with_new_image_data`, `copy_exif_and_icc_from`. |
+| `src/gpano.rs` | GPano XMP read (`Found`), repair/suggestion, validation problems, XMP serialization (`write`) touching only GPano properties. |
+| `src/quality.rs` | Reads the original's quantization tables, sampling and progressive layout, estimates original quality on the 1–100 scale, re-encodes with those tables ("Same as original") or custom quality (50–100, 4:2:0/4:4:4, optimized Huffman). |
+| `src/exif.rs` | Read-only EXIF/XMP facts for Street View checks: GPS, altitude, compass direction, capture time. |
+| `src/grade.rs` | Non-destructive color grade model (`Grade`), presets, `Prepared` lookup tables, pixel application order, calibration constants. |
+| `src/lut.rs` | `.cube` LUT reader (1D, 3D, shaper+cube), tetrahedral application, 33³ `.cube` export of the whole grade. |
+| `src/balanced.rs` | Camera-specific Balanced tables for developed RAW panoramas and eligibility rules (camera, profile, engine version). |
+| `src/x5.rs` | Insta360 ONE X2 / X5 support: identify files, parse DNG and INSP containers, lens calibration, geometry registry (`assets/raw/geometry/*.json`), preview/full stitching, output JPEG assembly, `--develop` / `--stitch` checks. |
+| `src/seam.rs` | Optional sparse optical-flow seam alignment (`seam-flow-2`) with patch matching, consensus, smoothing and local safeguard. |
+| `src/rawjob.rs` | Off-UI RAW jobs: DNG read, quick preview, RawTherapee run, stitch, 16-bit output, INSP decode/stitch, profile definitions (`PROFILES`). |
+| `src/rawengine.rs` | Optional RawTherapee engine: approved version list (`assets/raw/engines.json`), download, SHA-256 check, extraction, portable/installed discovery, state file, Job Object cleanup. |
+| `src/streetview.rs` | Street View Publish API: OAuth 2.0 for desktop apps with PKCE and a loopback redirect listener, token storage in `%APPDATA%\Pano360`, upload request and response parsing. |
+| `src/svmark.rs` | Writes/reads Pano360's Street View marker (`Pano360SV:*` XMP namespace) into the photo losslessly; history fallback file. |
+| `src/clip.rs` | Right-click clipboard menus for text and number fields (Cut/Copy/Paste/Select all, Copy/Paste value). |
+| `src/theme.rs` | Colors, fonts, icon constants, small reusable widgets. |
+| `src/demo.rs` | Synthetic demo panorama used when automated runs get no file. |
+| `build.rs` | Embeds `assets/pano360.ico` into the executable as a COFF `.rsrc` object (GNU toolchain). |
+| `examples/` | `make_test_pano` (synthetic panorama), `make_icon` (feature `icon-tool`), `grade_pairs` / `grade_eval` (calibration evaluation). |
+| `assets/` | App icon, RAW profiles (`x5-*.pp3`), approved engines list, stitch geometry JSON, Balanced `.cube` tables. |
+
+## Data flows
+
+**Open.** JPEG files go through `app::load` → `Jpeg::parse` (segments + decode) → `GPano::read` and
+`doc_from_...`/`make_doc`. DNG files go to `rawjob` (identify → quick preview → engine check →
+RawTherapee → stitch) and INSP files to `rawjob::run_insp` (parse → decode → optional seam alignment
+→ stitch). Developed and stitched results open as JPEG-like documents whose save path writes a new
+file and never touches the DNG/INSP.
+
+**Save.** `App::start_save` snapshots a `SaveTask` and hands it to `save` on a worker thread. The
+decision is binary:
+
+- No pixel edit (`has_pixel_edit` false; includes Turn/Tilt/Roll = 0 and an inactive/zero grade):
+  compute the repaired GPano XMP, `Jpeg::set_xmp`, keep every other segment and the entropy data byte
+  for byte. The save bar calls this lossless / "Save – metadata only".
+- Pixel edit present (Turn/Tilt/Roll or active grade): `render::reproject_full` for geometric edits,
+  grade applied on the original pixel grid, then `quality::encode` with either the original's
+  compression parameters or the custom quality. `Jpeg::with_new_image_data` swaps in the new image
+  while keeping metadata segments. The save bar shows the amber "re-encodes image" mode and the
+  quality controls.
+
+Both paths write `<name>.pano360-tmp` next to the target and replace it on success; with "keep
+backup" (default) the first overwrite creates `name.jpg.bak`, never replacing an existing backup.
+After saving, the saved file is reopened and history restarts.
+
+**Turn / Tilt / Roll.** `effective_turn` snaps Turn to a whole pixel column for wrap-around shifts;
+`edit_matrix` builds the rotation used by the sphere re-projection. If `PoseHeadingDegrees` exists it
+is updated after a turn so compass heading stays consistent. Partial panoramas can be turned when
+they cover 360° horizontally; Tilt/Roll require a full 360 × 180° sphere.
+
+**Color.** `Grade` is part of the edit snapshot and undo history. `effective_grade` inserts the
+Balanced table first (RAW only) and the view/export/save paths all use the same prepared tables.
+`Grade::is_identity` keeps all-zero or bypassed grades on the lossless path.
+
+**Street View.** The Street View card evaluates `sv_checks` (tags, GPS, heading, date, size, unsaved
+changes, sign-in, existing marker). Publishing asks for confirmation, uploads in the background, then
+`svmark::write_file` writes the returned photo ID/link/time as a metadata-only XMP change with the
+normal backup rule.
+
+**RAW profile switching.** `App::start_profile_switch` keeps the current panorama visible and
+editable, runs a new development of the same DNG, and on completion keeps the previous development
+(lossless-compressed via `flate2`, bounded by `raw_ui::PREV_MAX_BYTES`, plus a comparison preview)
+so "Switch back" and "Compare" are instant.
+
+## Persistence and file locations
+
+| What | Where |
+| --- | --- |
+| Window and app settings (eframe storage) | eframe's per-user storage under app id `pano360` |
+| RawTherapee engine and state | `PANO360_DATA` if set; else `Pano360-data` next to the exe if that folder exists (portable mode); else `%LOCALAPPDATA%\Pano360` (`rawengine::data_dir`) |
+| Street View OAuth client + token | `%APPDATA%\Pano360\google-account.json` |
+| Street View upload history fallback | `%APPDATA%\Pano360\streetview-history.json` |
+| Demo panorama for automated runs | `%TEMP%\pano360-auto` |
+| Self-test output copies | `%TEMP%\pano360-auto-out` |
+| Automation screenshots/reports | Any path passed on the command line (keep them under `shots/`, which is ignored) |
+
+## Tests
+
+Unit tests live in `#[cfg(test)] mod tests` blocks next to the code they cover (`gpano`, `jpeg`,
+`quality`, `render`, `exif`, `grade`, `lut`, `balanced`, `x5`, `seam`, `rawjob`, `rawengine`,
+`streetview`, `svmark`, `app`). They cover GPano repair, JPEG segment round trips, XMP padding,
+quality estimation and table reuse, re-projection math, a full open → tag → turn → save cycle, GPS
+reading, PKCE, the sign-in redirect and Street View request bodies, camera identification, stitching
+and seam safeguards, and CLI overwrite protection. Tests never contact Google or download an engine.
+`grade_8k_benchmark` is `#[ignore]`d (run with `cargo test --release grade_8k -- --ignored --nocapture`).
+
+End-to-end verification is the `--self-test` run (move, act, hud plus save/export/grade/Street
+View/RAW/INSP/undo steps) and the `--screenshot` run; both drive the real UI code path.
