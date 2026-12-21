@@ -19,9 +19,12 @@ use std::sync::mpsc::{channel, Receiver};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+mod color_ui;
+mod level_ui;
 mod raw_ui;
 mod retouch_ui;
 mod shell;
+mod view_ui;
 
 use shell::PanelId;
 
@@ -133,15 +136,6 @@ impl Aspect {
         }
     }
 
-    /// A small rectangle with the frame's shape, for menus.
-    fn paint_icon(self, ui: &mut Ui, color: Color32) {
-        let (rect, _) = ui.allocate_exact_size(Vec2::new(18.0, 14.0), Sense::hover());
-        let r = self.ratio().unwrap_or(1.5);
-        let (w, h) = if r >= 1.0 { (16.0, 16.0 / r) } else { (14.0 * r, 14.0) };
-        let shape = Rect::from_center_size(rect.center(), Vec2::new(w.max(4.0), h.max(4.0)));
-        let stroke = if self == Aspect::Free { Stroke::new(1.0, color.gamma_multiply(0.6)) } else { Stroke::new(1.3, color) };
-        ui.painter().rect_stroke(shape, CornerRadius::same(2), stroke, egui::StrokeKind::Inside);
-    }
 }
 
 /// Lens presets for the 360° view: camera field of view and distance from the sphere center.
@@ -156,12 +150,11 @@ struct Lens {
 }
 
 const LENSES: [Lens; 4] = [
-    Lens { name: "Dewarp", icon: ic::FRAME_CORNERS, tip: "Straight lines, like a normal camera (1) · 90°, distortion 0", fov: 90.0, dist: 0.0, pitch: None },
-    Lens { name: "Wide", icon: ic::ARROWS_OUT_LINE_HORIZONTAL, tip: "Wide angle with gentle curve (2) · 110°, distortion 0.40", fov: 110.0, dist: 0.4, pitch: None },
-    Lens { name: "Fisheye", icon: ic::APERTURE, tip: "Very wide, strongly curved (3) · 130°, distortion 0.80", fov: 130.0, dist: 0.8, pitch: None },
-    // Classic tiny planet: 150° field of view, distortion 0.95, looking straight down –
-    // a small planet with the sky wrapped around it. Scroll to grow or shrink the planet.
-    Lens { name: "Tiny planet", icon: ic::PLANET, tip: "Small planet with the sky around it (4) · 150°, distortion 0.95, looking straight down", fov: 150.0, dist: 0.95, pitch: Some(-89.9) },
+    Lens { name: "Dewarp", icon: ic::FRAME_CORNERS, tip: "Straight lines (1)", fov: 90.0, dist: 0.0, pitch: None },
+    Lens { name: "Wide", icon: ic::ARROWS_OUT_LINE_HORIZONTAL, tip: "Gentle curve (2)", fov: 110.0, dist: 0.4, pitch: None },
+    Lens { name: "Fisheye", icon: ic::APERTURE, tip: "Strong curve (3)", fov: 130.0, dist: 0.8, pitch: None },
+    // Classic tiny planet: a small planet with the sky wrapped around it. Scroll to grow or shrink it.
+    Lens { name: "Planet", icon: ic::PLANET, tip: "Little planet, looking down (4)", fov: 150.0, dist: 0.95, pitch: Some(-89.9) },
 ];
 
 const FOV_MIN: f32 = 10.0;
@@ -229,6 +222,7 @@ struct HudSeen {
     save_section: bool,
     save_rect: Option<Rect>,
     panel: Option<PanelId>,
+    roll_slider: Option<Rect>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -412,12 +406,9 @@ pub struct App {
     rt: retouch_ui::RetouchUi,
     /// "Hold to compare": show the ungraded picture while held.
     compare: bool,
-    /// "Hold to compare" for Balanced only (all other edits stay).
-    compare_balanced: bool,
     /// Last Balanced amount above zero in this document (the first choice starts at 50 %).
     balanced_last: f32,
-    /// "Change RAW profile" is unfolded, and the selection not developed yet.
-    profile_open: bool,
+    /// The RAW profile chosen in the list, but not developed yet.
     profile_pick: Option<&'static rawjob::Profile>,
     /// Same-document RAW profile change in progress.
     switch: Option<raw_ui::SwitchJob>,
@@ -642,9 +633,7 @@ impl App {
             retouch: retouch::Stack::default(),
             rt: retouch_ui::RetouchUi::default(),
             compare: false,
-            compare_balanced: false,
             balanced_last: balanced::DEFAULT_AMOUNT,
-            profile_open: false,
             profile_pick: None,
             switch: None,
             prev: None,
@@ -726,7 +715,7 @@ impl App {
     fn view_grade(&self) -> Grade {
         if self.compare {
             Grade::default()
-        } else if self.compare_balanced || self.profile_compare.is_some() {
+        } else if self.profile_compare.is_some() {
             self.effective_grade().without_balanced()
         } else {
             self.effective_grade()
@@ -910,78 +899,6 @@ impl App {
                 && (l.dist - self.dist).abs() < 0.01
                 && l.pitch.map(|p| (p - self.pitch).abs() < 0.5).unwrap_or(true)
         })
-    }
-
-    /// Name of the current look and what the distortion value does, following the common 360° lens model:
-    /// 0 straight lines, up to 1 more and more curved, 1 = stereographic (tiny planet when looking down),
-    /// above 1 the camera leaves the sphere and the whole ball floats in the frame.
-    fn lens_look(&self) -> (&'static str, &'static str) {
-        let down = self.pitch < -60.0;
-        let up = self.pitch > 60.0;
-        let d = self.dist;
-        if d < 0.05 {
-            if self.fov > 150.0 {
-                ("Dewarp, very wide", "Straight lines, but the edges stretch a lot – add distortion for a rounder look.")
-            } else {
-                ("Dewarp", "Straight lines like a normal camera. Best for buildings and rooms.")
-            }
-        } else if d < 0.6 {
-            ("Wide", "Lines bend gently towards the edges; faces at the edges stay natural.")
-        } else if d < 0.9 {
-            ("Fisheye", "Strong curve, very wide. Good for action and tight spaces.")
-        } else if d <= 1.005 {
-            if down {
-                ("Tiny planet", "The ground becomes a small planet with the sky around it.")
-            } else if up {
-                ("Rabbit hole", "Looking up: the sky becomes a hole surrounded by the scene.")
-            } else {
-                ("Stereographic", "Extremely wide while shapes stay round. Look straight down for a tiny planet.")
-            }
-        } else {
-            match render::ball_outline_ratio(self.fov, d) {
-                Some(r) if r < 1.0 => ("Crystal ball", "The whole sphere floats in the frame, black around it."),
-                _ => ("Crystal ball (cropped)", "Above 1 the camera leaves the sphere; increase distortion to see the whole ball."),
-            }
-        }
-    }
-
-    /// Below the lens sliders: the current look and, for planets, the tips that make them work.
-    fn lens_guide(&mut self, ui: &mut Ui) {
-        let (name, what) = self.lens_look();
-        ui.horizontal_wrapped(|ui| {
-            ui.spacing_mut().item_spacing.x = 4.0;
-            ui.label(RichText::new(format!("{} {name}", ic::EYE)).size(12.5).color(TEXT));
-            ui.label(RichText::new(format!("– {what}")).size(12.0).color(WEAK));
-        });
-        let planet = self.dist >= 0.9 && self.pitch.abs() > 60.0;
-        if !planet {
-            return;
-        }
-        let tip = |ui: &mut Ui, t: &str| {
-            ui.horizontal_wrapped(|ui| {
-                ui.add_space(4.0);
-                ui.label(RichText::new(format!("{} {t}", ic::DOT_OUTLINE)).size(12.0).color(WEAK));
-            });
-        };
-        tip(ui, "Drag sideways to turn the planet – put your subject at the top.");
-        tip(ui, "Distortion sets the size: lower = bigger planet, above 1 = crystal ball.");
-        tip(ui, "Level the horizon first (Recenter & level) so the planet is round.");
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 6.0;
-            if self.settings.aspect != Aspect::R1x1 {
-                if ui.small_button(format!("{} Use 1:1 frame", ic::SQUARE)).on_hover_text("Planets look best in a square frame").clicked() {
-                    self.settings.aspect = Aspect::R1x1;
-                }
-            }
-            let (label, hover) = if self.pitch < 0.0 {
-                (format!("{} Flip to rabbit hole", ic::ARROWS_DOWN_UP), "Look straight up instead of down")
-            } else {
-                (format!("{} Flip to tiny planet", ic::ARROWS_DOWN_UP), "Look straight down instead of up")
-            };
-            if ui.small_button(label).on_hover_text(hover).clicked() {
-                self.pitch = -self.pitch;
-            }
-        });
     }
 
     /// Where the 360° view is drawn inside the viewer: the whole area, or the chosen frame.
@@ -1539,163 +1456,6 @@ impl App {
                 theme::hint(ui, &format!("{} Developed from {}. To change the RAW profile or Balanced, open the DNG again.", ic::APERTURE, file_name(dng)));
             }
         }
-    }
-
-    fn view_card(&mut self, ui: &mut Ui) {
-        let now = ui.ctx().input(|i| i.time);
-        let mut reset = false;
-        let mut export = false;
-        let busy = self.busy();
-        theme::card_body(
-            ui,
-            |ui| {
-                if theme::icon_button(ui, true, ic::ARROW_COUNTER_CLOCKWISE, "Reset direction, lens and rotation (R)").clicked() {
-                    reset = true;
-                }
-            },
-            |ui| {
-                let before = (self.yaw, self.pitch, self.view_roll, self.fov, self.dist);
-                theme::hint(ui, "Viewing direction");
-                egui::Grid::new("view_dir").num_columns(4).spacing([6.0, 6.0]).show(ui, |ui| {
-                    let val = |ui: &mut Ui, icon: &str, tip: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>| {
-                        let name = tip.split(' ').next().unwrap_or("");
-                        ui.label(RichText::new(format!("{icon} {name}")).size(13.0).color(WEAK)).on_hover_text(tip);
-                        let (lo, hi) = (*range.start() as f64, *range.end() as f64);
-                        let r = ui
-                            .add(
-                                egui::DragValue::new(v)
-                                    .range(range)
-                                    .speed(0.2)
-                                    .fixed_decimals(1)
-                                    .suffix("°"),
-                            )
-                            .on_hover_text(format!("{tip} – drag or type a value"));
-                        clip::number_menu(&r, v, lo..=hi, 1);
-                    };
-                    val(ui, ic::ARROWS_LEFT_RIGHT, "Pan – heading", &mut self.yaw, -180.0..=180.0);
-                    val(ui, ic::ARROW_ARC_RIGHT, "Rotate – turns the picture around the viewing axis (view only, not saved into the image)", &mut self.view_roll, -180.0..=180.0);
-                    ui.end_row();
-                    val(ui, ic::ARROWS_DOWN_UP, "Tilt", &mut self.pitch, -89.9..=89.9);
-                    ui.end_row();
-                });
-
-                ui.add_space(2.0);
-                ui.separator();
-                theme::hint(ui, "Lens");
-                let active = self.active_lens();
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    let w = ((ui.available_width() - 18.0) / 4.0).floor();
-                    for (i, l) in LENSES.iter().enumerate() {
-                        let on = active == Some(i);
-                        let text = RichText::new(format!("{}\n{}", l.icon, l.name)).size(12.0).color(if on { Color32::WHITE } else { TEXT });
-                        let btn = egui::Button::new(text)
-                            .fill(if on { ACCENT } else { Color32::from_rgb(44, 49, 59) })
-                            .corner_radius(8)
-                            .min_size(Vec2::new(w, 44.0));
-                        if ui.add(btn).on_hover_text(l.tip).clicked() {
-                            self.apply_lens(i);
-                        }
-                    }
-                });
-                let slider = |ui: &mut Ui, icon: &str, label: &str, tip: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>, deg: bool| {
-                    ui.horizontal(|ui| {
-                        ui.allocate_ui_with_layout(Vec2::new(112.0, 20.0), Layout::left_to_right(Align::Center), |ui| {
-                            ui.set_min_width(112.0);
-                            ui.label(RichText::new(format!("{icon} {label}")).size(13.0).color(WEAK)).on_hover_text(tip);
-                        });
-                        ui.spacing_mut().slider_width = (ui.available_width() - 70.0).max(60.0);
-                        let (lo, hi) = (*range.start() as f64, *range.end() as f64);
-                        let s = egui::Slider::new(v, range);
-                        let s = if deg { s.fixed_decimals(0).suffix("°") } else { s.fixed_decimals(2) };
-                        let r = ui.add(s).on_hover_text(tip);
-                        clip::number_menu(&r, v, lo..=hi, if deg { 0 } else { 2 });
-                    });
-                };
-                slider(ui, ic::MAGNIFYING_GLASS, "Field of view", "How much of the scene fits across the view (scroll to zoom)", &mut self.fov, FOV_MIN..=FOV_MAX, true);
-                slider(
-                    ui,
-                    ic::APERTURE,
-                    "Distortion",
-                    "0 = straight lines (dewarp) · 1 = stereographic / tiny planet · above 1 = crystal ball. Zooming out past 120° adds it.",
-                    &mut self.dist,
-                    0.0..=DIST_MAX,
-                    false,
-                );
-                self.lens_guide(ui);
-
-                ui.add_space(2.0);
-                ui.separator();
-                ui.horizontal(|ui| {
-                    theme::hint(ui, "Frame");
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        self.aspect_menu(ui, false);
-                    });
-                });
-                let full = ui.available_width();
-                if theme::secondary(ui, !busy, format!("{}  Export this view…", ic::EXPORT), full)
-                    .on_hover_text("Render what you see as a flat photo (Ctrl+E)")
-                    .clicked()
-                {
-                    export = true;
-                }
-
-                if before != (self.yaw, self.pitch, self.view_roll, self.fov, self.dist) {
-                    self.mode = Mode::Sphere;
-                    self.velocity = Vec2::ZERO;
-                    self.last_interaction = now;
-                }
-            },
-        );
-        if reset {
-            self.reset_view();
-        }
-        if export {
-            self.open_export_dialog();
-        }
-    }
-
-    /// Drop-down with the frame shapes (Free, 1:1, 9:16 …). `in_toolbar`: borderless and opening
-    /// upwards (viewer toolbar); otherwise a field-like button opening downwards (panel, dialog).
-    fn aspect_menu(&mut self, ui: &mut Ui, in_toolbar: bool) {
-        let current = self.settings.aspect;
-        let label = format!("{}  {}  {}", ic::CROP, current.label(), ic::CARET_DOWN);
-        let tip = "Frame of the view and of exported photos";
-        let resp = if in_toolbar {
-            theme::tool_text(ui, true, &label, tip)
-        } else {
-            let btn = egui::Button::new(RichText::new(&label).size(13.0).color(TEXT))
-                .corner_radius(7)
-                .min_size(Vec2::new(96.0, theme::TOOL_H));
-            ui.add(btn).on_hover_text(tip)
-        };
-        let align = if in_toolbar { egui::RectAlign::TOP_END } else { egui::RectAlign::BOTTOM_END };
-        egui::Popup::menu(&resp).align(align).gap(4.0).show(|ui| {
-            ui.spacing_mut().item_spacing.y = 2.0;
-            for a in Aspect::ALL {
-                let on = a == self.settings.aspect;
-                // One full-width row per entry: check mark, name, frame shape.
-                let (row, r) = ui.allocate_exact_size(Vec2::new(150.0, 28.0), Sense::click());
-                if r.hovered() {
-                    ui.painter().rect_filled(row, CornerRadius::same(6), Color32::from_rgb(56, 63, 76));
-                }
-                let p = ui.painter();
-                if on {
-                    p.text(row.left_center() + Vec2::new(14.0, 0.0), Align2::CENTER_CENTER, ic::CHECK, FontId::proportional(13.0), ACCENT);
-                }
-                p.text(row.left_center() + Vec2::new(30.0, 0.0), Align2::LEFT_CENTER, a.label(), FontId::proportional(13.0), if on { ACCENT } else { TEXT });
-                let mut icon_ui = ui.new_child(
-                    egui::UiBuilder::new()
-                        .max_rect(Rect::from_center_size(row.right_center() - Vec2::new(18.0, 0.0), Vec2::new(18.0, 14.0))),
-                );
-                a.paint_icon(&mut icon_ui, if on { ACCENT } else { WEAK });
-                if r.clicked() {
-                    self.settings.aspect = a;
-                    self.mode = Mode::Sphere;
-                    ui.close();
-                }
-            }
-        });
     }
 
     /// Compass heading of the image center: the 360° tags first, then the camera's EXIF direction.
@@ -2302,236 +2062,6 @@ impl App {
         );
     }
 
-    /// Color: presets, Enhance (one-slider boost) and Adjust (manual), each with its own bypass.
-    fn color_card(&mut self, ui: &mut Ui) {
-        let now = ui.ctx().input(|i| i.time);
-        let active = self.has_grade();
-        let before = self.grade;
-        let mut compare = false;
-        let (mut load_lut, mut save_lut) = (false, false);
-        theme::card_body(
-            ui,
-            |ui| theme::badge(ui, ic::IMAGE, "Changes pixels", if active { WARN } else { WEAK }),
-            |ui| {
-                theme::hint(ui, "Non-destructive until you save. Pano360's own approximate scales – not a copy of any other editor's processing.");
-                ui.horizontal_wrapped(|ui| {
-                    ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.label(RichText::new("Adjustments").size(12.5).color(WEAK))
-                        .on_hover_text("Starting points for Enhance and Adjust. They keep the look and Balanced.");
-                    for p in grade::presets() {
-                        let on = self.grade.same_sliders(&p.grade);
-                        if ui.selectable_label(on, RichText::new(p.name).size(12.5)).on_hover_text(p.tip).clicked() {
-                            self.grade = self.grade.with_sliders_of(&p.grade);
-                        }
-                    }
-                });
-                ui.separator();
-
-                let group = |ui: &mut Ui, on: &mut bool, title: &str, tip: &str, can_reset: bool| -> bool {
-                    let mut reset = false;
-                    ui.horizontal(|ui| {
-                        ui.checkbox(on, RichText::new(title).size(13.0).strong().color(TEXT)).on_hover_text(tip);
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let b = egui::Button::new(RichText::new(ic::ARROW_COUNTER_CLOCKWISE).size(13.0)).frame(false);
-                            if ui.add_enabled(can_reset, b).on_hover_text(format!("Reset {title}")).clicked() {
-                                reset = true;
-                            }
-                        });
-                    });
-                    reset
-                };
-
-                let can = self.grade.enhance.abs() > 1e-3;
-                if group(ui, &mut self.grade.enhance_on, "Enhance", "One slider: lifts shadows, softens highlights and adds vibrance to muted colors. Untick to bypass.", can) {
-                    self.grade.enhance = 0.0;
-                }
-                let on = self.grade.enhance_on;
-                grade_row(ui, "Strength", "0 = off, 100 = strongest", &mut self.grade.enhance, 0.0..=100.0, on);
-                ui.separator();
-
-                let can = self.grade.adjust_values_set();
-                if group(ui, &mut self.grade.adjust_on, "Adjust", "Manual sliders. Untick to bypass them all; the values are kept.", can) {
-                    let keep = self.grade.adjust_on;
-                    let (e_on, e) = (self.grade.enhance_on, self.grade.enhance);
-                    let cleared = Grade { enhance_on: e_on, enhance: e, adjust_on: keep, ..Grade::default() };
-                    self.grade = self.grade.with_sliders_of(&cleared);
-                }
-                let on = self.grade.adjust_on;
-                for (label, tip, acc) in grade::ADJUST_FIELDS {
-                    grade_row(ui, label, tip, acc(&mut self.grade), -100.0..=100.0, on);
-                }
-                ui.separator();
-
-                let can = self.grade.look.is_some();
-                if group(
-                    ui,
-                    &mut self.grade.look_on,
-                    "Look (LUT)",
-                    "A color look from a .cube file (3D LUT from a video or photo editor), applied after                      Enhance and Adjust. Values are treated as sRGB. Untick to bypass.",
-                    can,
-                ) {
-                    self.grade.look = None;
-                    self.grade.look_amount = 100.0;
-                }
-                match self.grade.look.and_then(lut::get) {
-                    Some(l) => {
-                        theme::hint(ui, &format!("{} {} · {}", ic::SWATCHES, l.title, l.describe()));
-                        let on = self.grade.look_on;
-                        grade_row(ui, "Amount", "How strongly the look is applied: 0 = none, 100 = as in the file", &mut self.grade.look_amount, 0.0..=100.0, on);
-                    }
-                    None => theme::hint(ui, "No look loaded."),
-                }
-                ui.horizontal(|ui| {
-                    let w = (ui.available_width() - ui.spacing().item_spacing.x) / 2.0;
-                    if theme::secondary(ui, true, format!("{}  Load .cube…", ic::FOLDER_OPEN), w)
-                        .on_hover_text("Load a 3D LUT (.cube) as the look")
-                        .clicked()
-                    {
-                        load_lut = true;
-                    }
-                    if theme::secondary(ui, active, format!("{}  Save as .cube…", ic::EXPORT), w)
-                        .on_hover_text("Save the whole grade (Enhance, Adjust and Look) as a 33³ 3D LUT for other apps")
-                        .clicked()
-                    {
-                        save_lut = true;
-                    }
-                });
-                ui.separator();
-                theme::hint(ui, "Definition and Clarity (local contrast, haze) are not available yet.");
-                ui.add_space(2.0);
-                let full = ui.available_width();
-                let b = egui::Button::new(RichText::new(format!("{}  Hold to compare with the original", ic::EYE)).size(13.0))
-                    .min_size(Vec2::new(full, 30.0))
-                    .sense(Sense::click_and_drag());
-                let r = ui.add_enabled(active, b).on_hover_text("Press and hold to see the picture without color changes");
-                compare = active && r.is_pointer_button_down_on();
-            },
-        );
-        if load_lut {
-            self.load_lut(ui.ctx());
-        }
-        if save_lut {
-            self.save_lut(ui.ctx());
-        }
-        if compare != self.compare {
-            self.compare = compare;
-        }
-        if self.grade != before {
-            // Fast preview while dragging a slider, full quality when it settles.
-            self.last_interaction = now;
-        }
-    }
-
-    fn lut_dir(&self) -> Option<PathBuf> {
-        self.doc.as_ref().and_then(|d| d.path.parent().map(|p| p.to_path_buf()))
-    }
-
-    /// Pick a `.cube` file and use it as the look.
-    fn load_lut(&mut self, ctx: &egui::Context) {
-        let mut dlg = rfd::FileDialog::new().add_filter("3D LUT", &["cube", "CUBE"]);
-        if let Some(d) = self.lut_dir() {
-            dlg = dlg.set_directory(d);
-        }
-        let Some(p) = dlg.pick_file() else { return };
-        match self.load_lut_file(&p) {
-            Ok(name) if name.contains("Balanced is now on") => self.toast(ctx, name, false),
-            Ok(name) => self.toast(ctx, format!("Look loaded: {name}"), false),
-            Err(e) => self.toast(ctx, format!("Could not load {}: {e}", p.display()), true),
-        }
-    }
-
-    fn load_lut_file(&mut self, p: &Path) -> Result<String, String> {
-        let text = std::fs::read_to_string(p).map_err(|e| e.to_string())?;
-        let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let l = lut::Lut::parse(&text, &stem)?;
-        let name = format!("{} ({})", l.title, l.describe());
-        // The built-in Balanced table of this camera (under any name) is not stacked as a look:
-        // it switches Balanced on at full strength instead, and the look slot stays as it was.
-        if let Some(t) = balanced::Table::matching(&l) {
-            if self.doc_balanced_table() == Some(t) {
-                self.grade.balanced_on = true;
-                self.grade.balanced_amount = 100.0;
-                return Ok(format!("{name} is this camera's Balanced table: Balanced is now on at 100 % instead of a second copy as a look."));
-            }
-        }
-        self.grade.look = Some(lut::register(l));
-        self.grade.look_on = true;
-        self.grade.look_amount = 100.0;
-        Ok(name)
-    }
-
-    /// Save the current grade as a `.cube` file.
-    fn save_lut(&mut self, ctx: &egui::Context) {
-        let Some(prep) = self.effective_grade().prepare() else { return };
-        let stem = self.doc.as_ref().and_then(|d| d.path.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "pano360".into());
-        let mut dlg = rfd::FileDialog::new().add_filter("3D LUT", &["cube"]).set_file_name(format!("{stem}_grade.cube"));
-        if let Some(d) = self.lut_dir() {
-            dlg = dlg.set_directory(d);
-        }
-        let Some(p) = dlg.save_file() else { return };
-        let title = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        match std::fs::write(&p, prep.to_cube(&title)) {
-            Ok(()) => self.toast(ctx, format!("Saved the grade as {}", p.display()), false),
-            Err(e) => self.toast(ctx, format!("Could not save {}: {e}", p.display()), true),
-        }
-    }
-
-    fn recenter_card(&mut self, ui: &mut Ui) {
-        let Some(g) = self.doc.as_ref().map(|d| d.repaired()) else { return };
-        let (full_sphere, full_horizontal) = (g.is_full_sphere(), g.is_full_horizontal());
-        let ctx = ui.ctx().clone();
-        theme::card_body(
-            ui,
-            |ui| theme::badge(ui, ic::IMAGE, "Changes pixels", WEAK),
-            |ui| {
-                if !full_horizontal {
-                    theme::hint(ui, "Only available for full 360° panoramas.");
-                    return;
-                }
-                let full = ui.available_width();
-                if theme::secondary(ui, true, format!("{}  Center on current view", ic::CROSSHAIR), full)
-                    .on_hover_text("Turn the image so what you look at now becomes its center")
-                    .clicked()
-                {
-                    let (lon, _) = self.view_dir_source();
-                    self.e_yaw = (lon * 10.0).round() / 10.0;
-                    self.yaw = 0.0;
-                    self.last_interaction = ctx.input(|i| i.time);
-                }
-                ui.add_space(2.0);
-                let mut changed = false;
-                changed |= angle_row(ui, ic::ARROWS_LEFT_RIGHT, "Turn", &mut self.e_yaw, 180.0, true, "Horizontal shift with wrap-around (yaw)");
-                changed |= angle_row(ui, ic::ARROWS_DOWN_UP, "Tilt", &mut self.e_pitch, 45.0, full_sphere, "Tip the horizon forward or back (pitch)");
-                changed |= angle_row(ui, ic::ARROW_ARC_RIGHT, "Roll", &mut self.e_roll, 45.0, full_sphere, "Rotate a crooked horizon (roll)");
-                if changed {
-                    self.last_interaction = ctx.input(|i| i.time);
-                    if self.e_pitch.abs() > 1e-3 || self.e_roll.abs() > 1e-3 {
-                        self.settings.show_grid = true;
-                    }
-                }
-                if !full_sphere {
-                    theme::hint(ui, "Tilt and roll need a full 360 × 180° panorama.");
-                }
-                if self.has_geometry_edit() {
-                    let turn_only = self.e_pitch.abs() < 1e-3 && self.e_roll.abs() < 1e-3;
-                    let text = if turn_only {
-                        let snapped = self.effective_turn();
-                        let snap = if (snapped - self.e_yaw).abs() > 0.005 {
-                            format!(" Snapped to whole pixel columns: {snapped:.2}°.")
-                        } else {
-                            String::new()
-                        };
-                        format!("{} Turning only moves pixel columns (no resampling).{snap}", ic::INFO)
-                    } else {
-                        format!("{} Tilt and roll re-project every pixel with bilinear resampling.", ic::INFO)
-                    };
-                    theme::hint(ui, &text);
-                    theme::hint(ui, &format!("{} Saving encodes the JPEG again – choose the quality below.", ic::ARROW_DOWN));
-                }
-            },
-        );
-    }
-
     fn viewer(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let rect = ui.available_rect_before_wrap();
@@ -2950,7 +2480,7 @@ impl App {
                 let ratio = self.export_ratio(d.free_ratio);
                 row(ui, "Frame", &mut |ui| {
                     let before = self.settings.aspect;
-                    self.aspect_menu(ui, false);
+                    self.frame_choice(ui);
                     if self.settings.aspect != before {
                         let r = self.export_ratio(d.free_ratio);
                         let long = d.w.max(d.h);
@@ -3141,65 +2671,6 @@ fn capitalize(s: &str) -> String {
         Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
         None => String::new(),
     }
-}
-
-fn angle_row(ui: &mut Ui, icon: &str, label: &str, value: &mut f32, max: f32, enabled: bool, tip: &str) -> bool {
-    let mut changed = false;
-    ui.add_enabled_ui(enabled, |ui| {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(icon).size(16.0).color(WEAK)).on_hover_text(tip);
-            ui.add_sized(Vec2::new(34.0, 20.0), egui::Label::new(RichText::new(label).size(13.0)));
-            ui.spacing_mut().slider_width = (ui.available_width() - 26.0 - 80.0).max(60.0);
-            let r = ui
-                .add(egui::Slider::new(value, -max..=max).step_by(0.1).fixed_decimals(1).suffix("°"))
-                .on_hover_text(tip);
-            changed |= r.changed();
-            changed |= clip::number_menu(&r, value, -max as f64..=max as f64, 1);
-            let reset = egui::Button::new(RichText::new(ic::ARROW_COUNTER_CLOCKWISE).size(14.0)).frame(false);
-            if ui.add_enabled(value.abs() > 1e-3, reset).on_hover_text("Reset").clicked() {
-                *value = 0.0;
-                changed = true;
-            }
-        });
-    });
-    changed
-}
-
-/// One color slider: label, slider with signed value, right-click copy/paste, reset.
-fn grade_row(ui: &mut Ui, label: &str, tip: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>, enabled: bool) -> bool {
-    let mut changed = false;
-    ui.add_enabled_ui(enabled, |ui| {
-        ui.horizontal(|ui| {
-            ui.allocate_ui_with_layout(Vec2::new(84.0, 20.0), Layout::left_to_right(Align::Center), |ui| {
-                ui.set_min_width(84.0);
-                ui.label(RichText::new(label).size(12.5).color(WEAK)).on_hover_text(tip);
-            });
-            ui.spacing_mut().slider_width = (ui.available_width() - 26.0 - 64.0).max(60.0);
-            let (lo, hi) = (*range.start() as f64, *range.end() as f64);
-            let signed = lo < 0.0;
-            let r = ui
-                .add(
-                    egui::Slider::new(v, range)
-                        .step_by(1.0)
-                        .trailing_fill(!signed)
-                        .custom_formatter(move |n, _| if signed && n > 0.0 { format!("+{n:.0}") } else { format!("{n:.0}") })
-                        .custom_parser(|t| t.trim().trim_start_matches('+').replace(',', ".").parse::<f64>().ok()),
-                )
-                .on_hover_text(format!("{tip}. Double-click to reset."));
-            changed |= r.changed();
-            changed |= clip::number_menu(&r, v, lo..=hi, 0);
-            if r.double_clicked() {
-                *v = 0.0;
-                changed = true;
-            }
-            let reset = egui::Button::new(RichText::new(ic::ARROW_COUNTER_CLOCKWISE).size(13.0)).frame(false);
-            if ui.add_enabled(v.abs() > 1e-3, reset).on_hover_text("Reset").clicked() {
-                *v = 0.0;
-                changed = true;
-            }
-        });
-    });
-    changed
 }
 
 fn gpano_editor(ui: &mut Ui, g: &mut GPano) {
@@ -3602,9 +3073,52 @@ impl App {
                     a.record("level + custom quality", res.is_ok() && ok_save, res.unwrap_or_else(|e| e));
                     self.reset_edits();
                     self.settings = Settings::default();
+                    self.clear_history();
+                    self.open_panel(PanelId::Level);
+                    a.phase = 60;
+                    a.phase_frame = 0;
+                }
+            }
+            // Drag the Roll slider: the guides turn on, and one Ctrl+Z takes the whole drag back.
+            60 => {
+                let slider = self.hud.roll_slider.unwrap_or(Rect::NOTHING);
+                let at = |t: f32| Pos2::new(slider.left() + slider.width() * t, slider.bottom() - 12.0);
+                match a.phase_frame {
+                    0..=3 => {}
+                    4 => a.pointer_move(at(0.5)),
+                    5 => a.pointer_button(at(0.5), true),
+                    6..=12 => a.pointer_move(at(0.5 + 0.03 * (a.phase_frame - 5) as f32)),
+                    13 => a.pointer_button(at(0.71), false),
+                    14..=16 => {}
+                    17 => {
+                        a.scratch_f = vec![self.e_roll, self.settings.show_grid as u8 as f32, self.history.undo.len() as f32];
+                        a.tap_ctrl(Key::Z);
+                    }
+                    18..=20 => {}
+                    _ => {
+                        let ok = a.scratch_f[0] > 5.0 && a.scratch_f[1..] == [1.0, 1.0] && self.e_roll == 0.0;
+                        if !ok {
+                            let step = a.steps.iter_mut().find(|s| s.step == "level + custom quality");
+                            if let Some(s) = step {
+                                s.passed = false;
+                                s.detail = format!("dragging Roll: [degrees, guides, undo steps] {:?}, {:.1}° after Ctrl+Z", a.scratch_f, self.e_roll);
+                            }
+                        }
+                        a.scratch_f.clear();
+                        self.reset_edits();
+                        self.clear_history();
+                        self.settings = Settings::default();
+                        a.phase = 61;
+                        a.phase_frame = 0;
+                    }
+                }
+            }
+            61 => {
+                if a.phase_frame >= 3 {
                     // Lens: switch to tiny planet with the "4" key, as a person would.
                     a.tap(Key::Num4);
-                    a.next_phase();
+                    a.phase = 10;
+                    a.phase_frame = 0;
                 }
             }
             10 => {
@@ -3620,22 +3134,18 @@ impl App {
                     self.zoom(1.1);
                     let shrinks = self.dist > d0 && self.fov == f0;
                     self.apply_lens(3);
-                    // Named looks and the crystal ball (black around the whole sphere).
-                    let named_planet = self.lens_look().0 == "Tiny planet";
-                    self.pitch = -self.pitch;
-                    let named_hole = self.lens_look().0 == "Rabbit hole";
-                    self.pitch = -self.pitch;
+                    // The crystal ball: black around the whole sphere.
                     let ball = self.doc.as_ref().map(|d| {
                         let m = render::view_matrix(self.yaw, self.pitch);
                         let px = d.pano.render_perspective(64, 64, 150.0, 1.04, &m, false, None);
                         px[0] == render::BACKGROUND && px[32 * 64 + 32] != render::BACKGROUND && px[32 * 64 + 4] != render::BACKGROUND
                     }) == Some(true);
-                    let ok = planet && drawn && grows && shrinks && named_planet && named_hole && ball;
+                    let ok = planet && drawn && grows && shrinks && ball;
                     a.record(
                         "lens",
                         ok,
                         format!(
-                            "key 4 → tiny planet (field of view {:.0}°, distortion {:.2}, tilt {:.1}°), rendered; zoom in narrowed the view to {:.0}° with the same lens, zoom out bent it further; looks named (tiny planet / rabbit hole); crystal ball 150°/1.04 floats on black",
+                            "key 4 → tiny planet (field of view {:.0}°, distortion {:.2}, tilt {:.1}°), rendered; zoom in narrowed the view to {:.0}° with the same lens, zoom out bent it further; crystal ball 150°/1.04 floats on black",
                             f0, d0, self.pitch, f_in
                         ),
                     );

@@ -155,7 +155,7 @@ impl<'a> SliderRow<'a> {
                     w.inactive.weak_bg_fill = Color32::TRANSPARENT;
                     w.inactive.fg_stroke.color = value_color;
                     ui.spacing_mut().button_padding = Vec2::new(4.0, 2.0);
-                    ui.spacing_mut().interact_size = Vec2::new(28.0, 22.0);
+                    ui.spacing_mut().interact_size = Vec2::new(18.0, 22.0);
                     let (unit, decimals) = (self.unit, self.decimals);
                     let field = egui::DragValue::new(v)
                         .range(self.range.clone())
@@ -320,16 +320,16 @@ pub fn dropdown<T: Copy + PartialEq>(ui: &mut Ui, label: &str, value: T, items: 
     picked
 }
 
-pub fn checkbox(ui: &mut Ui, on: &mut bool, label: &str, tip: &str) -> Response {
+pub fn checkbox(ui: &mut Ui, on: &mut bool, label: &str, tip: &str, blocked: Option<&str>) -> Response {
     let r = ui.scope(|ui| {
         let w = &mut ui.visuals_mut().widgets;
         w.inactive.bg_fill = FIELD;
         w.inactive.bg_stroke = Stroke::new(1.0, TRACK);
         w.hovered.bg_stroke = Stroke::new(1.0, LABEL);
-        ui.checkbox(on, RichText::new(label).font(theme::body()).color(TEXT))
+        ui.add_enabled(blocked.is_none(), egui::Checkbox::new(on, RichText::new(label).font(theme::body()).color(TEXT)))
     });
     focus_ring(ui, &r.inner);
-    explain(r.inner, tip, None)
+    explain(r.inner, tip, blocked)
 }
 
 // ---- Buttons --------------------------------------------------------------------------------------
@@ -686,7 +686,8 @@ mod tests {
 
     /// Files whose interface uses only shared widgets and theme constants (docs/DESIGN.md, section 4).
     const CONVERTED: &[(&str, &str)] =
-        &[("shell.rs", include_str!("app/shell.rs")), ("retouch_ui.rs", include_str!("app/retouch_ui.rs"))];
+        &[("shell.rs", include_str!("app/shell.rs")), ("retouch_ui.rs", include_str!("app/retouch_ui.rs")),
+          ("view_ui.rs", include_str!("app/view_ui.rs")), ("level_ui.rs", include_str!("app/level_ui.rs")), ("color_ui.rs", include_str!("app/color_ui.rs"))];
 
     #[test]
     fn converted_files_do_not_style_by_hand() {

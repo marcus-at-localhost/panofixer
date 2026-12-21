@@ -831,7 +831,7 @@ fn keep_previous(pano: &Pano, jpeg: &Jpeg, raw: &RawDoc, profile: &'static Profi
 impl PrevBase {
     /// Whether this kept development can stand in for `profile` on the open document: same DNG,
     /// size and geometry, the full pixels kept, and (with an engine set up) the same engine.
-    fn usable_for(&self, profile: &Profile, doc: &Doc, engine: Option<&Engine>) -> bool {
+    pub(super) fn usable_for(&self, profile: &Profile, doc: &Doc, engine: Option<&Engine>) -> bool {
         let Some(raw) = &doc.raw else { return false };
         self.profile.id == profile.id
             && self.info.profile_revision == profile.revision
@@ -910,7 +910,7 @@ fn switch_worker(cur: Current, target: Target, cancel: &AtomicBool, send: &(dyn 
 
 impl App {
     /// The active engine, looked up at most once a second (the lookup reads files).
-    fn engine_cached(&mut self, now: f64) -> Option<Engine> {
+    pub(super) fn engine_cached(&mut self, now: f64) -> Option<Engine> {
         if self.engine_seen.as_ref().map(|(t, _)| now - t > 1.0 || now < *t).unwrap_or(true) {
             self.engine_seen = Some((now, rawengine::active()));
         }
@@ -924,9 +924,7 @@ impl App {
         self.prev = None;
         self.profile_compare = None;
         self.profile_pick = None;
-        self.profile_open = false;
         self.balanced_last = balanced::DEFAULT_AMOUNT;
-        self.compare_balanced = false;
     }
 
     /// Choose Original (`false`) or Balanced. The first choice starts at 50 %, later ones at the
@@ -1017,9 +1015,6 @@ impl App {
 
     /// Called every frame: progress and the result of a profile change.
     pub(super) fn poll_switch(&mut self, ctx: &egui::Context) {
-        // Hold-to-compare for Balanced is re-read from its button every frame (released,
-        // focus lost or not drawn = off).
-        self.compare_balanced = false;
         if self.profile_compare.is_some() && ctx.input(|i| i.key_pressed(Key::Escape)) {
             self.profile_compare = None;
         }
@@ -1105,203 +1100,6 @@ impl App {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
         if cancel {
             self.cancel_switch(false);
-        }
-    }
-
-    /// RAW development: color rendering (Original / Balanced), the profile chooser and the
-    /// comparison with the previous development. Shown for developed DNGs only.
-    pub(super) fn raw_card(&mut self, ui: &mut Ui) {
-        let Some(doc) = &self.doc else { return };
-        let Some(raw) = &doc.raw else { return };
-        // RAW profiles and Balanced belong to developed DNGs; a photo stitched from an INSP
-        // has neither.
-        if raw.info.source_kind != x5::Format::Dng {
-            return;
-        }
-        let active = raw.profile();
-        let full = raw.full;
-        let table = raw.balanced_table();
-        // Profiles only apply to a full development from a known DNG layout.
-        let Some(layout) = raw.info.layout else { return };
-        let eligibility: Vec<(&'static Profile, Result<(), String>)> = rawjob::PROFILES.iter().map(|p| (p, p.eligible(layout, &raw.embedded))).collect();
-        // The engine lookup reads files: only when a previous development is kept, at most once a second.
-        let engine = if self.prev.is_some() { self.engine_cached(ui.ctx().input(|i| i.time)) } else { None };
-        let Some(doc) = &self.doc else { return };
-        let cached_profile = self.prev.as_ref().map(|p| (p.profile, p.usable_for(p.profile, doc, engine.as_ref())));
-        let same_look = self.effective_grade().balanced_on
-            && table.is_ok()
-            && !self.effective_grade().balanced_active()
-            && self.grade.balanced_amount > 0.0
-            && self.grade.look_on
-            && self.grade.look.is_some();
-        let switching = self.switch.as_ref().map(|j| j.to.name);
-        let now = ui.ctx().input(|i| i.time);
-        let window_focused = ui.ctx().input(|i| i.focused);
-        let before = self.grade;
-        let mut hold = false;
-        let mut start: Option<&'static Profile> = None;
-        let mut set_on: Option<bool> = None;
-        theme::card_body(
-            ui,
-            |ui| theme::badge(ui, ic::FILM_STRIP, active.name, ACCENT),
-            |ui| {
-                // --- Color rendering (Natural with a validated table only) ---
-                match &table {
-                    Ok(_) => {
-                        ui.horizontal_wrapped(|ui| {
-                            ui.spacing_mut().item_spacing.x = 6.0;
-                            ui.label(RichText::new("Color rendering").size(12.5).color(WEAK));
-                            let on = self.grade.balanced_on;
-                            if ui.selectable_label(!on, RichText::new("Original").size(12.5)).on_hover_text(format!("{} as developed, without the extra correction", active.name)).clicked() {
-                                set_on = Some(false);
-                            }
-                            let b = if on { format!("Balanced {}", ic::CHECK) } else { "Balanced".to_string() };
-                            if ui.selectable_label(on, RichText::new(b).size(12.5)).on_hover_text("Adjusts hues for this camera (applies to the whole picture)").clicked() {
-                                set_on = Some(true);
-                            }
-                        });
-                        if self.grade.balanced_on {
-                            ui.horizontal(|ui| {
-                                ui.allocate_ui_with_layout(Vec2::new(60.0, 20.0), Layout::left_to_right(Align::Center), |ui| {
-                                    ui.set_min_width(60.0);
-                                    ui.label(RichText::new("Amount").size(12.5).color(WEAK));
-                                });
-                                ui.spacing_mut().slider_width = (ui.available_width() - 70.0 - 64.0).max(60.0);
-                                let r = ui
-                                    .add(egui::Slider::new(&mut self.grade.balanced_amount, 0.0..=100.0).step_by(1.0).suffix("%"))
-                                    .on_hover_text("0 % = Original, 100 % = full Balanced. Double-click for 50 %.");
-                                if r.double_clicked() {
-                                    self.grade.balanced_amount = balanced::DEFAULT_AMOUNT;
-                                }
-                                let at_full = (self.grade.balanced_amount - 100.0).abs() < 0.5;
-                                if ui.add_enabled(!at_full, egui::Button::new(RichText::new("100%").size(11.5)).small()).on_hover_text("Try the full correction").clicked() {
-                                    self.grade.balanced_amount = 100.0;
-                                }
-                                let reset = egui::Button::new(RichText::new(ic::ARROW_COUNTER_CLOCKWISE).size(13.0)).frame(false);
-                                let is_default = (self.grade.balanced_amount - balanced::DEFAULT_AMOUNT).abs() < 0.5;
-                                if ui.add_enabled(!is_default, reset).on_hover_text("Back to 50 %").clicked() {
-                                    self.grade.balanced_amount = balanced::DEFAULT_AMOUNT;
-                                }
-                            });
-                            let full_w = ui.available_width();
-                            let b = egui::Button::new(RichText::new(format!("{}  Hold to compare", ic::EYE)).size(13.0)).min_size(Vec2::new(full_w, 28.0)).sense(Sense::click_and_drag());
-                            let r = ui
-                                .add_enabled(self.effective_grade().balanced_active(), b)
-                                .on_hover_text("Press and hold (or hold Space while it has focus) to see the picture without Balanced. All other edits stay.");
-                            hold = window_focused && (r.is_pointer_button_down_on() || (r.has_focus() && ui.input(|i| i.key_down(Key::Space))));
-                        }
-                        theme::hint(ui, "Adjusts hues for this camera. Try a lower amount if blues look too strong.");
-                        if same_look {
-                            theme::hint(ui, &format!("{} Balanced is not applied twice: the loaded look already holds the same table.", ic::INFO));
-                        }
-                    }
-                    Err(e) if full => {
-                        let state = if self.grade.balanced_on { " Your Balanced choice is kept and comes back with Natural." } else { "" };
-                        theme::hint(ui, &format!("{} Color rendering: {e}{state}", ic::INFO));
-                    }
-                    Err(_) => theme::hint(ui, "Color rendering is available when the full development is ready."),
-                }
-
-                // --- Profile chooser (collapsed until asked for) ---
-                ui.separator();
-                let caret = if self.profile_open { ic::CARET_DOWN } else { ic::CARET_RIGHT };
-                let toggle = egui::Button::new(RichText::new(format!("{caret} Change RAW profile")).size(12.5).color(TEXT)).frame(false);
-                if ui.add_enabled(full, toggle).on_hover_text("Develop this DNG again with another RawTherapee profile (takes as long as opening it)").clicked() {
-                    self.profile_open = !self.profile_open;
-                }
-                if self.profile_open && full {
-                    let shown = self.profile_pick.unwrap_or(active);
-                    egui::Grid::new("raw_profiles").num_columns(2).spacing([6.0, 6.0]).show(ui, |ui| {
-                        for (i, (p, ok)) in eligibility.iter().enumerate() {
-                            let label = if p.id == active.id { format!("{} {}", p.name, ic::CHECK) } else { p.name.to_string() };
-                            let w = (ui.available_width().max(260.0) / 2.0 - 6.0).max(100.0);
-                            let b = egui::Button::selectable(p.id == shown.id, RichText::new(label).size(12.5)).min_size(Vec2::new(w, 26.0));
-                            let r = ui.add_enabled(ok.is_ok() && switching.is_none(), b);
-                            let r = match ok {
-                                Ok(()) => r.on_hover_text(p.help),
-                                Err(e) => r.on_disabled_hover_text(e.as_str()),
-                            };
-                            if r.clicked() {
-                                self.profile_pick = if p.id == active.id { None } else { Some(*p) };
-                            }
-                            if i % 2 == 1 {
-                                ui.end_row();
-                            }
-                        }
-                    });
-                    let why = eligibility.iter().find(|(p, _)| p.id == shown.id).and_then(|(_, r)| r.clone().err());
-                    theme::hint(ui, why.as_deref().unwrap_or(shown.help));
-                    for (p, ok) in &eligibility {
-                        if let Err(e) = ok {
-                            if p.id == "embedded" {
-                                theme::hint(ui, &format!("{} Embedded: {e}", ic::INFO));
-                            }
-                        }
-                    }
-                    if let Some(name) = switching {
-                        theme::hint(ui, &format!("{} Developing with {name}…", ic::HOURGLASS));
-                    } else if let Some(p) = self.profile_pick.filter(|p| p.id != active.id) {
-                        if p.id != "natural" && self.grade.balanced_on && table.is_ok() {
-                            theme::hint(ui, "Balanced is available with Natural. It is bypassed for other profiles and comes back with Natural.");
-                        }
-                        let instant = cached_profile.map(|(c, ok)| ok && c.id == p.id).unwrap_or(false);
-                        ui.horizontal(|ui| {
-                            let w = (ui.available_width() - ui.spacing().item_spacing.x) * 0.62;
-                            let text = if instant { format!("{}  Switch back to {}", ic::ARROW_COUNTER_CLOCKWISE, p.name) } else { format!("{}  Develop with {}", ic::APERTURE, p.name) };
-                            let tip = if instant { "Uses the kept development: no new run, the same framing" } else { "Runs RawTherapee again on the original DNG; your edits and framing stay" };
-                            if theme::primary(ui, true, text, w).on_hover_text(tip).clicked() {
-                                start = Some(p);
-                            }
-                            if theme::secondary(ui, true, "Cancel", ui.available_width()).clicked() {
-                                self.profile_pick = None;
-                            }
-                        });
-                    }
-                }
-
-                // --- Comparing with the previous development ---
-                if let Some((prev, usable)) = cached_profile {
-                    ui.separator();
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = 6.0;
-                        ui.label(RichText::new("Compare").size(12.5).color(WEAK));
-                        let showing_prev = self.profile_compare == Some(true);
-                        let cur_label = format!("{} (now)", active.name);
-                        if ui.selectable_label(self.profile_compare == Some(false), RichText::new(cur_label).size(12.5)).on_hover_text("Show the current development (Balanced off while comparing)").clicked() {
-                            self.profile_compare = Some(false);
-                        }
-                        if ui.selectable_label(showing_prev, RichText::new(prev.name).size(12.5)).on_hover_text("Show the previous development at the same framing (reduced preview)").clicked() {
-                            self.profile_compare = Some(true);
-                        }
-                        if self.profile_compare.is_some() && ui.small_button("Done").on_hover_text("End the comparison (Esc)").clicked() {
-                            self.profile_compare = None;
-                        }
-                    });
-                    if self.profile_compare.is_some() {
-                        theme::hint(ui, "Profile comparison: Balanced is off on both sides; all other edits apply to both.");
-                    }
-                    if switching.is_none() && self.profile_pick.is_none() {
-                        let label = if usable { format!("{}  Switch back to {}", ic::ARROW_COUNTER_CLOCKWISE, prev.name) } else { format!("{}  Develop with {} again", ic::APERTURE, prev.name) };
-                        if theme::secondary(ui, true, label, ui.available_width()).clicked() {
-                            start = Some(prev);
-                        }
-                    }
-                }
-            },
-        );
-        if let Some(on) = set_on {
-            self.set_balanced(on);
-        }
-        if self.grade.balanced_amount > 0.0 {
-            self.balanced_last = self.grade.balanced_amount;
-        }
-        self.compare_balanced = hold;
-        if self.grade != before {
-            self.last_interaction = now;
-        }
-        if let Some(p) = start {
-            let ctx = ui.ctx().clone();
-            self.start_profile_switch(&ctx, p);
         }
     }
 }
@@ -1415,11 +1213,11 @@ impl App {
                     if (self.grade.balanced_amount - 50.0).abs() > 1e-3 || !self.view_grade().balanced_active() {
                         return fail(a, "raw balanced", "Balanced did not start at 50 %".into());
                     }
-                    self.compare_balanced = true;
+                    self.compare = true;
                     let held = self.view_grade();
-                    self.compare_balanced = false;
-                    if held.balanced_active() || (held.enhance - 20.0).abs() > 1e-3 || !self.view_grade().balanced_active() {
-                        return fail(a, "raw balanced", "hold to compare did not bypass only Balanced".into());
+                    self.compare = false;
+                    if held != Grade::default() || !self.view_grade().balanced_active() {
+                        return fail(a, "raw balanced", "hold to compare did not show the original".into());
                     }
                 } else if f == 4 {
                     self.grade.balanced_amount = 80.0;

@@ -93,7 +93,6 @@ impl App {
     /// End what only makes sense while a panel is open: comparisons and paint tools. Pending marks stay.
     fn leave_panel(&mut self) {
         self.compare = false;
-        self.compare_balanced = false;
         self.profile_compare = None;
         self.rt.tool = retouch_ui::Tool::Look;
         self.set_retouch_before(false);
@@ -153,6 +152,18 @@ impl App {
                     self.rt.clear_pending_marks();
                 }
             }
+            PanelId::View => {
+                if w::icon_button(ui, ic::ARROW_COUNTER_CLOCKWISE, "Reset view (R)", false, None).clicked() {
+                    self.reset_view();
+                }
+            }
+            PanelId::Color => self.color_actions(ui),
+            PanelId::Level => {
+                let blocked = (!self.has_geometry_edit()).then_some("No changes yet");
+                if w::icon_button(ui, ic::ARROW_COUNTER_CLOCKWISE, "Reset", false, blocked).clicked() {
+                    (self.e_yaw, self.e_pitch, self.e_roll) = (0.0, 0.0, 0.0);
+                }
+            }
             _ => {}
         }
     }
@@ -172,12 +183,9 @@ impl App {
         area.show(ui, |ui| {
             egui::Frame::new().inner_margin(Margin { left: theme::MARGIN as i8, right: theme::MARGIN as i8, top: 6, bottom: 14 }).show(ui, |ui| {
                 match panel {
-                    PanelId::View => self.view_card(ui),
-                    PanelId::Color => {
-                        self.raw_card(ui);
-                        self.color_card(ui);
-                    }
-                    PanelId::Level => self.recenter_card(ui),
+                    PanelId::View => self.view_panel(ui),
+                    PanelId::Color => self.color_panel(ui),
+                    PanelId::Level => self.level_panel(ui),
                     PanelId::Retouch => self.retouch_panel(ui),
                     PanelId::Metadata => {
                         self.metadata_card(ui);
@@ -395,7 +403,7 @@ impl App {
                 s.quality = q as u8;
             }
             if src.components != 1 {
-                w::checkbox(ui, &mut s.full_color, "Full color detail (4:4:4)", "Sharper color edges, larger file");
+                w::checkbox(ui, &mut s.full_color, "Full color detail (4:4:4)", "Sharper color edges, larger file", None);
             }
             if let Some(q) = src.quality.filter(|&q| s.quality < q) {
                 w::status(ui, w::State::Warn, &format!("Lower than the original (≈{q})"), None);
@@ -405,7 +413,7 @@ impl App {
             w::note(ui, "Only used when the picture changes.");
         }
         w::menu_line(ui);
-        w::checkbox(ui, &mut s.keep_backup, "Keep .bak backup", "Copy the original before the first overwrite");
+        w::checkbox(ui, &mut s.keep_backup, "Keep .bak backup", "Copy the original before the first overwrite", None);
         w::menu_line(ui);
         let busy = (!self.can_write()).then_some("Wait until the current job ends");
         let edited = self.has_pixel_edit() || self.meta != MetaChange::Keep;

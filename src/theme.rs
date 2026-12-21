@@ -37,6 +37,10 @@ pub const FOCUS: Color32 = Color32::from_rgb(0x6E, 0xA3, 0xFF);
 pub const OK: Color32 = Color32::from_rgb(0x5F, 0xBF, 0x8A);
 pub const WARN: Color32 = Color32::from_rgb(0xE3, 0xA8, 0x3C);
 pub const BAD: Color32 = Color32::from_rgb(0xF0, 0x70, 0x6A);
+/// Slider tracks that show what the slider does.
+pub const TRACK_TEMPERATURE: [Color32; 3] = [Color32::from_rgb(74, 124, 214), TRACK, Color32::from_rgb(222, 178, 66)];
+pub const TRACK_TINT: [Color32; 3] = [Color32::from_rgb(78, 168, 92), TRACK, Color32::from_rgb(196, 86, 178)];
+pub const TRACK_SATURATION: [Color32; 3] = [Color32::from_rgb(72, 72, 74), Color32::from_rgb(138, 98, 98), Color32::from_rgb(214, 74, 74)];
 /// Overlay on areas marked for removal.
 pub const MARK: Color32 = Color32::from_rgba_premultiplied(120, 30, 30, 120);
 

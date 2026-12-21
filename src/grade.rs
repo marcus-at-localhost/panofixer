@@ -72,15 +72,15 @@ impl Default for Grade {
 pub type Field = (&'static str, &'static str, fn(&mut Grade) -> &mut f32);
 
 pub const ADJUST_FIELDS: [Field; 10] = [
-    ("Exposure", "Overall light, applied in linear light (±100 = ±2 stops on Pano360's scale)", |g| &mut g.exposure),
-    ("Highlights", "Darken (−) or brighten (+) the bright tones; black and white stay fixed", |g| &mut g.highlights),
-    ("Shadows", "Brighten (+) or darken (−) the dark tones; black and white stay fixed", |g| &mut g.shadows),
-    ("Contrast", "S-curve around the middle gray", |g| &mut g.contrast),
-    ("Brightness", "Midtones lighter (+) or darker (−); black and white stay fixed", |g| &mut g.brightness),
-    ("Black point", "+ deepens blacks (more of the darkest tones become black), − lifts them (faded look)", |g| &mut g.black_point),
-    ("Saturation", "All colors stronger (+) or weaker (−); −100 = black and white", |g| &mut g.saturation),
-    ("Vibrance", "Boosts muted colors more than already strong ones; grays stay gray", |g| &mut g.vibrance),
-    ("Temperature", "Cooler (−, bluer) or warmer (+, more yellow)", |g| &mut g.temperature),
+    ("Exposure", "Overall light", |g| &mut g.exposure),
+    ("Highlights", "Bright tones darker (−) or brighter (+)", |g| &mut g.highlights),
+    ("Shadows", "Dark tones darker (−) or brighter (+)", |g| &mut g.shadows),
+    ("Contrast", "Difference between dark and bright", |g| &mut g.contrast),
+    ("Brightness", "Midtones darker (−) or lighter (+)", |g| &mut g.brightness),
+    ("Black point", "Lifts (−) or deepens (+) the blacks", |g| &mut g.black_point),
+    ("Saturation", "All colors. −100 is black and white", |g| &mut g.saturation),
+    ("Vibrance", "Muted colors more than strong ones", |g| &mut g.vibrance),
+    ("Temperature", "Cooler (−) or warmer (+)", |g| &mut g.temperature),
     ("Tint", "Greener (−) or more magenta (+)", |g| &mut g.tint),
 ];
 
@@ -96,8 +96,7 @@ pub fn presets() -> [Preset; 2] {
         Preset { name: "Neutral", tip: "No color changes", grade: Grade::default() },
         Preset {
             name: "Woodland backlight",
-            tip: "Enhance 43 with Highlights −1, Contrast +1, Brightness +19, Black point −41, Saturation +5, Vibrance +30, \
-                  Temperature −7. Calibrated against reference exports of one backlit woodland scene; other scenes may differ.",
+            tip: "For scenes shot against the light under trees",
             grade: Grade {
                 enhance_on: true,
                 enhance: 43.0,
