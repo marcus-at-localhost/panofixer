@@ -1421,10 +1421,15 @@ impl App {
                     i.key_pressed(Key::Num3),
                     i.key_pressed(Key::Num4),
                     i.key_pressed(Key::Escape),
+                    i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace),
                 ],
             )
         });
-        let [o, s, f, g, r, next, prev, z, y, e, f11, k1, k2, k3, k4, esc] = keys;
+        let [o, s, f, g, r, next, prev, z, y, e, f11, k1, k2, k3, k4, esc, del] = keys;
+        // Delete (or Backspace) drops all pending retouch marks at once.
+        if del && !cmd {
+            self.rt.clear_pending_marks();
+        }
         if esc && self.rt.tool != retouch_ui::Tool::Look {
             self.rt.tool = retouch_ui::Tool::Look;
             self.set_retouch_before(false);

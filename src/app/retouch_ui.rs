@@ -127,6 +127,15 @@ impl RetouchUi {
         self.before = false;
     }
 
+    /// Delete key / "Clear all marks": drop every pending mark. Returns whether any were pending.
+    pub fn clear_pending_marks(&mut self) -> bool {
+        if self.strokes.is_empty() {
+            return false;
+        }
+        self.clear_selection();
+        true
+    }
+
     fn clear_selection(&mut self) {
         self.strokes.clear();
         self.clone_stroke = None;
@@ -764,6 +773,22 @@ impl App {
                     });
                     theme::hint(ui, "Hold Space and drag, or right-drag, to move the view at any time.");
                 }
+                // Pending marks: say so and offer clearing them all right next to the tools, so the
+                // way out is visible without scrolling to the Remove button.
+                if !self.rt.strokes.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(format!("{}  Marked area pending", ic::PAINT_BRUSH)).size(12.5).color(TEXT));
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui
+                                .add(egui::Button::new(format!("{}  Clear all marks", ic::TRASH)).min_size(Vec2::new(0.0, 26.0)))
+                                .on_hover_text("Remove every mark at once (Delete). Ctrl+Z takes back only the last one.")
+                                .clicked()
+                            {
+                                self.rt.clear_selection();
+                            }
+                        });
+                    });
+                }
 
                 // 2. Ground shortcuts.
                 ui.horizontal(|ui| {
@@ -830,12 +855,12 @@ impl App {
                             self.remove_selection(&ctx);
                         }
                     }
-                    if has_sel && theme::icon_button(ui, true, ic::TRASH, "Clear the marks").clicked() {
+                    if has_sel && theme::icon_button(ui, true, ic::TRASH, "Clear all marks (Delete)").clicked() {
                         self.rt.clear_selection();
                     }
                 });
                 if has_sel {
-                    theme::hint(ui, "Ctrl+Z: undo last mark · trash: clear all marks");
+                    theme::hint(ui, "Ctrl+Z: undo the last mark · Delete or trash: clear all marks");
                 }
                 if self.rt.strokes.is_empty() {
                     self.retouch_comparison_ui(ui, &ctx, ready);

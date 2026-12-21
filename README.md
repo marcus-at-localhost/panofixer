@@ -92,7 +92,8 @@ Use **Retouch** in the 360° view to remove a tripod, camera rig, person, or sma
 1. Pick a tool in the Retouch card: **Move** drags the picture, **Brush** paints over what should go,
    **Eraser** takes marks back, and **Clone** copies a clean area. While Brush, Eraser, or Clone is
    selected, hold **Space** and drag, or drag with the right mouse button, to move the view; the wheel
-   zooms. Ctrl+Z takes back the last brush stroke.
+   zooms. Ctrl+Z takes back the last brush stroke; **Clear all marks** (shown next to the tools while
+   something is marked) or Delete removes every mark at once.
 2. Under **Remove with**, choose **Texture** (built in, instant, best for grass, sand, and fine
    texture) or **LaMa AI** (optional 208 MB model downloaded once, better at continuing lines, edges,
    and structures; about 15 s for small areas, longer for large ones). Then click **Remove marked
@@ -243,6 +244,7 @@ opened the same way.
 | Retouch: left mouse / Move / Space+drag or right-drag / Alt+click | Paint marks or clone / look around / look around while painting / pick clone source |
 | Retouch: Alt+click | Clone: pick where to copy from |
 | Retouch: Ctrl+Z | Take back the last brush stroke (with marks pending), else undo the last fix |
+| Retouch: Delete / Backspace | Clear all pending marks |
 | Esc | End the retouch brush |
 | F11 | Full screen |
 

@@ -19,6 +19,8 @@
 
 ### Fixed
 
+- **Retouch:** Pending marks are easy to clear: a **Clear all marks** button appears next to the tools
+  as soon as something is marked, and Delete (or Backspace) clears them too.
 - **Retouch navigation:** The view is no longer locked while a paint tool is selected. Pick Move, hold
   Space and drag, or drag with the right mouse button to look around without painting marks. A running
   repair no longer locks the left button either.
