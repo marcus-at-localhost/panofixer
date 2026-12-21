@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.7.1] - 2026-12-22
+
 ### Changed
 
 - **Window title:** Shows the version number after the app name.
