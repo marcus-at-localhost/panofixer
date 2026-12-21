@@ -1053,7 +1053,7 @@ impl App {
         }
         if self.switch.is_some() {
             self.after_save = None;
-            self.toast(ctx, "Wait for the profile change to finish", true);
+            self.toast(ctx, "Wait for the profile change to finish", false);
             return;
         }
         // What is saved is what the view shows outside a comparison.
@@ -1062,7 +1062,7 @@ impl App {
         let Some(doc) = &self.doc else { return };
         if doc.applied != self.retouch {
             self.after_save = None;
-            self.toast(ctx, "Wait for the repair to finish", true);
+            self.toast(ctx, "Wait for the repair to finish", false);
             return;
         }
         let geometry = self.has_geometry_edit();
@@ -1089,7 +1089,7 @@ impl App {
                 meta = Some(Some(g));
             }
         }
-        let same_file = target == doc.path;
+        let same_file = same_file(&target, &doc.path);
         let mut jpeg = doc.jpeg.clone();
         let eff = self.effective_grade();
         if let (Some(raw), Some(t)) = (&doc.raw, eff.balanced_table.filter(|_| eff.balanced_active())) {
@@ -1211,7 +1211,7 @@ impl App {
     /// Render the current view at full quality and write it as a JPEG.
     fn start_flat_export(&mut self, ctx: &egui::Context, target: PathBuf, w: u32, h: u32) {
         if self.switch.is_some() {
-            self.toast(ctx, "Wait for the profile change to finish", true);
+            self.toast(ctx, "Wait for the profile change to finish", false);
             return;
         }
         self.profile_compare = None;
@@ -1263,6 +1263,7 @@ impl App {
                         self.doc = Some(doc);
                         self.doc_serial += 1;
                         self.load_error = None;
+                        self.toast = after_open(self.toast.take());
                         self.reset_edits();
                         self.clear_history();
                     }
@@ -1278,7 +1279,7 @@ impl App {
                 self.last_save = Some(res.clone());
                 match res {
                     Ok(path) => {
-                        let same = self.doc.as_ref().map(|d| d.path == path).unwrap_or(false);
+                        let same = self.doc.as_ref().is_some_and(|d| same_file(&d.path, &path));
                         self.toast(ctx, format!("Saved {}", file_name(&path)), false);
                         let after = self.after_save.take();
                         if self.is_raw_doc() && is_jpeg(&path) {
@@ -1802,6 +1803,17 @@ impl App {
             self.last_title = title;
         }
     }
+}
+
+/// Whether two paths name the same file, however they are written.
+fn same_file(a: &Path, b: &Path) -> bool {
+    // Windows ignores upper and lower case, so existing files are compared by their real name.
+    a == b || matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
+/// The message that is still useful once another photo is open: errors were about the one before.
+fn after_open(toast: Option<Toast>) -> Option<Toast> {
+    toast.filter(|t| !t.sticky)
 }
 
 /// SHA-256 of a file as hex (empty if it can't be read).
@@ -2994,5 +3006,24 @@ mod tests {
         let graded = load(q).unwrap();
         assert_eq!((graded.w, graded.h), (300, 100));
         assert_ne!(graded.jpeg.rest, doc.jpeg.rest);
+    }
+
+    #[test]
+    fn a_file_is_recognized_in_other_spelling() {
+        let dir = std::env::temp_dir().join(format!("pano360-same-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("Photo.jpg");
+        std::fs::write(&file, b"x").unwrap();
+        let (other, new) = (dir.join("photo.JPG"), dir.join("new.jpg"));
+        let found = (same_file(&file, &other), same_file(&file, &new), same_file(&new, &new));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(found, (true, false, true));
+    }
+
+    #[test]
+    fn opening_a_photo_drops_old_errors_only() {
+        let toast = |sticky| Some(Toast { text: "x".into(), sticky, until: 0.0 });
+        assert!(after_open(toast(true)).is_none());
+        assert!(after_open(toast(false)).is_some());
     }
 }

@@ -4,13 +4,17 @@ _Last updated: 2026-12-22, after the interface redesign. Update this file after 
 
 **Interface redesign (unreleased, branch `interface-redesign`):** The app follows [DESIGN.md](DESIGN.md): an icon
 strip, one panel at a time, saving in the top bar, state in the footer, shared controls in `src/widgets.rs`.
-Verification on 2026-12-22 (Windows x64 GNU): 142 unit tests passed, 4 ignored; all 17 default self-test steps passed
-in the development build. The release build and the RAW and INSP steps (`PANO360_SELFTEST_DNG`) are covered below.
+Verification on 2026-12-22 (Windows x64 GNU): 147 unit tests passed, 4 ignored; all 17 default self-test steps passed.
+The release build before the review fixes also passed all 20 steps with a real DNG and an INSP photo
+(`PANO360_SELFTEST_DNG`).
 
 - Keyboard pass with scripted keys (`PANO360_SCREENSHOT_SCENE="keys …"`): opened panels from the strip, changed Enhance
   with the arrow keys, added 360° metadata, opened the save menu, discarded changes, opened the Save as copy dialog,
   exported a flat photo. The focus ring was visible at each stop looked at. Painting needs a mouse.
 - The self-test opens each of the six windows and closes it with Esc.
+- Open after the review: a long repair shows no progress while another panel is open; Esc can close an error and a window
+  at once; a load error on the start screen also appears as a message; some RAW reasons are longer than 60 characters;
+  a double-click reset can leave one extra undo step.
 - Not tried in the window: a real Street View sign-in and upload, the engine and AI model downloads, and a screen
   reader. Their code moved but their logic did not change.
 
@@ -20,20 +24,19 @@ Small AI tiles invented sharp ladder/grid lines in large holes, so its tile deta
 distance to real context and clamped to the photo's own local detail strength (`AI_SMALL_DETAIL_*`).
 Measured on this PC on two 12K panoramas: Small AI 2.4 s (small area) and 7–10 s (32–44° area),
 LaMa AI 47–59 s on the same large areas. On a smooth water/leaves nadir Small AI looked natural; on
-a busy stone wall it smeared more than LaMa. The Retouch card follows DESIGN.md section 1 (hints moved
-to tooltips and the README); Clear marks sits under the tools, plus Delete/Backspace. The default
+a busy stone wall it smeared more than LaMa. Clear marks is the trash icon in the panel header, plus Delete/Backspace. The default
 self-test (17 steps) checks that an AI method without its model keeps the marks; with
 `PANO360_SELFTEST_AI=1` an 18th step switches the real result between LaMa AI, Small AI and Texture
 on the same marks (passed with both models installed). Unverified in the GUI: the in-app download and
 cancel of the small model (the file was fetched manually to the same path with the same checksum).
 
-**Retouch (unreleased):** The Retouch card shows Move, Brush, Eraser, and Clone as visible tools. The
-view can always be dragged while painting: Move, Space+drag, or right-drag; after a repair or Mark the
-nadir, the tool returns to Move. Brush and Eraser stage an editable selection. Remove applies Texture
+**Retouch (unreleased):** The Retouch panel shows Move, Brush, Eraser, and Clone as visible tools. The
+view can always be dragged while painting: Move, Space+drag, or right-drag; after a repair or Mark
+tripod, the tool returns to Move. Brush and Eraser stage an editable selection. Remove applies Texture
 or the optional LaMa AI model (208 MB, downloaded on request). Before shows the pre-repair pixels.
 Once both result patches are ready, switching between them uses the same source and mask and retains
-the other edit history. Look down, Mark the nadir, the nadir radius, Clear, the method choice, and the
-model state are all visible in the card. Applying a patch rebuilds the panorama pyramid. RAW profile
+the other edit history. Mark tripod with its radius, Clear and the method choice are in the panel; the
+models are managed in Settings. Applying a patch rebuilds the panorama pyramid. RAW profile
 selection comes before Retouch because repairs depend on the development they were sampled from.
 
 Verification: 113 unit tests passed (4 ignored manual/benchmark checks), `cargo build --release`

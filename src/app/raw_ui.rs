@@ -182,6 +182,7 @@ impl App {
         self.doc = Some(doc);
         self.doc_serial += 1;
         self.load_error = None;
+        self.toast = after_open(self.toast.take());
         self.reset_edits();
         self.clear_history();
     }

@@ -381,36 +381,12 @@ impl App {
 
     fn save_menu(&mut self, ui: &mut Ui, kind: SaveKind) {
         let Some(src) = self.doc.as_ref().map(|d| d.src_info.clone()) else { return };
-        if !src.reusable() {
-            self.settings.same_as_original = false;
-        }
-        w::heading(ui, "JPEG quality");
-        let s = &mut self.settings;
-        let original = src.quality.map(|q| format!("≈{q}, {}", src.subsampling_label())).unwrap_or_default();
-        let blocked = (!src.reusable()).then_some("Not possible for this file");
-        if w::radio(ui, s.same_as_original, "Same as original", &original, "Closest to the original in quality and size", blocked) {
-            s.same_as_original = true;
-        }
-        if w::radio(ui, !s.same_as_original, "Custom", "", "", None) {
-            s.same_as_original = false;
-        }
-        if !s.same_as_original {
-            let mut q = s.quality as f32;
-            if w::SliderRow::new("Quality", 50.0..=100.0).default(92.0).tip("90 to 95 looks the same as the original").show(ui, &mut q) {
-                s.quality = q as u8;
-            }
-            if src.components != 1 {
-                w::checkbox(ui, &mut s.full_color, "Full color detail (4:4:4)", "Sharper color edges, larger file", None);
-            }
-            if let Some(q) = src.quality.filter(|&q| s.quality < q) {
-                w::status(ui, w::State::Warn, &format!("Lower than the original (≈{q})"), None);
-            }
-        }
+        quality_choice(ui, &mut self.settings, &src);
         if !matches!(kind, SaveKind::Pixels | SaveKind::NewFile) {
             w::note(ui, "Only used when the picture changes.");
         }
         w::menu_line(ui);
-        w::checkbox(ui, &mut s.keep_backup, "Keep .bak backup", "Copy the original before the first overwrite", None);
+        w::checkbox(ui, &mut self.settings.keep_backup, "Keep .bak backup", "Copy the original before the first overwrite", None);
         w::menu_line(ui);
         let busy = (!self.can_write()).then_some("Wait until the current job ends");
         let edited = self.has_pixel_edit() || self.meta != MetaChange::Keep;
@@ -458,6 +434,33 @@ impl App {
     }
 }
 
+/// JPEG quality for saves that encode the picture again.
+fn quality_choice(ui: &mut Ui, s: &mut Settings, src: &SourceInfo) {
+    // A file that cannot be matched uses the custom quality; the setting stays for the next photo.
+    let same = s.same_as_original && src.reusable();
+    w::heading(ui, "JPEG quality");
+    let original = src.quality.map(|q| format!("≈{q}, {}", src.subsampling_label())).unwrap_or_default();
+    let blocked = (!src.reusable()).then_some("Not possible for this file");
+    if w::radio(ui, same, "Same as original", &original, "Closest to the original in quality and size", blocked) {
+        s.same_as_original = true;
+    }
+    if w::radio(ui, !same, "Custom", "", "", None) && src.reusable() {
+        s.same_as_original = false;
+    }
+    if !same {
+        let mut q = s.quality as f32;
+        if w::SliderRow::new("Quality", 50.0..=100.0).default(92.0).tip("90 to 95 looks the same as the original").show(ui, &mut q) {
+            s.quality = q as u8;
+        }
+        if src.components != 1 {
+            w::checkbox(ui, &mut s.full_color, "Full color detail (4:4:4)", "Sharper color edges, larger file", None);
+        }
+        if let Some(q) = src.quality.filter(|&q| s.quality < q) {
+            w::status(ui, w::State::Warn, &format!("Lower than the original (≈{q})"), None);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -499,5 +502,17 @@ mod tests {
         let old = r#"{"keep_backup":false,"quality":88,"show_panel":true,"folds":{"file":true,"color":false}}"#;
         let s: Settings = serde_json::from_str(old).unwrap();
         assert!(!s.keep_backup && s.quality == 88 && s.show_panel && s.panel == PanelId::View);
+    }
+
+    #[test]
+    fn looking_at_the_quality_changes_no_setting() {
+        // A file whose compression cannot be reused.
+        let (ctx, src) = (egui::Context::default(), SourceInfo::default());
+        theme::apply(&ctx);
+        assert!(!src.reusable());
+        let mut s = Settings::default();
+        assert!(s.same_as_original);
+        ctx.run_ui(Default::default(), |ui| quality_choice(ui, &mut s, &src)).drop_without_applying_deltas();
+        assert!(s.same_as_original);
     }
 }

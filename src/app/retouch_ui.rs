@@ -652,10 +652,11 @@ impl App {
                     Ok(()) => {
                         self.toast(ctx, format!("{} is ready", model.name()), false);
                     }
-                    Err(e) => {
+                    Err(e) if is_failure(&e) => {
                         self.rt.error = Some(e.clone());
                         self.toast(ctx, e, true);
                     }
+                    Err(_) => {}
                 }
             }
             Err(TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
@@ -1214,6 +1215,11 @@ impl App {
     }
 }
 
+/// Whether a download ended with an error, not because the person canceled it.
+fn is_failure(error: &str) -> bool {
+    error != "Canceled."
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1229,5 +1235,11 @@ mod tests {
         assert_eq!(remove_step(Method::Fill, false, false, false, false), MarkFirst);
         assert_eq!(remove_step(Method::Ai, false, true, false, false), MarkFirst);
         assert_eq!(remove_step(Method::Ai, true, true, false, false), Remove);
+    }
+
+    #[test]
+    fn canceling_a_download_is_no_error() {
+        assert!(!is_failure("Canceled."));
+        assert!(is_failure("The connection was lost."));
     }
 }

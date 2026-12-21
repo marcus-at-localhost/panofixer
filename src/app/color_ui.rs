@@ -26,9 +26,7 @@ impl App {
             self.grade = Grade::default();
         }
         let blocked = (!self.has_grade()).then_some("No color changes yet");
-        let r = w::icon_button(ui, ic::EYE, "Hold to compare", self.compare, blocked);
-        let (focused, space) = ui.input(|i| (i.focused, i.key_down(Key::Space)));
-        self.compare = blocked.is_none() && focused && (r.is_pointer_button_down_on() || (r.has_focus() && space));
+        self.compare = w::hold_button(ui, ic::EYE, "Hold to compare", self.compare, blocked);
     }
 
     pub(super) fn color_panel(&mut self, ui: &mut Ui) {

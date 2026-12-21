@@ -145,7 +145,8 @@ is missing, add it to `src/widgets.rs`. A test there fails when a panel styles a
 | Quiet | No fill until hovered | Icon buttons and actions beside what they act on: reset, clear, remove |
 
 - Text buttons have no icon, and icon buttons have no text. Tiles are the only mix.
-- Actions that Undo can take back need no confirmation. Publishing and discarding unsaved changes do.
+- Actions that Undo can take back need no confirmation. Publishing does, and so does opening another
+  photo or closing the window with unsaved changes.
 
 ### Status
 

@@ -22,6 +22,8 @@
 
 - **Keyboard:** Tab reaches every control with a visible focus ring, and the arrow keys no longer turn the picture while
   a slider has the focus.
+- **Export** recognizes the open file even when its name is typed in different upper and lower case, so it can no longer
+  replace the original by accident.
 - **File info** no longer offers an unrelated DNG after an INSP photo was saved.
 
 ## [0.7.0] - 2026-12-21

@@ -46,7 +46,7 @@ impl App {
             let name = d.name.trim();
             let bad_name = name.is_empty() || name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|']);
             let target = d.dir.join(with_jpg_ext(name));
-            let is_source = self.doc.as_ref().is_some_and(|doc| doc.path == target);
+            let is_source = self.doc.as_ref().is_some_and(|doc| same_file(&doc.path, &target));
             let mut blocked = self.busy().then_some("Wait until the current job ends");
             if bad_name {
                 blocked = Some("Enter a valid file name");

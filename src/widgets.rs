@@ -79,9 +79,9 @@ fn right_side(ui: &mut Ui, out: f32, add: impl FnOnce(&mut Ui)) {
     ui.allocate_rect(inner.min_rect().intersect(space), Sense::hover());
 }
 
-/// Space that reacts to clicks. The caller paints it, so a disabled control is not faded twice.
-fn pressable(ui: &mut Ui, size: Vec2, blocked: Option<&str>) -> Response {
-    ui.add_enabled_ui(blocked.is_none(), |ui| ui.allocate_response(size, Sense::click())).inner
+/// Space that reacts to `sense`. The caller paints it, so a disabled control is not faded twice.
+fn pressable(ui: &mut Ui, size: Vec2, sense: Sense, blocked: Option<&str>) -> Response {
+    ui.add_enabled_ui(blocked.is_none(), |ui| ui.allocate_response(size, sense)).inner
 }
 
 fn rail_color(colors: &[Color32; 3], t: f32) -> Color32 {
@@ -257,7 +257,7 @@ fn cells<T: Copy + PartialEq>(ui: &mut Ui, selected: Option<T>, items: &[Choice<
         ui.spacing_mut().item_spacing.x = gap;
         for item in items {
             let on = selected == Some(item.value);
-            let r = pressable(ui, Vec2::new(width, height), item.blocked);
+            let r = pressable(ui, Vec2::new(width, height), Sense::click(), item.blocked);
             r.widget_info(|| WidgetInfo::selected(Role::RadioButton, item.blocked.is_none(), on, item.label));
             let (hover, p) = (r.hovered() && item.blocked.is_none(), ui.painter());
             let fill = match (on, hover, tile) {
@@ -378,7 +378,12 @@ pub fn button(ui: &mut Ui, kind: Kind, text: &str, width: f32, tip: &str, blocke
 }
 
 fn icon_cell(ui: &mut Ui, icon: &str, tip: &str, on: bool, blocked: Option<&str>, size: f32, icon_size: f32) -> Response {
-    let r = pressable(ui, Vec2::splat(size), blocked);
+    sensing_icon(ui, icon, tip, on, blocked, size, icon_size, Sense::click())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn sensing_icon(ui: &mut Ui, icon: &str, tip: &str, on: bool, blocked: Option<&str>, size: f32, icon_size: f32, sense: Sense) -> Response {
+    let r = pressable(ui, Vec2::splat(size), sense, blocked);
     r.widget_info(|| {
         let mut info = WidgetInfo::labeled(Role::Button, blocked.is_none(), name_of(tip));
         info.selected = on.then_some(true);
@@ -401,6 +406,14 @@ fn icon_cell(ui: &mut Ui, icon: &str, tip: &str, on: bool, blocked: Option<&str>
 /// Icon button in a panel. The tooltip starts with the button's name.
 pub fn icon_button(ui: &mut Ui, icon: &str, tip: &str, on: bool, blocked: Option<&str>) -> Response {
     icon_cell(ui, icon, tip, on, blocked, 32.0, ICON)
+}
+
+/// Icon button that acts while it is held down, with the mouse or Space. Returns whether it is held.
+pub fn hold_button(ui: &mut Ui, icon: &str, tip: &str, on: bool, blocked: Option<&str>) -> bool {
+    // A press that only senses clicks ends after a moment or when the pointer moves.
+    let r = sensing_icon(ui, icon, tip, on, blocked, 32.0, ICON, Sense::click_and_drag());
+    let (focused, space) = ui.input(|i| (i.focused, i.key_down(egui::Key::Space)));
+    blocked.is_none() && focused && (r.is_pointer_button_down_on() || (r.has_focus() && space))
 }
 
 /// Icon at the end of a row, as high as the row.
@@ -507,7 +520,7 @@ pub fn menu_line(ui: &mut Ui) {
 
 /// An action in a menu. A click closes the menu.
 pub fn menu_item(ui: &mut Ui, text: &str, blocked: Option<&str>) -> bool {
-    let r = pressable(ui, Vec2::new(ui.available_width(), 28.0), blocked);
+    let r = pressable(ui, Vec2::new(ui.available_width(), 28.0), Sense::click(), blocked);
     r.widget_info(|| WidgetInfo::labeled(Role::MenuItem, blocked.is_none(), text));
     let hover = r.hovered() && blocked.is_none();
     if hover {
@@ -710,10 +723,14 @@ pub fn credit(ui: &mut Ui, text: &str) {
 /// Running work: what happens, a bar, and Cancel. Returns true when Cancel was clicked.
 pub fn progress(ui: &mut Ui, text: &str, fraction: Option<f32>, can_cancel: bool) -> bool {
     let mut cancel = false;
-    row(ui, text, |ui| {
+    // Cancel first, so that a long text is shortened instead of pushing it away.
+    ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 28.0), Layout::right_to_left(Align::Center), |ui| {
         if can_cancel {
             cancel = button(ui, Kind::Quiet, "Cancel", 0.0, "", None).clicked();
         }
+        ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+            ui.add(egui::Label::new(RichText::new(text).font(theme::body()).color(LABEL)).truncate());
+        });
     });
     let (r, resp) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 4.0), Sense::hover());
     resp.widget_info(|| WidgetInfo { value: fraction.map(|f| f as f64), ..WidgetInfo::labeled(Role::ProgressIndicator, true, text) });
@@ -979,7 +996,7 @@ mod tests {
                 tiles(ui, Some(1), &cells);
             });
             check("progress", &mut |ui| {
-                progress(ui, "Working", None, true);
+                progress(ui, "Waiting for you to allow access in the browser…", None, true);
             });
         });
         for (name, w, max) in width {
@@ -1143,5 +1160,31 @@ mod tests {
         rig.frame(vec![], &mut ui);
         let focused = rig.ctx.memory(|m| m.focused()).and_then(|id| rig.ctx.read_response(id)).expect("focus").rect;
         assert!(focused.center().x > 120.0, "focus is on the label at {focused:?}");
+    }
+
+    #[test]
+    fn a_hold_button_stays_on_until_it_is_released() {
+        let (mut rig, mut held) = (Rig::new(), false);
+        let mut ui = |ui: &mut Ui| held = hold_button(ui, ic::EYE, "Hold to compare", false, None);
+        rig.frame(vec![], &mut ui);
+        let at = rig.rect(Role::Button, "Hold to compare").center();
+        let press = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+        rig.frame(vec![Event::PointerMoved(at)], &mut ui);
+        rig.frame(vec![press(true)], &mut ui);
+        for i in 0..150 {
+            // Three seconds, with a hand that is not quite still.
+            rig.frame(vec![Event::PointerMoved(at + Vec2::new((i % 12) as f32, 0.0))], &mut ui);
+        }
+        assert!(held_now(&mut rig, at), "the comparison ended while the button was held");
+        let mut ui = |ui: &mut Ui| held = hold_button(ui, ic::EYE, "Hold to compare", false, None);
+        rig.frame(vec![press(false)], &mut ui);
+        rig.frame(vec![], &mut ui);
+        assert!(!held);
+    }
+
+    fn held_now(rig: &mut Rig, at: Pos2) -> bool {
+        let mut held = false;
+        rig.frame(vec![Event::PointerMoved(at)], &mut |ui| held = hold_button(ui, ic::EYE, "Hold to compare", false, None));
+        held
     }
 }

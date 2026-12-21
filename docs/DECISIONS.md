@@ -258,7 +258,7 @@ blending only high-frequency detail avoids visible tile color seams.
 **Decision:** The Retouch panel exposes Move, Brush, Eraser, and Clone directly. While a paint tool is
 selected, holding Space and dragging with the left button, or dragging with the right or middle
 button, moves the view without painting; a running repair or RAW switch also returns the left button
-to navigation. After a repair or Mark the nadir, the tool switches back to Move.
+to navigation. After a repair or Mark tripod, the tool switches back to Move.
 **Why:** People who picked Brush could not tell how to drag the picture and accidentally painted
 marks when trying. A visible Move tool plus two familiar drag gestures keeps the view reachable at
 all times.

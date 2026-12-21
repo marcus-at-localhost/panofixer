@@ -113,8 +113,8 @@ Full description: docs/RAW.md.
 | --- | --- | --- |
 | Brush radius | default 40, range 4–250 screen points (logarithmic slider) | `retouch_ui::BRUSH_*` |
 | Brush stamps | every 0.3 × brush radius along a stroke; stored as sphere directions | `retouch_ui::STAMP_SPACING` |
-| "Mark the nadir" circle | default 20°, range 3–50° from straight down (of the turned/leveled image) | `retouch_ui::NADIR_*` |
-| "Look down" | Dewarp lens, 110° field of view, tilt −89.9° | `retouch_ui::LOOK_DOWN_FOV`, `App::look_down` |
+| "Mark tripod" circle | default 20°, range 3–50° from straight down (of the turned/leveled image) | `retouch_ui::NADIR_*` |
+| View after Mark tripod | Dewarp lens, 110° field of view, tilt −89.9° | `retouch_ui::LOOK_DOWN_FOV`, `App::look_down` |
 | Largest area per fix | 65° angular radius (130° across) | `retouch::MAX_AREA_DEG` |
 | Work picture | rectilinear, centered on the marks; Texture and AI half angle = radius + clamp(radius × 0.5, 4°, 15°) (max 72°), Clone = radius + 1° | `retouch::CONTEXT_*`, `retouch::make_patch` |
 | Work picture size | one panorama pixel per pixel in the middle; Texture, AI, and Clone max 3072 px | `retouch::FILL_MAX_PX`, `CLONE_MAX_PX` |

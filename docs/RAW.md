@@ -40,7 +40,7 @@ AsShotNeutral, ColorMatrix1, the capture time (EXIF, or the main directory's Dat
 4. The **RAW** section at the top of the Color panel offers **Profile** and **Balanced** (see below).
 5. The footer says `Unsaved: writes a new JPEG`; **Save** (Ctrl+S) suggests `<name>-<Profile>.jpg`
    (`<name>-Natural-Balanced.jpg` with Balanced) next to the DNG. After saving, the saved JPEG is opened as a normal
-   photo and File info offers to open the DNG again, which is how you change the profile or Balanced. The DNG is never modified.
+   photo and File info names the DNG it came from. Open the DNG again to change the profile or Balanced. The DNG is never modified.
 
 Every DNG opens with Natural and Original (Balanced off); the choice is per document and not remembered. Color tools
 in the Color panel work on the developed image like on any JPEG.
