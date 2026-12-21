@@ -14,6 +14,13 @@ Verification: 108 release unit tests and all 16 desktop self-test checks passed.
 stages a brush selection, verifies the erase stroke and its undo, applies Texture, checks Clone and
 undo, and verifies the saved JPEG.
 
+**Model evaluation:** Texture remains the initial default. A 440 MB INT8 export of Moebius took
+48–49 s per 512 px crop on Intel Iris Xe with OpenVINO after a 113 s session setup. The GPU outputs
+had severe color artifacts, so that configuration failed visual verification. ONNX Runtime CPU
+produced usable bridge and grass results in 499 and 497 s during development runs. Big LaMa (208 MB)
+reconstructed the bridge plank joint better than the existing 30 MB model. High-zoom grass detail
+was better with Texture. The fixed-size AI fills still visibly softened the long pavement repair.
+
 The architecture review found two distinct image-quality gaps. Flow can improve overlap agreement
 while bending visible edges. RAW tone and color are applied to the dual-fisheye frame before the
 stitcher produces an 8-bit panorama, so the editor can adjust the rendered tones but cannot recover

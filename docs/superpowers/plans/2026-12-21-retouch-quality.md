@@ -38,8 +38,8 @@
 
 ### Task 3. Measure models on the three photo fixtures
 
-- [ ] Capture identical model inputs and masks from the patches. Compare quantized Moebius, current AI, Big LaMa, and Texture, then inspect the reprojected results at full inspection zoom.
-- [ ] Record model bytes, cold and warm execution, memory, and the platform used. Keep the existing default if the candidate is unverified or loses detail. Report the product choice and reasoning.
+- [x] Capture identical model inputs and masks from the patches. Compare quantized Moebius, current AI, Big LaMa, and Texture, then inspect the reprojected results at full inspection zoom.
+- [x] Record model bytes, cold and warm execution, memory, and the platform used. Keep the existing default if the candidate is unverified or loses detail. Report the product choice and reasoning.
 
 ### Task 4. Correct cast shadows
 
