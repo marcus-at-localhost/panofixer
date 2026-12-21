@@ -273,3 +273,15 @@ change is separate work.
 **Why:** Each new feature had added its own hints, badges and text sizes, until the Retouch card
 explained the same action in several places. Restyling the existing cards was considered, but it
 would keep every tool competing for the same column.
+
+## D25 – Two optional AI models, the small one with guarded tile detail
+
+**Decision:** Retouch offers LaMa AI (208 MB) and Small AI (MI-GAN, 30 MB) as separate removal
+methods (`Method::Ai`, `Method::AiSmall`) on the same patch, comparison and undo path as Texture.
+Both share the crop-wide pass plus native-tile detail. Small AI tile detail fades out from 64 px to
+160 px away from the tile's real context and is clamped to 2 × the photo's own local detail
+strength; LaMa tiles stay unguarded.
+**Why:** The person asked to switch between both models once tiles fixed the blur. The small model is
+5–7× faster on large areas but its tiles invented sharp ladder and grid lines in large holes; the
+guard removed them on real photos while keeping texture next to real detail. Keeping both as methods
+reuses the existing same-mask comparison instead of a separate model setting.

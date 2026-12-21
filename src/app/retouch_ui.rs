@@ -2,8 +2,9 @@
 
 use super::{App, Mode, RenderKey};
 use crate::render::{self, Pano};
+use crate::aimodel::Model;
 use crate::retouch::{self, Method, Stamp, Stroke};
-use crate::theme::{self, ACCENT, BAD, OK, TEXT, WEAK};
+use crate::theme::{self, ACCENT, BAD, TEXT, WEAK};
 use eframe::egui::{self, Color32, ColorImage, Pos2, Rect, RichText, Stroke as Line, TextureHandle, TextureOptions, Ui, Vec2};
 use egui_phosphor::regular as ic;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -35,6 +36,7 @@ pub enum Tool {
 
 /// AI model download in progress.
 pub struct ModelDownload {
+    model: Model,
     done: Arc<AtomicU64>,
     cancel: Arc<AtomicBool>,
     rx: Receiver<Result<(), String>>,
@@ -87,8 +89,26 @@ pub struct RetouchUi {
     before: bool,
     pub method_choice: Option<Method>,
     pub download: Option<ModelDownload>,
-    /// Cached "AI model installed" check.
-    ai_installed: Option<bool>,
+    /// Cached "AI model installed" checks, per model.
+    ai_installed: [Option<bool>; 2],
+}
+
+/// Button and message name of a retouch method.
+pub fn method_label(m: Method) -> &'static str {
+    match m {
+        Method::Fill => "Texture",
+        Method::Clone => "Clone",
+        Method::Ai | Method::AiSmall => m.ai_model().map(Model::name).unwrap_or("AI"),
+    }
+}
+
+fn method_icon(m: Method) -> &'static str {
+    match m {
+        Method::Fill => ic::SPARKLE,
+        Method::Clone => ic::STAMP,
+        Method::Ai => ic::ROBOT,
+        Method::AiSmall => ic::LIGHTNING,
+    }
 }
 
 impl Default for RetouchUi {
@@ -115,7 +135,7 @@ impl Default for RetouchUi {
             before: false,
             method_choice: None,
             download: None,
-            ai_installed: None,
+            ai_installed: [None, None],
         }
     }
 }
@@ -390,7 +410,7 @@ impl App {
             return;
         }
         let method = self.fill_method();
-        if method == Method::Ai && !self.ai_ready() {
+        if method.ai_model().is_some_and(|m| !self.ai_ready(m)) {
             return;
         }
         self.start_fix(ctx, method, self.rt.strokes.clone());
@@ -407,12 +427,11 @@ impl App {
         let build_from = source.clone();
         let action = FixAction::Apply { method, strokes, source };
         let label = match method {
-            Method::Fill => "Removing with Texture…",
-            Method::Ai => "Removing with LaMa AI…",
-            Method::Clone => "Cloning…",
+            Method::Clone => "Cloning…".to_string(),
+            m => format!("Removing with {}…", method_label(m)),
         };
         self.set_retouch_before(false);
-        self.run_fix(ctx, label, base, action, move || {
+        self.run_fix(ctx, &label, base, action, move || {
             let patch = Arc::new(retouch::make_patch(&build_from, &job)?);
             let pano = retouch::rebuild(&build_from, std::slice::from_ref(&patch));
             Ok((Some(patch), Arc::new(pano)))
@@ -425,9 +444,9 @@ impl App {
         }
         let Some(comparison) = self.active_comparison() else { return };
         let cached = comparison.options.iter().find(|p| p.method == method).cloned();
-        if cached.is_none() && method == Method::Ai && !self.ai_ready() {
-            // Point the method selector at AI so its download button is right there.
-            self.rt.method_choice = Some(Method::Ai);
+        if cached.is_none() && method.ai_model().is_some_and(|m| !self.ai_ready(m)) {
+            // Point the method selector at that model so its download button is right there.
+            self.rt.method_choice = Some(method);
             return;
         }
         let comparison = self.active_comparison().unwrap();
@@ -435,8 +454,8 @@ impl App {
         let source = comparison.source.clone();
         let job = retouch::Job { method, strokes: comparison.strokes.clone(), clone_rot: None };
         self.set_retouch_before(false);
-        let label = if method == Method::Ai { "Showing AI…" } else { "Showing Texture…" };
-        self.run_fix(ctx, label, base, FixAction::Compare, move || {
+        let label = format!("Showing {}…", method_label(method));
+        self.run_fix(ctx, &label, base, FixAction::Compare, move || {
             let patch = match cached {
                 Some(patch) => patch,
                 None => Arc::new(retouch::make_patch(&source, &job)?),
@@ -518,7 +537,10 @@ impl App {
                             source, strokes, options: vec![patch],
                         });
                         if method != Method::Clone {
-                            self.settings.retouch_ai = method == Method::Ai;
+                            self.settings.retouch_ai = method.ai_model().is_some();
+                            if self.settings.retouch_ai {
+                                self.settings.retouch_ai_small = method == Method::AiSmall;
+                            }
                             self.rt.clear_selection();
                         }
                         // Back to Move so the finished result can be dragged and inspected right away.
@@ -530,6 +552,7 @@ impl App {
                         let new = old.replacing_last(patch.clone());
                         self.history.replace_retouch(&old, &new);
                         self.retouch = new;
+                        self.rt.last_secs = done.secs;
                         if let Some(comparison) = self.rt.comparison.as_mut() {
                             if !comparison.options.iter().any(|p| Arc::ptr_eq(p, &patch)) {
                                 comparison.options.push(patch);
@@ -553,23 +576,27 @@ impl App {
 
     /// Whether the AI model is installed (checked once, refreshed after a download or removal).
     /// Automated runs never use it, so checks stay repeatable.
-    fn ai_ready(&mut self) -> bool {
-        if self.auto.is_some() {
+    fn ai_ready(&mut self, model: Model) -> bool {
+        if self.automated && !ai_self_test() {
             return false;
         }
-        *self.rt.ai_installed.get_or_insert_with(crate::aimodel::installed)
+        *self.rt.ai_installed[model as usize].get_or_insert_with(|| crate::aimodel::installed(model))
     }
 
     fn fill_method(&self) -> Method {
         // Automated runs use Texture unless a screenshot scene explicitly selects AI (never downloads).
-        if self.auto.is_some() {
+        if self.automated {
             self.rt.method_choice.unwrap_or(Method::Fill)
         } else {
-            self.rt.method_choice.unwrap_or(if self.settings.retouch_ai { Method::Ai } else { Method::Fill })
+            self.rt.method_choice.unwrap_or(match (self.settings.retouch_ai, self.settings.retouch_ai_small) {
+                (false, _) => Method::Fill,
+                (true, false) => Method::Ai,
+                (true, true) => Method::AiSmall,
+            })
         }
     }
 
-    fn start_model_download(&mut self, ctx: &egui::Context) {
+    fn start_model_download(&mut self, ctx: &egui::Context, model: Model) {
         if self.rt.download.is_some() {
             return;
         }
@@ -579,6 +606,7 @@ impl App {
         let (d, c, cx) = (done.clone(), cancel.clone(), ctx.clone());
         std::thread::spawn(move || {
             let res = crate::aimodel::install(
+                model,
                 &|n, _| {
                     d.store(n, Ordering::Relaxed);
                     cx.request_repaint();
@@ -588,18 +616,19 @@ impl App {
             let _ = tx.send(res);
             cx.request_repaint();
         });
-        self.rt.download = Some(ModelDownload { done, cancel, rx });
+        self.rt.download = Some(ModelDownload { model, done, cancel, rx });
     }
 
     fn poll_model_download(&mut self, ctx: &egui::Context) {
         let Some(dl) = &self.rt.download else { return };
         match dl.rx.try_recv() {
             Ok(res) => {
+                let model = dl.model;
                 self.rt.download = None;
-                self.rt.ai_installed = None;
+                self.rt.ai_installed[model as usize] = None;
                 match res {
                     Ok(()) => {
-                        self.toast(ctx, format!("{} LaMa AI model ready", ic::CHECK_CIRCLE), false);
+                        self.toast(ctx, format!("{} {} model ready", ic::CHECK_CIRCLE, model.name()), false);
                     }
                     Err(e) => {
                         self.rt.error = Some(e.clone());
@@ -612,64 +641,61 @@ impl App {
         }
     }
 
-    /// The "Remove with" choice and the state of the optional LaMa model, always visible so the
-    /// method and its download state are never hidden behind a menu.
+    /// The "Remove with" choice and the state of the optional AI models, always visible so the
+    /// method and its download state are never hidden behind a menu. What each method is good at
+    /// is in the tooltips and the README (docs/DESIGN.md, section 1).
     fn retouch_method_ui(&mut self, ui: &mut Ui) {
         let method = self.fill_method();
         ui.label(RichText::new("Remove with").size(12.5).color(WEAK));
-        let gap = ui.spacing().item_spacing.x;
-        let w = ((ui.available_width() - gap) / 2.0).max(80.0);
-        ui.horizontal(|ui| {
-            if compact_selectable(ui, true, method == Method::Fill, ic::SPARKLE, "Texture", w)
-                .on_hover_text("Built-in texture fill. Instant, no download.")
-                .clicked()
-            {
-                self.rt.method_choice = Some(Method::Fill);
-            }
-            if compact_selectable(ui, true, method == Method::Ai, ic::ROBOT, "LaMa AI", w)
-                .on_hover_text("Local AI model. Better at continuing lines, edges and structures.")
-                .clicked()
-            {
-                self.rt.method_choice = Some(Method::Ai);
-            }
+        ui.scope(|ui| {
+            ui.spacing_mut().button_padding = Vec2::new(4.0, 5.0);
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let w = ((ui.available_width() - 2.0 * 6.0) / 3.0).max(64.0);
+            ui.horizontal(|ui| {
+                for (m, tip) in [
+                    (Method::Fill, "Texture: instant, best for grass, sand and water"),
+                    (Method::Ai, "LaMa AI (208 MB): best for lines and edges"),
+                    (Method::AiSmall, "Small AI (30 MB): fast, rougher on busy scenes"),
+                ] {
+                    if compact_selectable(ui, true, method == m, method_icon(m), method_label(m), w).on_hover_text(tip).clicked() {
+                        self.rt.method_choice = Some(m);
+                    }
+                }
+            });
         });
-        if method == Method::Ai {
-            if let Some(dl) = &self.rt.download {
-                let done = dl.done.load(Ordering::Relaxed);
-                let frac = done as f32 / crate::aimodel::MODEL_BYTES as f32;
-                ui.horizontal(|ui| {
-                    ui.add(egui::ProgressBar::new(frac)
-                        .desired_width((ui.available_width() - 70.0).max(80.0))
-                        .text(format!("{:.0} of {:.0} MB", done as f64 / 1e6, crate::aimodel::MODEL_BYTES as f64 / 1e6)));
-                    if ui.button("Cancel").clicked() {
-                        dl.cancel.store(true, Ordering::Relaxed);
+        let Some(model) = method.ai_model() else { return };
+        if let Some(dl) = self.rt.download.as_ref().filter(|dl| dl.model == model) {
+            let done = dl.done.load(Ordering::Relaxed);
+            let total = model.bytes();
+            let frac = done as f32 / total as f32;
+            ui.horizontal(|ui| {
+                ui.add(egui::ProgressBar::new(frac)
+                    .desired_width((ui.available_width() - 70.0).max(80.0))
+                    .text(format!("{:.0} of {:.0} MB", done as f64 / 1e6, total as f64 / 1e6)));
+                if ui.button("Cancel").clicked() {
+                    dl.cancel.store(true, Ordering::Relaxed);
+                }
+            });
+        } else if self.ai_ready(model) {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Model installed").size(12.5).color(WEAK));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.small_button("Remove").on_hover_text("Remove this model from this PC").clicked() {
+                        if let Err(e) = crate::aimodel::remove(model) {
+                            self.rt.error = Some(e);
+                        }
+                        self.rt.ai_installed[model as usize] = None;
                     }
                 });
-            } else if self.ai_ready() {
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("{} Model ready on this PC", ic::CHECK_CIRCLE)).size(12.5).color(OK));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("Remove").on_hover_text("Delete the downloaded model from this PC").clicked() {
-                            if let Err(e) = crate::aimodel::remove() {
-                                self.rt.error = Some(e);
-                            }
-                            self.rt.ai_installed = None;
-                        }
-                    });
-                });
-                theme::hint(ui, "Better at continuing lines, edges and structures. About 15 s for small areas; large repairs take longer and stay sharp.");
-            } else {
-                theme::hint(ui, "Better at continuing lines, edges and structures. About 15 s for small areas; large repairs take longer and stay sharp. One-time download; photos stay on this PC.");
-            }
-            ui.label(RichText::new(crate::aimodel::MODEL_CREDIT).size(10.5).color(WEAK));
-        } else {
-            theme::hint(ui, "Built in and instant. Best for grass, sand, water and other fine texture.");
+            });
         }
+        // Required license attribution (stays until Settings shows the credits).
+        ui.label(RichText::new(model.credit()).size(10.5).color(WEAK));
     }
 
     fn retouch_comparison_ui(&mut self, ui: &mut Ui, ctx: &egui::Context, ready: bool) {
-        let (both, method) = match self.active_comparison() {
-            Some(c) => (c.options.len() == 2, self.retouch.0.last().unwrap().method),
+        let (computed, method): (Vec<Method>, Method) = match self.active_comparison() {
+            Some(c) => (c.options.iter().map(|p| p.method).collect(), self.retouch.0.last().unwrap().method),
             None => return,
         };
         ui.separator();
@@ -677,22 +703,30 @@ impl App {
             ui.label(RichText::new(format!("{} Result", ic::SPARKLE)).size(13.5).strong().color(TEXT));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 if compact_selectable(ui, true, self.rt.before, ic::EYE, "Before", 86.0)
-                    .on_hover_text("Show the same area before the repair")
+                    .on_hover_text("Before: show the area before the repair")
                     .clicked()
                 {
                     self.set_retouch_before(!self.rt.before);
                 }
             });
         });
-        let label = |m: Method| if m == Method::Ai { "LaMa AI" } else { "Texture" };
-        let icon = |m: Method| if m == Method::Ai { ic::ROBOT } else { ic::SPARKLE };
-        if both {
-            let gap = ui.spacing().item_spacing.x;
-            let w = ((ui.available_width() - gap) / 2.0).max(80.0);
+        // One tile per method: the shown result is highlighted, computed ones switch instantly,
+        // the others run on the same selection and starting pixels (one undo step).
+        ui.scope(|ui| {
+            ui.spacing_mut().button_padding = Vec2::new(4.0, 5.0);
+            ui.spacing_mut().item_spacing.x = 6.0;
+            let w = ((ui.available_width() - 2.0 * 6.0) / 3.0).max(64.0);
             ui.horizontal(|ui| {
-                for variant in [Method::Fill, Method::Ai] {
-                    if compact_selectable(ui, ready, !self.rt.before && method == variant, icon(variant), label(variant), w)
-                        .on_hover_text("Show this repair")
+                for variant in Method::REMOVE {
+                    let shown = !self.rt.before && method == variant;
+                    let tip = if computed.contains(&variant) {
+                        format!("Show the {} result", method_label(variant))
+                    } else {
+                        format!("Try {} on the same marks", method_label(variant))
+                    };
+                    if compact_selectable(ui, ready, shown, method_icon(variant), method_label(variant), w)
+                        .on_hover_text(tip)
+                        .on_disabled_hover_text("Wait for the running repair")
                         .clicked()
                     {
                         self.set_retouch_before(false);
@@ -702,18 +736,7 @@ impl App {
                     }
                 }
             });
-            theme::hint(ui, "Both use the same selection and starting pixels. Switching keeps your other edits and is one undo step.");
-        } else {
-            let other = if method == Method::Ai { Method::Fill } else { Method::Ai };
-            let btn = egui::Button::new(format!("{}  Try {} instead", ic::ARROW_RIGHT, label(other))).min_size(Vec2::new(ui.available_width(), 30.0));
-            if ui.add_enabled(ready, btn).on_hover_text("Run the other method on the same selection and starting pixels").clicked() {
-                self.compare_fix(ctx, other);
-            }
-            theme::hint(ui, &format!("{} repair ready in {:.1} s.", label(method), self.rt.last_secs));
-        }
-        if self.rt.before {
-            theme::hint(ui, "Showing the area before the repair. Click Before again to see the result.");
-        }
+        });
     }
 
     pub(super) fn retouch_card(&mut self, ui: &mut Ui) {
@@ -733,75 +756,64 @@ impl App {
                 let gap = ui.spacing().item_spacing.x;
 
                 // 1. Tools: Move, Brush, Eraser, Clone are all visible; Move (or Space/right-drag)
-                // always lets the picture be dragged while a paint tool is selected.
+                // always lets the picture be dragged while a paint tool is selected. How to paint
+                // is in the status bar and the tooltips (docs/DESIGN.md, section 1).
                 ui.scope(|ui| {
                     ui.spacing_mut().button_padding = Vec2::new(4.0, 5.0);
                     ui.spacing_mut().item_spacing.x = 6.0;
                     let w = ((ui.available_width() - 3.0 * 6.0) / 4.0).max(48.0);
                     ui.horizontal(|ui| {
                         for (tool, icon, name, tip) in [
-                            (Tool::Look, ic::HAND, "Move", "Drag the picture to look around. Scroll to zoom."),
-                            (Tool::Mark, ic::PAINT_BRUSH, "Brush", "Paint over the object you want to remove."),
-                            (Tool::Erase, ic::ERASER, "Eraser", "Paint to take marks back."),
-                            (Tool::Clone, ic::STAMP, "Clone", "Copy a clean area over the object. Alt+click picks the source."),
+                            (Tool::Look, ic::HAND, "Move", "Move: look around (hold Space)"),
+                            (Tool::Mark, ic::PAINT_BRUSH, "Brush", "Brush: mark what should go"),
+                            (Tool::Erase, ic::ERASER, "Eraser", "Eraser: take marks back"),
+                            (Tool::Clone, ic::STAMP, "Clone", "Clone a clean area (Alt+click: source)"),
                         ] {
                             let enabled = (ready || tool == Tool::Look) && (tool != Tool::Erase || !self.rt.strokes.is_empty());
-                            if compact_selectable(ui, enabled, self.rt.tool == tool, icon, name, w).on_hover_text(tip).clicked() {
+                            let off = if ready { "Mark an area first" } else { "Wait for the running repair" };
+                            if compact_selectable(ui, enabled, self.rt.tool == tool, icon, name, w)
+                                .on_hover_text(tip)
+                                .on_disabled_hover_text(off)
+                                .clicked()
+                            {
                                 self.rt.tool = tool;
                                 self.mode = Mode::Sphere;
                             }
                         }
                     });
                 });
-                match self.rt.tool {
-                    Tool::Look => theme::hint(ui, "Drag the picture to look around. Scroll to zoom. Pick Brush to mark something for removal."),
-                    Tool::Mark => theme::hint(ui, "Paint over the object you want to remove."),
-                    Tool::Erase => theme::hint(ui, "Paint to take marks back."),
-                    Tool::Clone => {
-                        if self.rt.clone_src.is_none() {
-                            theme::hint(ui, "Alt+click where to copy from, then paint over the object.");
-                        } else {
-                            theme::hint(ui, "Source picked. Paint over the object to copy there. Alt+click picks a new source.");
-                        }
-                    }
-                }
                 if self.rt.tool != Tool::Look {
                     ui.horizontal(|ui| {
                         ui.label("Size");
                         ui.spacing_mut().slider_width = (ui.available_width() - 66.0).max(60.0);
                         ui.add(egui::Slider::new(&mut self.rt.brush, BRUSH_MIN..=BRUSH_MAX).logarithmic(true).fixed_decimals(0).suffix(" px"));
                     });
-                    theme::hint(ui, "Hold Space and drag, or right-drag, to move the view at any time.");
                 }
-                // Pending marks: say so and offer clearing them all right next to the tools, so the
-                // way out is visible without scrolling to the Remove button.
+                // Pending marks can be cleared right under the tools, visible without scrolling.
                 if !self.rt.strokes.is_empty() {
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(format!("{}  Marked area pending", ic::PAINT_BRUSH)).size(12.5).color(TEXT));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui
-                                .add(egui::Button::new(format!("{}  Clear all marks", ic::TRASH)).min_size(Vec2::new(0.0, 26.0)))
-                                .on_hover_text("Remove every mark at once (Delete). Ctrl+Z takes back only the last one.")
-                                .clicked()
-                            {
-                                self.rt.clear_selection();
-                            }
-                        });
-                    });
+                    if ui
+                        .add(egui::Button::new("Clear marks").min_size(Vec2::new(full, 28.0)))
+                        .on_hover_text("Clear marks (Delete)")
+                        .clicked()
+                    {
+                        self.rt.clear_selection();
+                    }
                 }
 
                 // 2. Ground shortcuts.
                 ui.horizontal(|ui| {
                     let w = ((ui.available_width() - gap) / 2.0).max(80.0);
                     if ui.add_enabled(ready, egui::Button::new(format!("{}  Look down", ic::CROSSHAIR)).min_size(Vec2::new(w, 30.0)))
-                        .on_hover_text("Look straight down at the ground under the camera")
+                        .on_hover_text("Look down at the ground under the camera")
+                        .on_disabled_hover_text("Wait for the running repair")
                         .clicked()
                     {
                         self.look_down(now);
                         self.mode = Mode::Sphere;
                     }
                     if ui.add_enabled(ready, egui::Button::new(format!("{}  Mark the nadir", ic::CIRCLE)).min_size(Vec2::new(w, 30.0)))
-                        .on_hover_text("Mark a circle around the ground under the camera")
+                        .on_hover_text("Mark the nadir: a circle under the camera")
+                        .on_disabled_hover_text("Wait for the running repair")
                         .clicked()
                     {
                         // Marking is one click; back to Move so the picture can be dragged right away.
@@ -815,7 +827,7 @@ impl App {
                     ui.label(RichText::new("Nadir circle").size(12.5).color(WEAK));
                     ui.spacing_mut().slider_width = (ui.available_width() - 62.0).max(60.0);
                     ui.add(egui::Slider::new(&mut self.rt.nadir_deg, NADIR_MIN_DEG..=NADIR_MAX_DEG).fixed_decimals(0).suffix("°"))
-                        .on_hover_text("Radius of the circle Mark the nadir adds");
+                        .on_hover_text("Nadir circle radius for Mark the nadir");
                 });
                 ui.separator();
 
@@ -823,44 +835,39 @@ impl App {
                 self.retouch_method_ui(ui);
                 ui.add_space(2.0);
 
-                // 4. Primary action, clear button and hints. When AI is selected but its model is not
-                // downloaded yet, the primary button offers the download right here.
+                // 4. Primary action. When an AI method is selected but its model is not downloaded
+                // yet, the primary button offers the download right here.
                 let method = self.fill_method();
                 let has_sel = self.rt.has_selection();
-                let downloading = self.rt.download.is_some();
-                let ai_missing = method == Method::Ai && !downloading && !self.ai_ready();
-                let btn_w = if has_sel { (full - 38.0).max(80.0) } else { full };
-                ui.horizontal(|ui| {
-                    if ai_missing {
-                        let label = format!("{}  Download LaMa model (208 MB)", ic::CLOUD_ARROW_DOWN);
-                        if theme::primary(ui, ready, label, btn_w)
-                            .on_hover_text("Download the model once; then remove the marked area. Photos stay on this PC.")
-                            .clicked()
-                        {
-                            self.start_model_download(&ctx);
-                        }
+                // Only a download of the selected method's model blocks its Remove button.
+                let downloading = self.rt.download.as_ref().is_some_and(|dl| method.ai_model() == Some(dl.model));
+                let ai_missing = method.ai_model().filter(|&m| !downloading && !self.ai_ready(m));
+                if let Some(model) = ai_missing {
+                    let label = format!("Download ({} MB)", model.mb());
+                    let other = self.rt.download.is_some();
+                    if theme::primary(ui, ready && !other, label, full)
+                        .on_hover_text(format!("Download {} once; photos stay on this PC", model.name()))
+                        .on_disabled_hover_text(if other { "Wait for the other download" } else { "Wait for the running repair" })
+                        .clicked()
+                    {
+                        self.start_model_download(&ctx, model);
+                    }
+                } else {
+                    let can_remove = ready && has_sel && !downloading;
+                    let why = if downloading {
+                        "Wait for the download"
+                    } else if !has_sel {
+                        "Mark an area first"
                     } else {
-                        let can_remove = ready && has_sel && !downloading;
-                        let remove_label = if method == Method::Ai {
-                            format!("{}  Remove marked area with AI", ic::ROBOT)
-                        } else {
-                            format!("{}  Remove marked area", ic::SPARKLE)
-                        };
-                        let tip = if !has_sel {
-                            "Brush over an object first, or use Mark the nadir"
-                        } else {
-                            "Fill the marked area. The result is one undo step."
-                        };
-                        if theme::primary(ui, can_remove, remove_label, btn_w).on_hover_text(tip).clicked() {
-                            self.remove_selection(&ctx);
-                        }
+                        "Wait for the running repair"
+                    };
+                    if theme::primary(ui, can_remove, "Remove marked area", full)
+                        .on_hover_text(format!("Remove marked area with {}", method_label(method)))
+                        .on_disabled_hover_text(why)
+                        .clicked()
+                    {
+                        self.remove_selection(&ctx);
                     }
-                    if has_sel && theme::icon_button(ui, true, ic::TRASH, "Clear all marks (Delete)").clicked() {
-                        self.rt.clear_selection();
-                    }
-                });
-                if has_sel {
-                    theme::hint(ui, "Ctrl+Z: undo the last mark · Delete or trash: clear all marks");
                 }
                 if self.rt.strokes.is_empty() {
                     self.retouch_comparison_ui(ui, &ctx, ready);
@@ -870,9 +877,6 @@ impl App {
                         ui.add(egui::Spinner::new().size(14.0).color(ACCENT));
                         ui.label(RichText::new(&self.rt.job_label).size(12.5).color(TEXT));
                     });
-                    if self.rt.job_label.contains("LaMa") {
-                        theme::hint(ui, "LaMa runs on this PC. The first AI fill loads the model (about 20 s); later fills take about 15 s.");
-                    }
                 }
                 if let Some(e) = &self.rt.error {
                     ui.label(RichText::new(format!("{} {e}", ic::WARNING_CIRCLE)).size(12.5).color(BAD));
@@ -885,6 +889,12 @@ impl App {
             self.set_retouch_before(false);
         }
     }
+}
+
+/// `--self-test` with `PANO360_SELFTEST_AI` set: also compare the installed AI models on the
+/// same marks (off by default so automated checks never need a download).
+fn ai_self_test() -> bool {
+    std::env::var_os("PANO360_SELFTEST_AI").is_some_and(|v| !v.is_empty())
 }
 
 /// A compact toggle button (icon + label) that fills a fixed width; used for tool and method rows.
@@ -912,6 +922,20 @@ fn dark_share(p: &Pano) -> f32 {
 
 impl App {
     /// `--self-test`: stage, erase, and remove marks, clone, undo the clone, and verify a saved copy.
+    /// `--self-test`: after the removal checks, remember the pixels and start the clone check
+    /// (Alt+click a source above the nadir, then paint a short stroke in phases 45–48).
+    fn start_clone_check(&mut self, a: &mut crate::auto::Auto, c: Pos2, frame: Rect) {
+        if let Some(doc) = &self.doc {
+            a.scratch = doc.pano.levels[0].rgb.clone();
+        }
+        self.rt.tool = Tool::Clone;
+        let src = c + Vec2::new(0.0, -frame.height() * 0.3);
+        a.alt = true;
+        a.pointer_move(src);
+        a.phase = 45;
+        a.phase_frame = 0;
+    }
+
     pub(super) fn self_test_retouch(&mut self, ctx: &egui::Context, a: &mut crate::auto::Auto) {
         let frame = self.frame_rect(self.viewer_rect);
         let c = frame.center();
@@ -1027,6 +1051,25 @@ impl App {
                     );
                     self.look_down(ctx.input(|i| i.time));
                     self.mark_nadir();
+                    // An AI method without its model (automated runs never see one) keeps the marks
+                    // and starts nothing; the download is offered instead.
+                    if !ai_self_test() {
+                        let (marks, busy, fixes) = (self.rt.strokes.len(), self.rt.job.is_some(), self.retouch.len());
+                        self.rt.method_choice = Some(Method::AiSmall);
+                        self.remove_selection(ctx);
+                        let kept = self.rt.strokes.len() == marks && self.rt.job.is_some() == busy && self.retouch.len() == fixes;
+                        self.rt.method_choice = None;
+                        if !kept {
+                            a.record(
+                                "retouch",
+                                false,
+                                format!("Remove with a missing AI model changed the marks ({marks} → {}) or started a repair (job {busy} → {})", self.rt.strokes.len(), self.rt.job.is_some()),
+                            );
+                            self.retouch_test_done(a);
+                            return;
+                        }
+                    }
+                    self.rt.method_choice = Some(Method::Fill);
                     self.remove_selection(ctx);
                     a.phase = 44;
                     a.phase_frame = 0;
@@ -1056,17 +1099,83 @@ impl App {
                         self.retouch_test_done(a);
                         return;
                     }
-                    a.scratch = l.rgb.clone();
-                    // Clone: Alt+click a source above the nadir, then paint a short stroke.
-                    self.rt.tool = Tool::Clone;
-                    let src = c + Vec2::new(0.0, -frame.height() * 0.3);
-                    a.alt = true;
-                    a.pointer_move(src);
-                    a.next_phase();
+                    if ai_self_test() {
+                        a.scratch_f.resize(6, 0.0);
+                        a.scratch_f[3] = 0.0; // index into the method queue
+                        a.scratch_f[4] = 0.0; // 1 = switch requested
+                        a.scratch_f[5] = self.history.undo.len() as f32;
+                        a.phase = 53;
+                        a.phase_frame = 0;
+                        return;
+                    }
+                    self.start_clone_check(a, c, frame);
                 } else if a.phase_frame > 2400 {
                     a.record("retouch", false, "the fix did not finish in time");
                     self.retouch_test_done(a);
                 }
+            }
+            53 => {
+                // Switch the result to each installed AI model and back to Texture on the same marks.
+                let queue: Vec<Method> = [Method::Ai, Method::AiSmall]
+                    .into_iter()
+                    .filter(|m| m.ai_model().is_some_and(crate::aimodel::installed))
+                    .chain([Method::Fill])
+                    .collect();
+                if queue.len() == 1 {
+                    a.record("retouch: ai models", false, "PANO360_SELFTEST_AI is set but no AI model is installed");
+                    self.retouch_test_done(a);
+                    return;
+                }
+                if let Some(e) = self.rt.error.clone() {
+                    a.record("retouch: ai models", false, format!("switching failed: {e}"));
+                    self.retouch_test_done(a);
+                    return;
+                }
+                let idx = a.scratch_f[3] as usize;
+                let Some(&target) = queue.get(idx) else {
+                    let notes = a.raw_notes.split_off(1).join("; ");
+                    a.record("retouch: ai models", true, format!("same marks switched between the results: {notes}; each switch kept one undo step"));
+                    self.start_clone_check(a, c, frame);
+                    return;
+                };
+                if !synced {
+                    if a.phase_frame > 12000 {
+                        a.record("retouch: ai models", false, format!("{} did not finish in time", method_label(target)));
+                        self.retouch_test_done(a);
+                    }
+                    return;
+                }
+                if a.scratch_f[4] == 0.0 {
+                    self.compare_fix(ctx, target);
+                    a.scratch_f[4] = 1.0;
+                    a.phase_frame = 0;
+                    return;
+                }
+                let top = self.retouch.0.last().map(|p| p.method);
+                if top != Some(target) {
+                    return;
+                }
+                let doc = self.doc.as_ref().unwrap();
+                let l = &doc.pano.levels[0];
+                let cut = (l.h as f32 * (0.5 + 55.0 / 180.0)) as usize * l.w * 3;
+                let untouched = l.rgb[..cut] == doc.base.levels[0].rgb[..cut];
+                // The AI models paint over the demo's synthetic dark spot less cleanly than Texture
+                // (the small one leaves a darker core), so they only have to remove most of it.
+                let after = dark_share(&doc.pano);
+                let limit = if target == Method::Fill { 0.05 } else { 0.2 };
+                let one_step = self.retouch.len() == 1 && self.history.undo.len() as f32 == a.scratch_f[5];
+                if !untouched || after > limit || !one_step {
+                    a.record(
+                        "retouch: ai models",
+                        false,
+                        format!("{}: untouched {untouched}, dark nadir {:.1} %, one undo step {one_step}", method_label(target), after * 100.0),
+                    );
+                    self.retouch_test_done(a);
+                    return;
+                }
+                a.raw_notes.push(format!("{} {:.1} s (dark nadir {:.1} %)", method_label(target), self.rt.last_secs, after * 100.0));
+                a.scratch_f[3] += 1.0;
+                a.scratch_f[4] = 0.0;
             }
             45 => {
                 let src = c + Vec2::new(0.0, -frame.height() * 0.3);

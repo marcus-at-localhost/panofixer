@@ -9,18 +9,22 @@
   and leveling edits and uses one undo step. The optional AI fill now uses the LaMa model (208 MB,
   downloaded once on request, runs on this PC) and continues lines, edges, and structures more cleanly
   than the earlier 30 MB model.
+- **Retouch Small AI:** A third removal method uses a small 30 MB AI model next to Texture and LaMa
+  AI. It is much faster (a few seconds even for large areas) but rougher on busy scenes. Both AI
+  models can be installed side by side, and the Result row switches between Texture, LaMa AI, and
+  Small AI on the same marks.
 
 ### Changed
 
 - **Retouch card:** Move, Brush, Eraser, and Clone are visible tool buttons. The method (Texture or
   LaMa AI), its model status and download, Look down, Mark the nadir, the nadir radius, Clear, and the
   result comparison are no longer hidden in a menu. After a repair or Mark the nadir, the tool returns
-  to Move.
+  to Move. The card is shorter: explanations moved into tooltips and the README.
 
 ### Fixed
 
-- **Retouch:** Pending marks are easy to clear: a **Clear all marks** button appears next to the tools
-  as soon as something is marked, and Delete (or Backspace) clears them too.
+- **Retouch:** Pending marks are easy to clear: a **Clear marks** button appears under the tools as
+  soon as something is marked, and Delete (or Backspace) clears them too.
 - **Retouch navigation:** The view is no longer locked while a paint tool is selected. Pick Move, hold
   Space and drag, or drag with the right mouse button to look around without painting marks. A running
   repair no longer locks the left button either.

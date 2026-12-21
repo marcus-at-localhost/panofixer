@@ -6,12 +6,13 @@
 //! the result as a [`Patch`]. Patches are blended back into the equirectangular pixels, in order,
 //! on the original pixel grid; the original pixels outside the patches never change.
 //!
-//! Three methods:
+//! Four methods:
 //! - **Fill** (content-aware): multi-scale patch matching (randomized nearest-neighbor search with
 //!   propagation) plus weighted voting rebuilds the marked area from texture around it.
-//! - **AI** (optional LaMa model, about 208 MB downloaded on demand): fills a crop around the hole
-//!   with a pure-Rust ONNX inference engine. Large areas combine the consistent crop-wide fill
-//!   with native-resolution tiles that restore sharp texture detail.
+//! - **AI** (optional LaMa model, about 208 MB) and **AI small** (optional MI-GAN model, about
+//!   30 MB), both downloaded on demand: fill a crop around the hole with a pure-Rust ONNX inference
+//!   engine. Large areas combine the consistent crop-wide fill with native-resolution tiles that
+//!   restore sharp texture detail.
 //! - **Clone**: copies another part of the sphere (rotated so the brush offset is kept).
 
 use crate::render::{self, Level, Mat3, Pano, Placement};
@@ -57,6 +58,81 @@ pub const AI_MAX_THREADS: usize = 5;
 /// (pixels), weighted across overlapping tiles with a linear fade over this many pixels.
 pub const AI_DETAIL_SIGMA: f32 = 3.0;
 pub const AI_TILE_FADE: f32 = 64.0;
+/// Small AI model only (LaMa keeps tile detail unchanged): its native tiles can invent sharp
+/// grid- or ladder-like lines, so their detail is guarded twice. (1) Distance fade: full detail up
+/// to AI_SMALL_DETAIL_FULL pixels from the tile's nearest kept pixel, none from
+/// AI_SMALL_DETAIL_ZERO; deeper inside the hole the smooth crop-wide fill stays. (2) Strength
+/// clamp: each detail pixel is limited to AI_SMALL_DETAIL_CLAMP × the mean detail strength of the
+/// real photo within AI_SMALL_DETAIL_WINDOW pixels (kept pixels at least AI_SMALL_DETAIL_ERODE
+/// pixels away from the hole), so smooth surfaces such as water stay smooth while leaves and
+/// gravel keep their texture.
+pub const AI_SMALL_DETAIL_FULL: f32 = 64.0;
+pub const AI_SMALL_DETAIL_ZERO: f32 = 160.0;
+pub const AI_SMALL_DETAIL_CLAMP: f32 = 2.0;
+pub const AI_SMALL_DETAIL_WINDOW: usize = 48;
+pub const AI_SMALL_DETAIL_ERODE: f32 = 10.0;
+
+/// How much tile detail an AI fill may add (see AI_SMALL_DETAIL_*).
+#[derive(Clone, Copy, Debug)]
+struct DetailGuard {
+    full: f32,
+    zero: f32,
+    clamp: f32,
+    window: usize,
+    erode: f32,
+}
+
+const SMALL_GUARD: DetailGuard = DetailGuard {
+    full: AI_SMALL_DETAIL_FULL,
+    zero: AI_SMALL_DETAIL_ZERO,
+    clamp: AI_SMALL_DETAIL_CLAMP,
+    window: AI_SMALL_DETAIL_WINDOW,
+    erode: AI_SMALL_DETAIL_ERODE,
+};
+
+/// Per-pixel detail limit of one tile: `clamp` × the local mean high-pass strength of the tile's
+/// real (kept) pixels, measured away from the hole and averaged over a square window; pixels
+/// without enough real neighbors use the tile-wide mean.
+fn detail_limits(input: &[u8], keep: &[bool], m: usize, g: &DetailGuard) -> Vec<f32> {
+    let hp = high_pass_detail(input, m, AI_DETAIL_SIGMA);
+    let hole: Vec<bool> = keep.iter().map(|&k| !k).collect();
+    let away = distance_to(&hole, m, m);
+    let w = m + 1;
+    let mut sum = vec![0f64; w * w];
+    let mut cnt = vec![0u32; w * w];
+    let (mut tot, mut tot_n) = (0f64, 0u32);
+    for y in 0..m {
+        for x in 0..m {
+            let i = y * m + x;
+            let (e, c) = if away[i] > g.erode {
+                let d = hp[i];
+                (d[0].abs().max(d[1].abs()).max(d[2].abs()) as f64, 1u32)
+            } else {
+                (0.0, 0)
+            };
+            tot += e;
+            tot_n += c;
+            let j = (y + 1) * w + x + 1;
+            sum[j] = e + sum[j - 1] + sum[j - w] - sum[j - w - 1];
+            cnt[j] = c + cnt[j - 1] + cnt[j - w] - cnt[j - w - 1];
+        }
+    }
+    let fallback = if tot_n > 0 { (tot / tot_n as f64) as f32 } else { 0.0 };
+    let r = g.window;
+    let min_n = ((2 * r + 1) * (2 * r + 1) / 10) as u32;
+    let mut out = vec![0f32; m * m];
+    for y in 0..m {
+        let (y0, y1) = (y.saturating_sub(r), (y + r + 1).min(m));
+        for x in 0..m {
+            let (x0, x1) = (x.saturating_sub(r), (x + r + 1).min(m));
+            let s = sum[y1 * w + x1] - sum[y0 * w + x1] - sum[y1 * w + x0] + sum[y0 * w + x0];
+            let n = cnt[y1 * w + x1] + cnt[y0 * w + x0] - cnt[y0 * w + x1] - cnt[y1 * w + x0];
+            let mean = if n >= min_n.max(1) { (s / n as f64) as f32 } else { fallback };
+            out[y * m + x] = g.clamp * mean;
+        }
+    }
+    out
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Stamp {
@@ -85,6 +161,22 @@ pub enum Method {
     Clone,
     /// AI fill with the optional LaMa model (about 208 MB, downloaded on demand).
     Ai,
+    /// AI fill with the optional small MI-GAN model (about 30 MB, downloaded on demand).
+    AiSmall,
+}
+
+impl Method {
+    /// The AI model behind an AI method.
+    pub fn ai_model(self) -> Option<crate::aimodel::Model> {
+        match self {
+            Method::Ai => Some(crate::aimodel::Model::Lama),
+            Method::AiSmall => Some(crate::aimodel::Model::Small),
+            Method::Fill | Method::Clone => None,
+        }
+    }
+
+    /// The fill methods offered for removing a marked area, in button order.
+    pub const REMOVE: [Method; 3] = [Method::Fill, Method::Ai, Method::AiSmall];
 }
 
 /// One finished fix: a flat picture with a soft-edged mask, placed on the sphere.
@@ -341,7 +433,7 @@ pub fn make_patch(pano: &Pano, job: &Job) -> Result<Patch, String> {
     }
     let frame = frame_for(center);
     let half = match job.method {
-        Method::Fill | Method::Ai => (radius + (radius * CONTEXT_FACTOR).clamp(CONTEXT_MIN_DEG.to_radians(), CONTEXT_EXTRA_MAX_DEG.to_radians())).min(CONTEXT_MAX_DEG.to_radians()),
+        Method::Fill | Method::Ai | Method::AiSmall => (radius + (radius * CONTEXT_FACTOR).clamp(CONTEXT_MIN_DEG.to_radians(), CONTEXT_EXTRA_MAX_DEG.to_radians())).min(CONTEXT_MAX_DEG.to_radians()),
         Method::Clone => radius + 1.0f32.to_radians(),
     };
     let tan_half = half.tan();
@@ -360,7 +452,7 @@ pub fn make_patch(pano: &Pano, job: &Job) -> Result<Patch, String> {
     let mut rgb = vec![[0.0f32; 3]; n * n];
     let mut valid = vec![true; n * n];
     match job.method {
-        Method::Fill | Method::Ai => {
+        Method::Fill | Method::Ai | Method::AiSmall => {
             rgb.par_chunks_mut(n).zip(valid.par_chunks_mut(n)).enumerate().for_each(|(y, (row, vrow))| {
                 for x in 0..n {
                     match pano.sample_rgb(grid.dir(x, y)) {
@@ -374,8 +466,8 @@ pub fn make_patch(pano: &Pano, job: &Job) -> Result<Patch, String> {
                 *h = *dv <= grow as f32;
             }
             let usable: Vec<bool> = hole.iter().zip(&valid).map(|(&h, &v)| !h && v).collect();
-            if job.method == Method::Ai {
-                ai_fill(&mut rgb, n, &hole, &usable)?;
+            if let Some(model) = job.method.ai_model() {
+                ai_fill(model, &mut rgb, n, &hole, &usable)?;
             } else {
                 inpaint(&mut rgb, n, n, &hole, &usable)?;
             }
@@ -639,7 +731,7 @@ enum AiTask {
 /// tile result contributes its high-frequency detail (the result minus a Gaussian blur) into the
 /// hole, blended across overlaps. This keeps large repairs sharp instead of enlarging a single
 /// 512 px result over the whole hole.
-fn ai_fill_with<F>(rgb: &mut [[f32; 3]], n: usize, hole: &[bool], usable: &[bool], infer: &F) -> Result<(), String>
+fn ai_fill_with<F>(rgb: &mut [[f32; 3]], n: usize, hole: &[bool], usable: &[bool], guard: Option<DetailGuard>, infer: &F) -> Result<(), String>
 where
     F: Fn(&[u8], &[bool]) -> Result<Vec<u8>, String> + Sync,
 {
@@ -713,10 +805,25 @@ where
     let mut detail = vec![[0.0f32; 3]; n * n];
     let mut weights = vec![0.0f32; n * n];
     for (task, result) in tasks.iter().skip(1).zip(results) {
-        let AiTask::Tile { tx, ty, .. } = task else { continue };
+        let AiTask::Tile { tx, ty, input: tile_input, keep: tile_keep } = task else { continue };
         let (tx, ty) = (*tx, *ty);
         let out = result?;
-        let tile_detail = high_pass_detail(&out, m, AI_DETAIL_SIGMA);
+        let mut tile_detail = high_pass_detail(&out, m, AI_DETAIL_SIGMA);
+        // Guarded models: limit each detail pixel to the photo's own nearby texture strength, and
+        // fade it with the distance to the tile's own context (1 = full trust).
+        let trust: Option<Vec<f32>> = guard.map(|g| {
+            let limits = detail_limits(tile_input, tile_keep, m, &g);
+            for (d, &lim) in tile_detail.iter_mut().zip(&limits) {
+                let peak = d[0].abs().max(d[1].abs()).max(d[2].abs());
+                if peak > lim {
+                    let k = lim / peak;
+                    for c in d.iter_mut() {
+                        *c *= k;
+                    }
+                }
+            }
+            distance_to(tile_keep, m, m).iter().map(|&d| ((g.zero - d) / (g.zero - g.full).max(1.0)).clamp(0.0, 1.0)).collect()
+        });
         for y in 0..m {
             let iy = ty + y;
             for x in 0..m {
@@ -727,9 +834,10 @@ where
                 }
                 let w = tile_weight(x, y, m);
                 weights[i] += w;
+                let t = trust.as_ref().map_or(1.0, |t| t[y * m + x]);
                 let d = tile_detail[y * m + x];
                 for c in 0..3 {
-                    detail[i][c] += d[c] * w;
+                    detail[i][c] += d[c] * w * t;
                 }
             }
         }
@@ -751,16 +859,17 @@ where
 }
 
 /// AI fill: prepare the shared model when native tiles will run, then fill with it.
-fn ai_fill(rgb: &mut [[f32; 3]], n: usize, hole: &[bool], usable: &[bool]) -> Result<(), String> {
+fn ai_fill(model: crate::aimodel::Model, rgb: &mut [[f32; 3]], n: usize, hole: &[bool], usable: &[bool]) -> Result<(), String> {
     let side = ai_crop(hole, n).map(|(_, _, side)| side).unwrap_or(0);
     #[cfg(test)]
     let needs_model = side > crate::aimodel::SIZE && std::env::var_os("PANO360_RETOUCH_AI_OUTPUT").is_none();
     #[cfg(not(test))]
     let needs_model = side > crate::aimodel::SIZE;
     if needs_model {
-        crate::aimodel::prepare()?;
+        crate::aimodel::prepare(model)?;
     }
-    ai_fill_with(rgb, n, hole, usable, &|input, keep| crate::aimodel::inpaint(input, keep))
+    let guard = (model == crate::aimodel::Model::Small).then_some(SMALL_GUARD);
+    ai_fill_with(rgb, n, hole, usable, guard, &|input, keep| crate::aimodel::inpaint(model, input, keep))
 }
 
 #[inline]
@@ -1499,13 +1608,17 @@ mod tests {
 
 
     /// Manual comparison on a real photo: marks given in a straight-down 110° view of 700 px
-    /// (`PANO360_RETOUCH_MARKS="x,y,r_deg;..."`), method from `PANO360_RETOUCH_METHOD` (fill/ai).
+    /// (`PANO360_RETOUCH_MARKS="x,y,r_deg;..."`), method from `PANO360_RETOUCH_METHOD` (fill/ai/small).
     #[test]
     #[ignore]
     fn real_marks_fill() {
         let Some(p) = std::env::var_os("PANO360_RETOUCH_SAMPLE") else { return };
         let marks = std::env::var("PANO360_RETOUCH_MARKS").unwrap_or_default();
-        let method = if std::env::var("PANO360_RETOUCH_METHOD").as_deref() == Ok("ai") { Method::Ai } else { Method::Fill };
+        let method = match std::env::var("PANO360_RETOUCH_METHOD").as_deref() {
+            Ok("ai") => Method::Ai,
+            Ok("small") => Method::AiSmall,
+            _ => Method::Fill,
+        };
         let img = image::open(&p).unwrap().to_rgb8();
         let (w, h) = (img.width() as usize, img.height() as usize);
         let placement = Placement { full_w: w as f32, full_h: h as f32, left: 0.0, top: 0.0, crop_w: w as f32, crop_h: h as f32 };
@@ -1551,11 +1664,14 @@ mod tests {
                 usable[y * n + x] = !hole[y * n + x];
             }
         }
-        for (name, ai) in [("fill", false), ("ai", true)] {
+        for (name, ai) in [("fill", None), ("ai", Some(crate::aimodel::Model::Lama)), ("small", Some(crate::aimodel::Model::Small))] {
             let mut r = rgb.clone();
             let t0 = std::time::Instant::now();
-            if ai {
-                ai_fill(&mut r, n, &hole, &usable).unwrap();
+            if let Some(model) = ai {
+                if !crate::aimodel::installed(model) {
+                    continue;
+                }
+                ai_fill(model, &mut r, n, &hole, &usable).unwrap();
             } else {
                 inpaint(&mut r, n, n, &hole, &usable).unwrap();
             }
@@ -1672,7 +1788,7 @@ mod tests {
             calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             Ok(vec![128u8; 512 * 512 * 3])
         };
-        ai_fill_with(&mut rgb, n, &hole, &usable, &fake).unwrap();
+        ai_fill_with(&mut rgb, n, &hole, &usable, None, &fake).unwrap();
         assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1 + tiles.len());
         for i in 0..n * n {
             if hole[i] {
@@ -1701,7 +1817,7 @@ mod tests {
             }
             Ok(out)
         };
-        ai_fill_with(&mut rgb, n, &hole, &usable, &fake).unwrap();
+        ai_fill_with(&mut rgb, n, &hole, &usable, None, &fake).unwrap();
         // The native tile detail reaches the hole instead of the blurry enlarged crop-wide pattern.
         let vals: Vec<f32> = (0..n * n).filter(|&i| hole[i]).map(|i| rgb[i][0]).collect();
         let mean = vals.iter().sum::<f32>() / vals.len() as f32;
@@ -1709,6 +1825,53 @@ mod tests {
         assert!(var.sqrt() > 18.0, "detail lost: mean {mean}, std {}", var.sqrt());
         assert!((mean - 128.0).abs() < 8.0, "unexpected mean {mean}");
         assert_eq!(rgb[0], [10.0, 20.0, 30.0]);
+    }
+
+    /// Small-model guard: invented sharp lines on a smooth surface are flattened, while the same
+    /// tile detail next to real texture survives near the hole edge.
+    #[test]
+    fn small_model_guard_follows_real_texture() {
+        let n = 800;
+        let (x0, x1, y0, y1) = (150, 650, 200, 600);
+        let hole = rect_hole(n, x0, x1, y0, y1);
+        let usable: Vec<bool> = hole.iter().map(|&h| !h).collect();
+        // Native tiles (mostly hole here) get invented lines; the crop-wide pass stays flat.
+        let lines = |_: &[u8], keep: &[bool]| -> Result<Vec<u8>, String> {
+            let mut out = vec![128u8; 512 * 512 * 3];
+            let hole_share = keep.iter().filter(|&&k| !k).count() as f32 / keep.len() as f32;
+            if hole_share < 0.5 {
+                return Ok(out);
+            }
+            for i in 0..512 * 512 {
+                if (i % 512) % 16 < 2 {
+                    out[i * 3..i * 3 + 3].copy_from_slice(&[20, 20, 20]);
+                }
+            }
+            Ok(out)
+        };
+        let edge_std = |rgb: &[[f32; 3]]| -> f32 {
+            // Hole pixels within 30 px of the hole's left edge.
+            let vals: Vec<f32> = (y0..y1).flat_map(|y| (x0..x0 + 30).map(move |x| y * n + x)).map(|i| rgb[i][0]).collect();
+            let mean = vals.iter().sum::<f32>() / vals.len() as f32;
+            (vals.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / vals.len() as f32).sqrt()
+        };
+        // Smooth surroundings: the lines are flattened.
+        let mut smooth = vec![[128.0f32; 3]; n * n];
+        ai_fill_with(&mut smooth, n, &hole, &usable, Some(SMALL_GUARD), &lines).unwrap();
+        let unguarded = {
+            let mut rgb = vec![[128.0f32; 3]; n * n];
+            ai_fill_with(&mut rgb, n, &hole, &usable, None, &lines).unwrap();
+            edge_std(&rgb)
+        };
+        assert!(unguarded > 15.0, "test lines too weak: {unguarded}");
+        assert!(edge_std(&smooth) < 2.0, "lines kept on a smooth surface: {}", edge_std(&smooth));
+        // Textured surroundings: detail survives near the edge.
+        let mut textured: Vec<[f32; 3]> = (0..n * n).map(|i| {
+            let v = if ((i % n) / 3 + (i / n) / 3) % 2 == 0 { 170.0 } else { 86.0 };
+            [v; 3]
+        }).collect();
+        ai_fill_with(&mut textured, n, &hole, &usable, Some(SMALL_GUARD), &lines).unwrap();
+        assert!(edge_std(&textured) > 8.0, "detail lost next to real texture: {}", edge_std(&textured));
     }
 
     #[test]
@@ -1722,7 +1885,7 @@ mod tests {
             calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             Ok(vec![64u8; 512 * 512 * 3])
         };
-        ai_fill_with(&mut rgb, n, &hole, &usable, &fake).unwrap();
+        ai_fill_with(&mut rgb, n, &hole, &usable, None, &fake).unwrap();
         assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
         assert!((rgb[250 * n + 250][1] - 64.0).abs() <= 1.0);
         assert_eq!(rgb[0], [10.0, 20.0, 30.0]);

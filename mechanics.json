@@ -863,7 +863,7 @@
    "group": "retouch",
    "value": 208044816,
    "unit": "bytes",
-   "source": "src/aimodel.rs MODEL_BYTES"
+   "source": "src/aimodel.rs Model::bytes"
   },
   {
    "name": "LaMa AI model input size",
@@ -933,6 +933,73 @@
    "value": 64,
    "unit": "px",
    "source": "src/retouch.rs AI_TILE_FADE"
+  },
+  {
+   "name": "retouch remove methods",
+   "group": "retouch",
+   "value": "Texture, LaMa AI, Small AI",
+   "source": "src/retouch.rs Method::REMOVE"
+  },
+  {
+   "name": "Small AI model bytes",
+   "group": "retouch",
+   "value": 29546882,
+   "unit": "bytes",
+   "source": "src/aimodel.rs Model::bytes"
+  },
+  {
+   "name": "Small AI model input size",
+   "group": "retouch",
+   "value": 512,
+   "unit": "px",
+   "source": "src/aimodel.rs SIZE"
+  },
+  {
+   "name": "Small AI fill time",
+   "group": "retouch",
+   "value": "about 2.4 s for a small area and 7-10 s for a 32-44 degree area including first load (LaMa AI on the same areas: 47-59 s), measured on this PC",
+   "source": "cargo test real_marks_fill on two 12K panoramas, docs/STATUS.md"
+  },
+  {
+   "name": "Small AI tile detail full trust distance",
+   "group": "retouch",
+   "value": 64,
+   "unit": "px from the tile's nearest kept pixel",
+   "source": "src/retouch.rs AI_SMALL_DETAIL_FULL"
+  },
+  {
+   "name": "Small AI tile detail zero trust distance",
+   "group": "retouch",
+   "value": 160,
+   "unit": "px from the tile's nearest kept pixel",
+   "source": "src/retouch.rs AI_SMALL_DETAIL_ZERO"
+  },
+  {
+   "name": "Small AI tile detail strength clamp",
+   "group": "retouch",
+   "value": 2.0,
+   "unit": "x local mean detail strength of the real photo",
+   "source": "src/retouch.rs AI_SMALL_DETAIL_CLAMP"
+  },
+  {
+   "name": "Small AI detail strength window",
+   "group": "retouch",
+   "value": 48,
+   "unit": "px radius",
+   "source": "src/retouch.rs AI_SMALL_DETAIL_WINDOW"
+  },
+  {
+   "name": "Small AI detail reference distance from hole",
+   "group": "retouch",
+   "value": 10,
+   "unit": "px",
+   "source": "src/retouch.rs AI_SMALL_DETAIL_ERODE"
+  },
+  {
+   "name": "clear all pending marks",
+   "group": "controls",
+   "value": "Clear marks button under the tools, or Delete / Backspace",
+   "source": "src/app/retouch_ui.rs App::retouch_card, src/app.rs keys"
   },
   {
    "name": "retouch save mode",

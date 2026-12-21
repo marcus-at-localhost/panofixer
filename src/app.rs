@@ -45,8 +45,10 @@ struct Settings {
     x5_stitch: x5::StitchChoice,
     /// Improve seams with optical flow (experimental) for the next DNG or INSP opened.
     seam_flow: bool,
-    /// Retouch: remove with the optional AI model (when installed) instead of texture.
+    /// Retouch: remove with an optional AI model (when installed) instead of texture.
     retouch_ai: bool,
+    /// Retouch: the preferred AI model is the small one (else LaMa).
+    retouch_ai_small: bool,
 }
 
 impl Default for Settings {
@@ -66,6 +68,7 @@ impl Default for Settings {
             x5_stitch: x5::StitchChoice::Classic,
             seam_flow: false,
             retouch_ai: false,
+            retouch_ai_small: false,
         }
     }
 }
@@ -450,6 +453,8 @@ pub struct App {
     viewer_rect: Rect,
     hud: HudSeen,
     auto: Option<Auto>,
+    /// Started with `--screenshot` or `--self-test` (stays true while `auto` is taken out for a step).
+    automated: bool,
     /// RAW development in progress (the view stays usable with its preview).
     develop: Option<raw_ui::DevelopJob>,
     /// "Develop RAW photos" engine setup dialog.
@@ -669,6 +674,7 @@ impl App {
             last_save: None,
             viewer_rect: Rect::NOTHING,
             hud: HudSeen::default(),
+            automated: auto.is_some(),
             auto: auto.map(Auto::new),
             develop: None,
             engine_dialog: None,
@@ -3732,10 +3738,10 @@ impl App {
         let limit = if self.develop.is_some() { 30_000 } else { 900 };
         match a.kind.clone() {
             auto::Kind::Screenshot(path) => {
-                // PANO360_SCREENSHOT_SCENE=retouch (or retouch_ai): the Retouch card with the nadir
-                // marked and, for retouch_ai, the LaMa AI method selected (for docs).
+                // PANO360_SCREENSHOT_SCENE=retouch (or retouch_ai / retouch_small): the Retouch card
+                // with the nadir marked and, for retouch_ai / retouch_small, that AI method selected.
                 let scene = std::env::var("PANO360_SCREENSHOT_SCENE").unwrap_or_default();
-                if ready && a.phase == 0 && a.frame >= 10 && (scene == "retouch" || scene == "retouch_ai") {
+                if ready && a.phase == 0 && a.frame >= 10 && (scene == "retouch" || scene == "retouch_ai" || scene == "retouch_small") {
                     a.phase = 1;
                     let f = &mut self.settings.folds;
                     (f.view, f.meta, f.start, f.recenter) = (false, false, false, false);
@@ -3745,6 +3751,8 @@ impl App {
                     self.rt.nadir_deg = 14.0;
                     if scene == "retouch_ai" {
                         self.rt.method_choice = Some(retouch::Method::Ai);
+                    } else if scene == "retouch_small" {
+                        self.rt.method_choice = Some(retouch::Method::AiSmall);
                     }
                     self.mark_nadir();
                     let c = self.frame_rect(self.viewer_rect).center();
@@ -4286,7 +4294,7 @@ impl App {
                     a.phase_frame = 0;
                 }
             }
-            40..=52 => self.self_test_retouch(ctx, a),
+            40..=53 => self.self_test_retouch(ctx, a),
             19 => {
                 let Some((p, _, _)) = a.raw.clone() else { a.finished = true; return };
                 let hash = sha256_file(&p);

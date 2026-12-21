@@ -92,25 +92,32 @@ Use **Retouch** in the 360° view to remove a tripod, camera rig, person, or sma
 1. Pick a tool in the Retouch card: **Move** drags the picture, **Brush** paints over what should go,
    **Eraser** takes marks back, and **Clone** copies a clean area. While Brush, Eraser, or Clone is
    selected, hold **Space** and drag, or drag with the right mouse button, to move the view; the wheel
-   zooms. Ctrl+Z takes back the last brush stroke; **Clear all marks** (shown next to the tools while
+   zooms. Ctrl+Z takes back the last brush stroke; **Clear marks** (shown under the tools while
    something is marked) or Delete removes every mark at once.
-2. Under **Remove with**, choose **Texture** (built in, instant, best for grass, sand, and fine
-   texture) or **LaMa AI** (optional 208 MB model downloaded once, better at continuing lines, edges,
-   and structures; about 15 s for small areas, longer for large ones). Then click **Remove marked
-   area**. If LaMa AI still needs its model, the main button offers **Download LaMa model (208 MB)**
-   first; the selection stays until you remove it after the download.
-3. Use **Before** to view the same area before the repair. **Try Texture instead** / **Try LaMa AI
-   instead** use the same selection and starting pixels. Once both repairs are ready, switch between
-   them; your other edits and one undo step stay intact.
+2. Under **Remove with**, choose a method, then click **Remove marked area**:
+   - **Texture**: built in, instant, best for grass, sand, water, and fine texture.
+   - **LaMa AI**: optional 208 MB model, downloaded once. Best at continuing lines, edges, and
+     structures; about 15 s for small areas, about 25–60 s for large ones.
+   - **Small AI**: optional 30 MB model, downloaded once. Much faster (about 2 s for small areas,
+     7–10 s for large ones) but rougher on busy scenes such as stone walls; check the result.
+
+   If an AI method still needs its model, the main button offers **Download (208 MB)** or
+   **Download (30 MB)** first; the marks stay until you remove them after the download. Both models
+   can be installed side by side and removed one by one.
+3. Use **Before** to view the same area before the repair. Under **Result**, pick another method to
+   try it on the same marks and starting pixels; results already computed switch instantly. Your
+   other edits stay, and the switch is one undo step.
 4. **Look down** shows the nadir and **Mark the nadir** marks a circle of the chosen size around the
    ground under the camera. With Clone, Alt+click where to copy from, then paint. After a repair or
    Mark the nadir, the tool returns to Move so the result can be dragged right away.
 
 Each repair is one undo step. Saving encodes the image again with the JPEG quality controls. Repairs
-can cover areas up to 130° across. Texture fill can repeat detail on large structured areas. LaMa AI
-keeps large repairs sharp: it combines a crop-wide pass for consistent color and structure with
-native-resolution tiles that bring back fine texture, so a large repair takes longer (roughly 25–45 s
-on the development PC, depending on the area). For demanding backgrounds, inspect the result at high
+can cover areas up to 130° across. Texture fill can repeat detail on large structured areas. Both AI
+models keep large repairs sharp: they combine a crop-wide pass for consistent color and structure
+with native-resolution tiles that bring back fine texture, so a large repair takes longer (LaMa AI
+roughly 25–60 s on the development PC, depending on the area). Small AI only adds tile detail as
+strong as the photo's own texture nearby, so it cannot draw invented lines onto smooth surfaces.
+The first AI repair in a session also loads the model (LaMa about 20 s). For demanding backgrounds, inspect the result at high
 zoom. A RAW profile change requires undoing the repairs first.
 
 ## Color grading

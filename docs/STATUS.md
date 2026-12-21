@@ -1,7 +1,20 @@
 # Status
 
-_Last updated: 2026-12-21, after fixing blurry large LaMa AI repairs with native-resolution detail
-tiles. Update this file after every completed task._
+_Last updated: 2026-12-21, after adding the Small AI removal method and the Clear marks button.
+Update this file after every completed task._
+
+**Small AI and Clear marks (this release):** Retouch offers Texture, LaMa AI (208 MB) and Small AI
+(MI-GAN, 30 MB) as removal methods; both models download on request and can be installed together.
+Small AI tiles invented sharp ladder/grid lines in large holes, so its tile detail is faded with the
+distance to real context and clamped to the photo's own local detail strength (`AI_SMALL_DETAIL_*`).
+Measured on this PC on two 12K panoramas: Small AI 2.4 s (small area) and 7–10 s (32–44° area),
+LaMa AI 47–59 s on the same large areas. On a smooth water/leaves nadir Small AI looked natural; on
+a busy stone wall it smeared more than LaMa. The Retouch card follows DESIGN.md section 1 (hints moved
+to tooltips and the README); Clear marks sits under the tools, plus Delete/Backspace. The default
+self-test (17 steps) checks that an AI method without its model keeps the marks; with
+`PANO360_SELFTEST_AI=1` an 18th step switches the real result between LaMa AI, Small AI and Texture
+on the same marks (passed with both models installed). Unverified in the GUI: the in-app download and
+cancel of the small model (the file was fetched manually to the same path with the same checksum).
 
 **Interface guideline:** [DESIGN.md](DESIGN.md) sets the rules for text, layout, controls and colors
 (D24). Its text rules apply to new work now. The icon-strip layout is not built yet; the app still uses
