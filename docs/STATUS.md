@@ -1,7 +1,10 @@
 # Status
 
-_Last updated: 2026-12-21, after the 0.6.0 seam comparison. Update this file after every
+_Last updated: 2026-12-21, after planning the X5 RAW sharpness study. Update this file after every
 completed task._
+
+The [X5 RAW sharpness plan](superpowers/plans/2026-12-21-x5-raw-sharpness.md) uses archived
+full-resolution DNG and camera JPEG pairs. The baseline renders and candidate test are pending.
 
 ## Snapshot
 
