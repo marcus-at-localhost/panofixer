@@ -1106,19 +1106,6 @@ impl App {
         }
     }
 
-    /// Label over the view while the previous development is shown for comparison.
-    pub(super) fn compare_banner(&mut self, ui: &mut Ui, rect: Rect) {
-        let Some(p) = &self.prev else { return };
-        let t = format!("{} Previous: {} · reduced comparison preview · Balanced off", ic::EYE, p.profile.name);
-        let painter = ui.painter_at(rect);
-        let galley = painter.layout_no_wrap(t, FontId::proportional(13.5), TEXT);
-        let size = galley.size() + Vec2::new(28.0, 14.0);
-        let r = Rect::from_center_size(Pos2::new(rect.center().x, rect.min.y + 70.0), size);
-        painter.rect_filled(r, CornerRadius::same(99), theme::CARD);
-        painter.rect_stroke(r, CornerRadius::same(99), Stroke::new(1.0, ACCENT), egui::StrokeKind::Inside);
-        painter.galley(r.min + Vec2::new(14.0, 7.0), galley, TEXT);
-    }
-
     /// RAW development: color rendering (Original / Balanced), the profile chooser and the
     /// comparison with the previous development. Shown for developed DNGs only.
     pub(super) fn raw_card(&mut self, ui: &mut Ui) {

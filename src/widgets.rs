@@ -401,6 +401,125 @@ pub fn strip_icon(ui: &mut Ui, icon: &str, name: &str, on: bool, dot: Option<Col
     r
 }
 
+/// The Save button with its options arrow. Returns both.
+pub fn split_button(ui: &mut Ui, text: &str, tip: &str, blocked: Option<&str>, more: &str, more_blocked: Option<&str>) -> (Response, Response) {
+    let r = R_CONTROL;
+    let part = |ui: &mut Ui, text: &str, width: f32, corners: CornerRadius, blocked: Option<&str>| {
+        ui.scope(|ui| {
+            let v = &mut ui.visuals_mut().widgets;
+            v.inactive.weak_bg_fill = if blocked.is_none() { ACCENT } else { BUTTON };
+            v.hovered.weak_bg_fill = ACCENT_HOVER;
+            v.active.weak_bg_fill = ACCENT_HOVER;
+            ui.spacing_mut().button_padding.x = if width < 30.0 { 5.0 } else { 14.0 };
+            let color = if blocked.is_none() { Color32::WHITE } else { TEXT };
+            let b = egui::Button::new(RichText::new(text).font(theme::heading()).color(color)).corner_radius(corners).min_size(Vec2::new(width, 28.0));
+            ui.add_enabled(blocked.is_none(), b)
+        })
+        .inner
+    };
+    ui.scope(|ui| {
+        ui.spacing_mut().item_spacing.x = 1.0;
+        // The bar runs from right to left.
+        let arrow = part(ui, ic::CARET_DOWN, 26.0, CornerRadius { nw: 0, sw: 0, ne: r, se: r }, blocked.or(more_blocked));
+        let arrow = if more_blocked.is_none() && blocked.is_some() {
+            // Options stay reachable while there is nothing to save.
+            let live = ui.interact(arrow.rect, arrow.id.with("live"), Sense::click());
+            if live.hovered() {
+                ui.painter().rect_filled(live.rect, CornerRadius { nw: 0, sw: 0, ne: r, se: r }, HOVER);
+            }
+            ui.painter().text(live.rect.center(), Align2::CENTER_CENTER, ic::CARET_DOWN, theme::heading(), TEXT);
+            live
+        } else {
+            arrow
+        };
+        arrow.widget_info(|| WidgetInfo::labeled(Role::Button, more_blocked.is_none(), more));
+        focus_ring(ui, &arrow);
+        let save = part(ui, text, 60.0, CornerRadius { nw: r, sw: r, ne: 0, se: 0 }, blocked);
+        focus_ring(ui, &save);
+        (explain(save, tip, blocked), explain(arrow, more, more_blocked))
+    })
+    .inner
+}
+
+/// File name in the top bar; the tooltip has the full name.
+pub fn bar_name(ui: &mut Ui, short: &str, full: &str) {
+    let r = ui.add(egui::Label::new(RichText::new(short).font(theme::body()).color(TEXT)).truncate());
+    if short != full {
+        r.on_hover_text(full);
+    }
+}
+
+/// State in the bars: position in the folder, heading, save mode.
+pub fn bar_text(ui: &mut Ui, text: &str) {
+    if !text.is_empty() {
+        ui.label(RichText::new(text).font(theme::small()).color(DIM));
+    }
+}
+
+pub fn bar_line(ui: &mut Ui) {
+    let (r, _) = ui.allocate_exact_size(Vec2::new(9.0, 20.0), Sense::hover());
+    ui.painter().vline(r.center().x, r.y_range(), Stroke::new(1.0, EDGE));
+}
+
+/// Popup below a button. Esc or a click outside closes it.
+pub fn menu(button: &Response, width: f32, add: impl FnOnce(&mut Ui)) {
+    egui::Popup::menu(button)
+        .align(egui::RectAlign::BOTTOM_END)
+        .gap(6.0)
+        .width(width)
+        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+        .frame(egui::Frame::new().fill(theme::CHROME).stroke(Stroke::new(1.0, EDGE)).corner_radius(theme::R_POPUP).inner_margin(14))
+        .show(|ui| {
+            ui.set_width(width - 28.0);
+            ui.spacing_mut().item_spacing.y = 4.0;
+            add(ui);
+        });
+}
+
+pub fn menu_line(ui: &mut Ui) {
+    let (r, _) = ui.allocate_exact_size(Vec2::new(ui.available_width(), 13.0), Sense::hover());
+    ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, EDGE));
+}
+
+/// An action in a menu. A click closes the menu.
+pub fn menu_item(ui: &mut Ui, text: &str, blocked: Option<&str>) -> bool {
+    let r = pressable(ui, Vec2::new(ui.available_width(), 28.0), blocked);
+    r.widget_info(|| WidgetInfo::labeled(Role::MenuItem, blocked.is_none(), text));
+    let hover = r.hovered() && blocked.is_none();
+    if hover {
+        ui.painter().rect_filled(r.rect.expand2(Vec2::new(8.0, 0.0)), CornerRadius::same(R_CONTROL), HOVER);
+    }
+    let color = if blocked.is_some() { OFF } else { TEXT };
+    ui.painter().text(r.rect.left_center(), Align2::LEFT_CENTER, text, theme::body(), color);
+    focus_ring(ui, &r);
+    let clicked = explain(r, "", blocked).clicked();
+    if clicked {
+        ui.close();
+    }
+    clicked
+}
+
+/// One of two or three long choices below each other, with an optional value on the right.
+pub fn radio(ui: &mut Ui, on: bool, label: &str, value: &str, tip: &str, blocked: Option<&str>) -> bool {
+    let mut clicked = false;
+    ui.horizontal(|ui| {
+        ui.set_min_height(28.0);
+        let v = &mut ui.visuals_mut().widgets;
+        v.inactive.bg_fill = FIELD;
+        v.inactive.bg_stroke = Stroke::new(1.0, TRACK);
+        v.hovered.bg_stroke = Stroke::new(1.0, LABEL);
+        let r = ui.add_enabled(blocked.is_none(), egui::RadioButton::new(on, RichText::new(label).font(theme::body()).color(TEXT)));
+        focus_ring(ui, &r);
+        clicked = explain(r, tip, blocked).clicked();
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| bar_text(ui, value));
+    });
+    clicked
+}
+
+pub fn heading(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).font(theme::heading()).color(TEXT));
+}
+
 /// Short line between two groups in the icon strip.
 pub fn strip_line(ui: &mut Ui) {
     let (r, _) = ui.allocate_exact_size(Vec2::new(26.0, 9.0), Sense::hover());
@@ -448,7 +567,7 @@ fn section_line(ui: &mut Ui) {
 pub fn section(ui: &mut Ui, title: Option<&str>, add: impl FnOnce(&mut Ui)) {
     section_line(ui);
     if let Some(t) = title {
-        ui.label(RichText::new(t).font(theme::heading()).color(TEXT));
+        heading(ui, t);
     }
     add(ui);
 }

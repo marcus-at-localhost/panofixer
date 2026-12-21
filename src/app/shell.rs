@@ -178,6 +178,268 @@ impl App {
     }
 }
 
+/// What saving would do now. The two modes for existing files stay distinct: metadata-only saves copy
+/// the image data byte for byte, pixel changes encode it again.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum SaveKind {
+    Nothing,
+    /// Developed from RAW or stitched: exists only in memory.
+    NewFile,
+    Metadata,
+    Pixels,
+}
+
+pub(super) fn save_text(k: SaveKind) -> &'static str {
+    match k {
+        SaveKind::Nothing => "",
+        SaveKind::NewFile => "Unsaved: writes a new JPEG",
+        SaveKind::Metadata => "Unsaved: metadata only, lossless",
+        SaveKind::Pixels => "Unsaved: re-encodes JPEG",
+    }
+}
+
+/// Shortens a file name in the middle, so that the extension stays readable.
+pub(super) fn short_name(name: &str, max_chars: usize) -> String {
+    let n = name.chars().count();
+    if n <= max_chars {
+        return name.into();
+    }
+    let ext = name.rfind('.').map(|i| &name[i..]).filter(|e| e.chars().count() + 2 < max_chars).unwrap_or("");
+    let keep = max_chars.saturating_sub(ext.chars().count() + 1);
+    format!("{}…{ext}", name.chars().take(keep).collect::<String>())
+}
+
+const SHORTCUTS: [(&str, &[(&str, &str)]); 3] = [
+    (
+        "View",
+        &[
+            ("Look around", "Drag, arrow keys"),
+            ("Zoom", "Scroll, + −"),
+            ("Lens", "1 2 3 4"),
+            ("360° or flat", "F"),
+            ("Horizon guides", "G"),
+            ("Reset view", "R"),
+            ("Full screen", "F11"),
+        ],
+    ),
+    (
+        "File",
+        &[
+            ("Open", "Ctrl+O"),
+            ("Previous, next", "Page Up, Page Down"),
+            ("Save", "Ctrl+S"),
+            ("Export", "Ctrl+E"),
+            ("Undo, redo", "Ctrl+Z, Ctrl+Y"),
+        ],
+    ),
+    (
+        "Retouch",
+        &[
+            ("Look around while painting", "Space or right-drag"),
+            ("Pick what to clone", "Alt+click"),
+            ("Clear marks", "Delete"),
+            ("Put the tool away", "Esc"),
+        ],
+    ),
+];
+
+impl App {
+    pub(super) fn save_kind(&self) -> SaveKind {
+        match () {
+            _ if self.is_raw_doc() => SaveKind::NewFile,
+            _ if !self.dirty() => SaveKind::Nothing,
+            _ if self.has_pixel_edit() => SaveKind::Pixels,
+            _ => SaveKind::Metadata,
+        }
+    }
+
+    pub(super) fn top_bar(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let has = self.doc.is_some();
+        let busy = self.busy().then_some("Wait until the current job ends");
+        let no_doc = (!has).then_some("Open a panorama first");
+        let bar = ui.max_rect();
+        // The view switch sits in the middle of the window; both sides end before it.
+        let switch = Rect::from_center_size(bar.center(), Vec2::new(132.0, 28.0));
+        let side = |x: std::ops::RangeInclusive<f32>, layout: Layout| {
+            egui::UiBuilder::new().max_rect(Rect::from_x_y_ranges(x, bar.y_range())).layout(layout)
+        };
+
+        ui.scope_builder(side(bar.left()..=switch.left() - 12.0, Layout::left_to_right(Align::Center)), |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            if w::bar_icon(ui, ic::FOLDER_OPEN, "Open (Ctrl+O)", false, busy).clicked() {
+                self.request(&ctx, Action::OpenDialog);
+            }
+            let step = busy.or(no_doc).or((self.list.len() < 2).then_some("No other photo in this folder"));
+            if w::bar_icon(ui, ic::CARET_LEFT, "Previous photo (Page Up)", false, step).clicked() {
+                self.step(&ctx, -1);
+            }
+            if w::bar_icon(ui, ic::CARET_RIGHT, "Next photo (Page Down)", false, step).clicked() {
+                self.step(&ctx, 1);
+            }
+            if let Some(doc) = &self.doc {
+                let name = doc.name();
+                let count = match self.list.iter().position(|p| p == &doc.path) {
+                    Some(i) if self.list.len() > 1 => format!("{} / {}", i + 1, self.list.len()),
+                    _ => String::new(),
+                };
+                // About 7.5 points per character, minus the counter.
+                let room = ui.available_width() - 8.0 - 8.0 * count.len() as f32;
+                ui.add_space(4.0);
+                w::bar_name(ui, &short_name(&name, (room / 7.5).max(8.0) as usize), &name);
+                w::bar_text(ui, &count);
+                self.hud.file_name = true;
+            }
+        });
+
+        ui.scope_builder(egui::UiBuilder::new().max_rect(switch), |ui| {
+            let modes = [
+                w::Choice { value: Mode::Sphere, label: "360°", icon: "", tip: "Look around in 360° (F)", blocked: no_doc },
+                w::Choice { value: Mode::Flat, label: "Flat", icon: "", tip: "Whole panorama as a flat picture (F)", blocked: no_doc },
+            ];
+            if let Some(m) = w::segmented(ui, self.mode, &modes) {
+                self.mode = m;
+            }
+        });
+
+        ui.scope_builder(side(switch.right() + 12.0..=bar.right(), Layout::right_to_left(Align::Center)), |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let kind = self.save_kind();
+            let (label, tip) = match kind {
+                SaveKind::NewFile => ("Save as…", "Save as a new JPEG (Ctrl+S)"),
+                _ => ("Save", "Save (Ctrl+S)"),
+            };
+            let blocked = match kind {
+                _ if !has => no_doc,
+                SaveKind::Nothing => Some("Nothing to save"),
+                _ => (!self.can_write()).then_some("Wait until the current job ends"),
+            };
+            let (save, arrow) = w::split_button(ui, label, tip, blocked, "Save options", no_doc);
+            self.hud.save_section = true;
+            self.hud.save_rect = Some(save.rect.union(arrow.rect));
+            if save.clicked() {
+                self.save_now(&ctx);
+            }
+            w::menu(&arrow, 270.0, |ui| self.save_menu(ui, kind));
+            ui.add_space(4.0);
+            if w::bar_icon(ui, ic::GEAR_SIX, "Settings", false, None).clicked() {
+                self.settings_open = true;
+            }
+            let keys = w::bar_icon(ui, ic::KEYBOARD, "Keyboard shortcuts", false, None);
+            w::menu(&keys, 300.0, |ui| {
+                for (i, (title, rows)) in SHORTCUTS.iter().enumerate() {
+                    if i > 0 {
+                        w::menu_line(ui);
+                    }
+                    w::heading(ui, title);
+                    for (what, key) in *rows {
+                        w::value_row(ui, what, key);
+                    }
+                }
+            });
+            if w::bar_icon(ui, ic::EXPORT, "Export (Ctrl+E)", false, no_doc.or(busy)).clicked() {
+                self.open_export_dialog();
+            }
+            w::bar_line(ui);
+            let redo = busy.or((!self.can_redo()).then_some("Nothing to redo"));
+            if w::bar_icon(ui, ic::ARROW_U_UP_RIGHT, "Redo (Ctrl+Y)", false, redo).clicked() {
+                self.redo();
+            }
+            let undo = busy.or((!self.can_undo()).then_some("Nothing to undo"));
+            if w::bar_icon(ui, ic::ARROW_U_UP_LEFT, "Undo (Ctrl+Z)", false, undo).clicked() {
+                self.undo();
+            }
+        });
+    }
+
+    /// Save button and Ctrl+S: into the open file, or as a new file for RAW and INSP photos.
+    pub(super) fn save_now(&mut self, ctx: &egui::Context) {
+        if self.is_raw_doc() {
+            self.save_as(ctx);
+        } else if let Some(p) = self.doc.as_ref().map(|d| d.path.clone()) {
+            self.start_save(ctx, p);
+        }
+    }
+
+    fn save_menu(&mut self, ui: &mut Ui, kind: SaveKind) {
+        let Some(src) = self.doc.as_ref().map(|d| d.src_info.clone()) else { return };
+        if !src.reusable() {
+            self.settings.same_as_original = false;
+        }
+        w::heading(ui, "JPEG quality");
+        let s = &mut self.settings;
+        let original = src.quality.map(|q| format!("≈{q}, {}", src.subsampling_label())).unwrap_or_default();
+        let blocked = (!src.reusable()).then_some("Not possible for this file");
+        if w::radio(ui, s.same_as_original, "Same as original", &original, "Closest to the original in quality and size", blocked) {
+            s.same_as_original = true;
+        }
+        if w::radio(ui, !s.same_as_original, "Custom", "", "", None) {
+            s.same_as_original = false;
+        }
+        if !s.same_as_original {
+            let mut q = s.quality as f32;
+            if w::SliderRow::new("Quality", 50.0..=100.0).default(92.0).tip("90 to 95 looks the same as the original").show(ui, &mut q) {
+                s.quality = q as u8;
+            }
+            if src.components != 1 {
+                w::checkbox(ui, &mut s.full_color, "Full color detail (4:4:4)", "Sharper color edges, larger file");
+            }
+            if let Some(q) = src.quality.filter(|&q| s.quality < q) {
+                w::status(ui, w::State::Warn, &format!("Lower than the original (≈{q})"), None);
+            }
+        }
+        if !matches!(kind, SaveKind::Pixels | SaveKind::NewFile) {
+            w::note(ui, "Only used when the picture changes.");
+        }
+        w::menu_line(ui);
+        w::checkbox(ui, &mut s.keep_backup, "Keep .bak backup", "Copy the original before the first overwrite");
+        w::menu_line(ui);
+        let busy = (!self.can_write()).then_some("Wait until the current job ends");
+        let edited = self.has_pixel_edit() || self.meta != MetaChange::Keep;
+        if kind != SaveKind::NewFile {
+            let why = busy.or((!edited).then_some("Nothing to save"));
+            if w::menu_item(ui, "Save as copy…", why) {
+                let ctx = ui.ctx().clone();
+                self.save_as(&ctx);
+            }
+        }
+        if w::menu_item(ui, "Discard changes", busy.or((!edited).then_some("No changes"))) {
+            self.reset_edits();
+        }
+    }
+
+    pub(super) fn footer(&mut self, ui: &mut Ui) {
+        let ctx = ui.ctx().clone();
+        let has = self.doc.is_some();
+        ui.horizontal_centered(|ui| {
+            if has {
+                ui.add_space(6.0);
+                ui.spacing_mut().item_spacing.x = 16.0;
+                let heading = wrap360(self.yaw as f64).round() % 360.0;
+                w::bar_text(ui, &format!("Heading {heading:.0}°"));
+                w::bar_text(ui, &format!("Tilt {}", w::format_value(self.pitch as f64, 0, "°", true)));
+                w::bar_text(ui, &format!("View {:.0}°", self.fov));
+                self.hud.view_readout = true;
+                w::bar_text(ui, save_text(self.save_kind()));
+            }
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 4.0;
+                let no_doc = (!has).then_some("Open a panorama first");
+                let (icon, tip) = if self.fullscreen { (ic::CORNERS_IN, "Leave full screen (F11)") } else { (ic::CORNERS_OUT, "Full screen (F11)") };
+                if w::bar_icon(ui, icon, tip, self.fullscreen, None).clicked() {
+                    self.toggle_fullscreen(&ctx);
+                }
+                if w::bar_icon(ui, ic::ARROW_COUNTER_CLOCKWISE, "Reset view (R)", false, no_doc).clicked() {
+                    self.reset_view();
+                }
+                if w::bar_icon(ui, ic::GRID_FOUR, "Horizon guides (G)", self.settings.show_grid, no_doc).clicked() {
+                    self.settings.show_grid = !self.settings.show_grid;
+                }
+            });
+        });
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -197,6 +459,21 @@ mod tests {
         assert_eq!(dot(PanelId::Level, &m), Dot::None);
         assert_eq!(dot(PanelId::Retouch, &m), Dot::Changed); // pending marks count
         assert_eq!(dot(PanelId::Metadata, &Marks { meta_edited: true, ..m }), Dot::Changed);
+    }
+
+    #[test]
+    fn footer_names_the_save_mode() {
+        assert_eq!(save_text(SaveKind::Nothing), "");
+        assert_eq!(save_text(SaveKind::NewFile), "Unsaved: writes a new JPEG");
+        assert_eq!(save_text(SaveKind::Metadata), "Unsaved: metadata only, lossless");
+        assert_eq!(save_text(SaveKind::Pixels), "Unsaved: re-encodes JPEG");
+    }
+
+    #[test]
+    fn long_names_keep_their_extension() {
+        assert_eq!(short_name("short.jpg", 20), "short.jpg");
+        let s = short_name("a_very_long_panorama_file_name.jpg", 20);
+        assert!(s.chars().count() <= 20 && s.ends_with(".jpg") && s.contains('…'));
     }
 
     #[test]

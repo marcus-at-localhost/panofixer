@@ -227,6 +227,7 @@ struct HudSeen {
     file_name: bool,
     view_readout: bool,
     save_section: bool,
+    save_rect: Option<Rect>,
     panel: Option<PanelId>,
 }
 
@@ -397,8 +398,6 @@ pub struct App {
     export: Option<ExportDialog>,
     last_export: Option<Result<PathBuf, String>>,
     fullscreen: bool,
-    /// Where the viewer toolbar was drawn last frame (keeps the view from reacting under it).
-    toolbar_rect: Rect,
     sv: StreetView,
     velocity: Vec2,
     last_interaction: f64,
@@ -632,7 +631,6 @@ impl App {
             export: None,
             last_export: None,
             fullscreen: false,
-            toolbar_rect: Rect::NOTHING,
             sv: StreetView::default(),
             velocity: Vec2::ZERO,
             last_interaction: 0.0,
@@ -1392,6 +1390,7 @@ impl App {
         }
 
         if ctx.egui_wants_keyboard_input()
+            || egui::Popup::is_any_open(ctx)
             || self.confirm.is_some()
             || self.export.is_some()
             || self.sv.setup.is_some()
@@ -1441,11 +1440,7 @@ impl App {
         if cmd && o {
             self.request(ctx, Action::OpenDialog);
         } else if cmd && s && self.dirty() && self.can_write() {
-            if self.is_raw_doc() {
-                self.save_as(ctx);
-            } else if let Some(p) = self.doc.as_ref().map(|d| d.path.clone()) {
-                self.start_save(ctx, p);
-            }
+            self.save_now(ctx);
         } else if cmd && (y || (z && shift)) && !self.busy() {
             self.redo();
         } else if cmd && z && !self.busy() {
@@ -1478,7 +1473,10 @@ impl App {
             self.step(ctx, -1);
         }
 
-        // Arrow keys look around, +/- zoom.
+        // Arrow keys look around, +/- zoom. A control with keyboard focus gets them instead.
+        if ctx.memory(|m| m.focused()).is_some() {
+            return;
+        }
         let (dt, l, rt, up, dn, zin, zout) = ctx.input(|i| {
             (
                 i.stable_dt.min(0.05),
@@ -1510,276 +1508,6 @@ impl App {
     fn toggle_fullscreen(&mut self, ctx: &egui::Context) {
         self.fullscreen = !self.fullscreen;
         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
-    }
-
-    fn top_bar(&mut self, ui: &mut Ui) {
-        let ctx = ui.ctx().clone();
-        ui.horizontal_centered(|ui| {
-            ui.add_space(4.0);
-            ui.label(RichText::new(ic::GLOBE_HEMISPHERE_WEST).size(22.0).color(ACCENT));
-            ui.label(RichText::new("Pano360").size(16.0).strong().color(TEXT));
-            ui.add_space(10.0);
-            if theme::bar_button(ui, !self.busy(), &format!("{}  Open", ic::FOLDER_OPEN))
-                .on_hover_text("Open a JPEG (Ctrl+O)")
-                .clicked()
-            {
-                self.request(&ctx, Action::OpenDialog);
-            }
-            ui.add_space(6.0);
-            ui.separator();
-            let can_step = self.doc.is_some() && self.list.len() > 1 && !self.busy();
-            if theme::icon_button(ui, can_step, ic::CARET_LEFT, "Previous image (Page Up)").clicked() {
-                self.step(&ctx, -1);
-            }
-            if theme::icon_button(ui, can_step, ic::CARET_RIGHT, "Next image (Page Down)").clicked() {
-                self.step(&ctx, 1);
-            }
-            if let Some(doc) = &self.doc {
-                let idx = self.list.iter().position(|p| p == &doc.path);
-                ui.label(RichText::new(doc.name()).size(14.0).color(TEXT));
-                self.hud.file_name = true;
-                if self.dirty() {
-                    ui.label(RichText::new(ic::CIRCLE).size(10.0).color(WARN)).on_hover_text("Unsaved changes");
-                }
-                if let Some(i) = idx {
-                    ui.label(RichText::new(format!("{} / {}", i + 1, self.list.len())).size(12.5).color(WEAK));
-                }
-            }
-
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add_space(6.0);
-                let has = self.doc.is_some();
-                if theme::icon_button(ui, true, ic::GEAR_SIX, "Settings (RAW processing)").clicked() {
-                    self.settings_open = true;
-                }
-                ui.add_space(4.0);
-                if theme::bar_button(ui, has && !self.busy(), &format!("{}  Export", ic::EXPORT))
-                    .on_hover_text("Export the current view as a flat photo, or the 360° image as a copy (Ctrl+E)")
-                    .clicked()
-                {
-                    self.open_export_dialog();
-                }
-                ui.add_space(6.0);
-                ui.separator();
-                if theme::icon_button(ui, has, ic::ARROW_COUNTER_CLOCKWISE, "Reset view (R)").clicked() {
-                    self.reset_view();
-                }
-                let tip = if self.settings.show_grid { "Hide horizon guides (G)" } else { "Show horizon guides (G)" };
-                if theme::tool_toggle(ui, has, ic::GRID_FOUR, self.settings.show_grid, tip).clicked() {
-                    self.settings.show_grid = !self.settings.show_grid;
-                }
-                ui.add_space(6.0);
-                // Segmented control: 360 / flat.
-                egui::Frame::new().fill(theme::FIELD).corner_radius(9).inner_margin(Margin::same(3)).show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    // Parent layout is right-to-left, so list the buttons in reverse.
-                    {
-                        for (mode, icon, label, tip) in [
-                            (Mode::Flat, ic::IMAGE_SQUARE, "Flat", "Whole panorama as a flat image (F)"),
-                            (Mode::Sphere, ic::GLOBE, "360°", "Look around in 360° (F)"),
-                        ] {
-                            let on = self.mode == mode;
-                            let btn = egui::Button::new(
-                                RichText::new(format!("{icon} {label}")).color(if on { Color32::WHITE } else { WEAK }),
-                            )
-                            .fill(if on { ACCENT } else { Color32::TRANSPARENT })
-                            .corner_radius(7)
-                            .min_size(Vec2::new(74.0, theme::TOOL_H - 6.0));
-                            if ui.add_enabled(has, btn).on_hover_text(tip).clicked() {
-                                self.mode = mode;
-                            }
-                        }
-                    }
-                });
-            });
-        });
-    }
-
-    fn status_bar(&mut self, ui: &mut Ui) {
-        ui.horizontal_centered(|ui| {
-            ui.add_space(6.0);
-            let hint = |ui: &mut Ui, icon: &str, text: &str| {
-                ui.label(RichText::new(icon).size(14.0).color(WEAK));
-                ui.label(RichText::new(text).size(12.0).color(WEAK));
-                ui.add_space(8.0);
-            };
-            if self.doc.is_some() {
-                match self.mode {
-                    Mode::Sphere if self.retouch_painting() => {
-                        let t = match self.rt.tool {
-                            retouch_ui::Tool::Clone => "Alt+click: copy from · paint to clone",
-                            retouch_ui::Tool::Erase => "Erase from the selection",
-                            _ => "Paint over what should go",
-                        };
-                        hint(ui, ic::PAINT_BRUSH, t);
-                        hint(ui, ic::HAND_GRABBING, "Space+drag or right-drag moves the view · Esc ends the brush");
-                    }
-                    Mode::Sphere => {
-                        hint(ui, ic::HAND_GRABBING, "Drag to look around");
-                        hint(ui, ic::MOUSE_SCROLL, "Scroll to zoom – keep zooming out for fisheye");
-                    }
-                    Mode::Flat => hint(ui, ic::CURSOR_CLICK, "Click to aim the 360° view, double-click to look there"),
-                }
-                hint(ui, ic::KEYBOARD, "1–4 lens · F flat · G guides · PgUp/PgDn browse");
-            } else {
-                hint(ui, ic::INFO, "Open or drop a 360° JPEG or an Insta360 ONE X2 / X5 DNG to start");
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.add_space(8.0);
-                if self.doc.is_some() {
-                    let lens = if self.dist > 0.005 { format!("    {} {:.2}", ic::APERTURE, self.dist) } else { String::new() };
-                    let t = format!(
-                        "{} {:.0}°    {} {:+.0}°    {} {:.0}°{lens}",
-                        ic::COMPASS,
-                        wrap360(self.yaw as f64),
-                        ic::ARROWS_DOWN_UP,
-                        self.pitch,
-                        ic::MAGNIFYING_GLASS,
-                        self.fov
-                    );
-                    ui.label(RichText::new(t).size(12.0).color(WEAK)).on_hover_text("View heading · tilt · field of view · lens distortion");
-                    self.hud.view_readout = true;
-                }
-            });
-        });
-    }
-
-    fn side_panel(&mut self, ui: &mut Ui) {
-        let ctx = ui.ctx().clone();
-        if self.doc.is_none() {
-            return;
-        }
-        let busy = self.busy();
-
-        egui::Panel::bottom("save_bar")
-            .frame(
-                egui::Frame::new()
-                    .fill(theme::PANEL)
-                    .stroke(Stroke::new(1.0, BORDER))
-                    .inner_margin(Margin { left: 14, right: 14, top: 10, bottom: 12 }),
-            )
-            .show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                self.hud.save_section = true;
-                let dirty = self.dirty();
-                let pixel = self.has_pixel_edit();
-                let mut changes = Vec::new();
-                match &self.meta {
-                    MetaChange::Set(_) => changes.push("360° tags"),
-                    MetaChange::Remove => changes.push("remove 360° tags"),
-                    MetaChange::Keep => {}
-                }
-                if self.e_yaw.abs() > 1e-3 {
-                    changes.push("turn");
-                }
-                if self.e_pitch.abs() > 1e-3 || self.e_roll.abs() > 1e-3 {
-                    changes.push("level");
-                }
-                let eff = self.effective_grade();
-                if eff.balanced_active() {
-                    changes.push("Balanced");
-                }
-                if !eff.without_balanced().is_identity() {
-                    changes.push("color");
-                }
-                if !self.retouch.is_empty() {
-                    changes.push("retouch");
-                }
-                let can_write = self.can_write();
-
-                // Which of the two save modes applies.
-                let raw = self.is_raw_doc();
-                // One of the camera's own 360° photos (INSP) has no RAW development behind it.
-                let photo = self.doc.as_ref().and_then(|d| d.raw.as_ref()).map(|r| r.info.source_kind == x5::Format::Insp).unwrap_or(false);
-                ui.horizontal(|ui| {
-                    if raw {
-                        theme::badge(ui, ic::APERTURE, if photo { "Stitched photo" } else { "Developed from RAW" }, ACCENT);
-                    } else if !dirty {
-                        theme::hint(ui, &format!("{} No changes", ic::CHECK));
-                    } else if pixel {
-                        theme::badge(ui, ic::IMAGE, "Re-encodes image", WARN);
-                    } else {
-                        theme::badge(ui, ic::SPARKLE, "Lossless", OK);
-                    }
-                    let (can_undo, can_redo) = (self.can_undo(), self.can_redo());
-                    if dirty || can_undo || can_redo {
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            ui.spacing_mut().item_spacing.x = 2.0;
-                            let small = |icon: &str| egui::Button::new(RichText::new(icon).size(15.0)).frame_when_inactive(false).min_size(Vec2::new(24.0, 22.0));
-                            if ui.add_enabled(!busy && can_redo, small(ic::ARROW_U_UP_RIGHT)).on_hover_text("Redo (Ctrl+Y)").clicked() {
-                                self.redo();
-                            }
-                            if ui.add_enabled(!busy && can_undo, small(ic::ARROW_U_UP_LEFT)).on_hover_text("Undo (Ctrl+Z)").clicked() {
-                                self.undo();
-                            }
-                            if dirty {
-                                let all = egui::Button::new(RichText::new("Discard all").size(12.5)).frame(false);
-                                if ui.add_enabled(!busy, all).on_hover_text("Drop every unsaved change (Ctrl+Z brings them back)").clicked() {
-                                    self.reset_edits();
-                                }
-                            }
-                        });
-                    }
-                });
-                if raw {
-                    if !changes.is_empty() {
-                        let t = format!("{} {}", ic::PENCIL_SIMPLE, capitalize(&changes.join(", ")));
-                        ui.label(RichText::new(t).size(12.5).color(TEXT));
-                    }
-                    let original = if photo { "photo" } else { "DNG" };
-                    theme::hint(ui, &format!("New panorama, not saved yet. Saving writes a new JPEG next to the {original}; the {original} is never changed."));
-                    if pixel {
-                        self.quality_controls(ui);
-                    }
-                } else if dirty {
-                    let t = format!("{} {}", ic::PENCIL_SIMPLE, capitalize(&changes.join(", ")));
-                    ui.label(RichText::new(t).size(12.5).color(TEXT));
-                    if pixel {
-                        theme::hint(ui, "The image data is encoded again. EXIF, XMP, ICC profile and all other metadata are kept.");
-                        self.quality_controls(ui);
-                    } else {
-                        theme::hint(ui, "Only metadata is written. The image data is copied byte for byte.");
-                    }
-                }
-                let full = ui.available_width();
-                if self.is_raw_doc() {
-                    let label = format!("{}  Save as JPEG…", ic::FLOPPY_DISK);
-                    if self.switch.is_some() {
-                        theme::hint(ui, "Saving is available again when the RAW profile change finishes or is canceled.");
-                    }
-                    if theme::primary(ui, can_write, label, full)
-                        .on_hover_text("Write the stitched panorama (with your edits) as a new JPEG next to the original file (Ctrl+S)")
-                        .clicked()
-                    {
-                        self.save_as(&ctx);
-                    }
-                    return;
-                }
-                let (label, tip) = if !dirty {
-                    (format!("{}  Save", ic::FLOPPY_DISK), "Nothing to save yet")
-                } else if pixel {
-                    (format!("{}  Save – re-encode image", ic::FLOPPY_DISK), "Write the changed image (turned, leveled, graded or retouched) into this file (Ctrl+S)")
-                } else {
-                    (format!("{}  Save – metadata only", ic::FLOPPY_DISK), "Write only the tags into this file, image untouched (Ctrl+S)")
-                };
-                if theme::primary(ui, dirty && can_write, label, full).on_hover_text(tip).clicked() {
-                    if let Some(p) = self.doc.as_ref().map(|d| d.path.clone()) {
-                        self.start_save(&ctx, p);
-                    }
-                }
-                ui.horizontal(|ui| {
-                    let copy = egui::Button::new(RichText::new(format!("{} Save as copy…", ic::COPY)).size(13.0));
-                    if ui.add_enabled(dirty && !busy, copy).clicked() {
-                        self.save_as(&ctx);
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        ui.checkbox(&mut self.settings.keep_backup, RichText::new("Keep .bak backup").size(12.5))
-                            .on_hover_text("Before the first overwrite, copy the original to name.jpg.bak next to it.");
-                    });
-                });
-            });
-
-        self.panel_host(ui);
     }
 
     fn info_card(&mut self, ui: &mut Ui) {
@@ -2803,65 +2531,15 @@ impl App {
         );
     }
 
-    /// JPEG quality for saves that re-encode the image.
-    fn quality_controls(&mut self, ui: &mut Ui) {
-        let Some(src) = self.doc.as_ref().map(|d| d.src_info.clone()) else { return };
-        let reusable = src.reusable();
-        if !reusable {
-            self.settings.same_as_original = false;
-        }
-        egui::Frame::new().fill(theme::FIELD).corner_radius(8).inner_margin(Margin::same(8)).show(ui, |ui| {
-            ui.set_width(ui.available_width());
-            ui.spacing_mut().item_spacing.y = 4.0;
-            ui.label(RichText::new(format!("{} JPEG quality", ic::SLIDERS)).size(13.0).strong().color(TEXT));
-            let orig = match src.quality {
-                Some(q) => format!("≈{q} · {}", src.subsampling_label()),
-                None => "unknown".to_string(),
-            };
-            ui.add_enabled_ui(reusable, |ui| {
-                ui.horizontal(|ui| {
-                    ui.radio_value(&mut self.settings.same_as_original, true, RichText::new("Same as original").size(13.0))
-                        .on_hover_text(
-                            "Reuses the original's own compression tables and color sampling, \
-                             so quality and file size stay as close to the original as possible.",
-                        );
-                    theme::hint(ui, &orig);
-                });
-            });
-            if !reusable {
-                theme::hint(ui, "The original's compression can't be reused for this file.");
-            }
-            ui.horizontal(|ui| {
-                ui.radio_value(&mut self.settings.same_as_original, false, RichText::new("Custom").size(13.0));
-                ui.add_enabled_ui(!self.settings.same_as_original, |ui| {
-                    ui.spacing_mut().slider_width = (ui.available_width() - 60.0).max(60.0);
-                    let r = ui
-                        .add(egui::Slider::new(&mut self.settings.quality, 50..=100))
-                        .on_hover_text("Higher is better and bigger. 90–95 is visually lossless for most photos.");
-                    clip::number_menu(&r, &mut self.settings.quality, 50.0..=100.0, 0);
-                });
-            });
-            if !self.settings.same_as_original && src.components != 1 {
-                ui.checkbox(&mut self.settings.full_color, RichText::new("Full color detail (4:4:4)").size(12.5))
-                    .on_hover_text("Keep color at full resolution. Off uses 4:2:0, which makes smaller files.");
-            }
-            if let Some(q) = src.quality {
-                if !self.settings.same_as_original && self.settings.quality < q {
-                    theme::hint(ui, &format!("{} Lower than the original (≈{q}).", ic::WARNING));
-                }
-            }
-            if !self.settings.same_as_original {
-                let t = format!("{} {}", ic::ARROW_RIGHT, self.settings.encode_choice().describe(&src));
-                ui.label(RichText::new(t).size(12.0).color(WEAK));
-            }
-        });
-    }
-
     fn viewer(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let rect = ui.available_rect_before_wrap();
         self.viewer_rect = rect;
         let resp = ui.allocate_rect(rect, Sense::click_and_drag());
+        if resp.is_pointer_button_down_on() {
+            // Back to the picture: the arrow keys look around again.
+            ctx.memory_mut(|m| m.focused().map(|id| m.surrender_focus(id)));
+        }
         let painter = ui.painter_at(rect);
         painter.rect_filled(rect, CornerRadius::ZERO, BG);
         let now = ctx.input(|i| i.time);
@@ -2878,7 +2556,6 @@ impl App {
             match self.mode {
                 Mode::Sphere => {
                     let frame = self.frame_rect(rect);
-                    let over_toolbar = ctx.pointer_hover_pos().map(|p| self.toolbar_rect.contains(p)).unwrap_or(false);
                     // Lens distortion magnifies the center, so drag a little faster to keep it under the cursor.
                     let deg_per_pt = self.fov / frame.width().max(1.0) * (1.0 + self.dist);
                     // Retouch brush: the left button paints. Hold Space, or drag with the right or
@@ -2900,7 +2577,7 @@ impl App {
                         self.last_interaction = now;
                         ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
                     } else {
-                        if resp.hovered() && !over_toolbar {
+                        if resp.hovered() {
                             ctx.set_cursor_icon(if painting { egui::CursorIcon::None } else { egui::CursorIcon::Grab });
                         }
                         if self.velocity.length() > 2.0 {
@@ -2913,7 +2590,7 @@ impl App {
                             self.velocity = Vec2::ZERO;
                         }
                     }
-                    if resp.hovered() && !over_toolbar {
+                    if resp.hovered() {
                         let (scroll, zoom) = ctx.input(|i| (i.smooth_scroll_delta.y, i.zoom_delta()));
                         if scroll != 0.0 || zoom != 1.0 {
                             self.zoom((-scroll * 0.0015).exp() / zoom);
@@ -2959,7 +2636,7 @@ impl App {
                         painter.image(t.id(), frame, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
                     }
                     if !alt {
-                        self.retouch_view(&ctx, &resp, &ui.painter_at(frame), frame, key, painting && !over_toolbar);
+                        self.retouch_view(&ctx, &resp, &ui.painter_at(frame), frame, key, painting);
                     }
                     if frame != rect {
                         painter.rect_stroke(frame, CornerRadius::ZERO, Stroke::new(1.0, BORDER), egui::StrokeKind::Outside);
@@ -2967,7 +2644,6 @@ impl App {
                     if self.settings.show_grid {
                         self.draw_sphere_guides(&ui.painter_at(frame), frame);
                     }
-                    self.view_toolbar(ui, rect);
                 }
                 Mode::Flat => {
                     let avail = rect.shrink2(Vec2::new(24.0, 34.0));
@@ -3043,9 +2719,6 @@ impl App {
         }
         if self.switch.is_some() {
             self.switch_card(ui, rect);
-        }
-        if alt {
-            self.compare_banner(ui, rect);
         }
         // Busy overlay with a spinning arc.
         if self.job.is_some() {
@@ -3205,47 +2878,6 @@ impl App {
         painter.rect_stroke(frame, CornerRadius::same(4), Stroke::new(1.5, Color32::from_white_alpha(200)), egui::StrokeKind::Middle);
         painter.circle_filled(p, 4.0, ACCENT);
         painter.circle_stroke(p, 4.0, Stroke::new(1.5, Color32::WHITE));
-    }
-
-    /// Small floating toolbar in the viewer's bottom-right corner: frame, guides, export, full screen.
-    /// All controls share one height (theme::TOOL_H) and one hover style.
-    fn view_toolbar(&mut self, ui: &mut Ui, area: Rect) {
-        let ctx = ui.ctx().clone();
-        // Its own layer above the view: the view below gets no hover, drag or scroll from it.
-        let shown = egui::Area::new(egui::Id::unique("viewer_toolbar"))
-            .order(egui::Order::Middle)
-            .pivot(Align2::RIGHT_BOTTOM)
-            .fixed_pos(area.max - Vec2::new(12.0, 12.0))
-            .constrain_to(area)
-            .show(&ctx, |ui| self.toolbar_contents(ui));
-        self.toolbar_rect = shown.response.rect;
-    }
-
-    fn toolbar_contents(&mut self, ui: &mut Ui) {
-        let ctx = ui.ctx().clone();
-        egui::Frame::new()
-            .fill(theme::PANEL.gamma_multiply(0.94))
-            .stroke(Stroke::new(1.0, BORDER))
-            .corner_radius(10)
-            .inner_margin(Margin::same(4))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 2.0;
-                    self.aspect_menu(ui, true);
-                    theme::tool_divider(ui);
-                    let tip = if self.settings.show_grid { "Hide horizon guides (G)" } else { "Show horizon guides (G)" };
-                    if theme::tool_toggle(ui, true, ic::GRID_FOUR, self.settings.show_grid, tip).clicked() {
-                        self.settings.show_grid = !self.settings.show_grid;
-                    }
-                    if theme::icon_button(ui, !self.busy(), ic::EXPORT, "Export this view… (Ctrl+E)").clicked() {
-                        self.open_export_dialog();
-                    }
-                    let (icon, tip) = if self.fullscreen { (ic::CORNERS_IN, "Leave full screen (F11)") } else { (ic::CORNERS_OUT, "Full screen (F11)") };
-                    if theme::tool_toggle(ui, true, icon, self.fullscreen, tip).clicked() {
-                        self.toggle_fullscreen(&ctx);
-                    }
-                });
-            });
     }
 
     /// The export window: a flat photo of the current view, or a 360° copy.
@@ -3709,7 +3341,21 @@ impl App {
         match a.phase {
             // Wait for the panorama, then hold the right arrow key.
             0 => {
-                if ready && a.phase_frame >= 5 {
+                // First with keyboard focus on a control: the arrow keys must not turn the picture.
+                if ready && a.scratch_f.is_empty() {
+                    a.scratch_f = vec![0.0];
+                    a.phase_frame = 0;
+                } else if ready && a.phase_frame == 5 {
+                    a.tap(Key::Tab);
+                } else if ready && a.phase_frame == 9 {
+                    a.scratch_f = vec![ctx.memory(|m| m.focused()).is_some() as u8 as f32, self.yaw];
+                    a.key(Key::ArrowRight, true);
+                } else if ready && a.phase_frame == 20 {
+                    a.key(Key::ArrowRight, false);
+                } else if ready && a.phase_frame >= 23 {
+                    let ok = a.scratch_f[0] == 1.0 && a.scratch_f[1] == self.yaw;
+                    a.scratch_f = vec![ok as u8 as f32];
+                    ctx.memory_mut(|m| m.focused().map(|id| m.surrender_focus(id)));
                     a.mark = self.yaw;
                     a.key(Key::ArrowRight, true);
                     a.next_phase();
@@ -3728,7 +3374,10 @@ impl App {
             2 => {
                 if a.phase_frame >= 3 {
                     let key_turn = wrap180(self.yaw - a.mark);
-                    a.record("move: arrow keys", key_turn > 1.0, format!("holding → turned the view {key_turn:.1}°"));
+                    let focus_ok = a.scratch_f.first() == Some(&1.0);
+                    a.scratch_f.clear();
+                    let rest = if focus_ok { "not while a control has focus" } else { "but it also turned while a control had focus" };
+                    a.record("move: arrow keys", key_turn > 1.0 && focus_ok, format!("holding → turned the view {key_turn:.1}°, {rest}"));
                     let c = self.viewer_rect.center();
                     a.pointer_move(c);
                     a.pointer_button(c, true);
@@ -3783,8 +3432,8 @@ impl App {
                     }
                     self.open_panel(PanelId::ALL[0]);
                 } else {
-                    let shown = PanelId::ALL[step as usize - 1];
-                    if self.hud.panel != Some(shown) {
+                    let shown = PanelId::ALL[(step as usize - 1).min(PanelId::ALL.len() - 1)];
+                    if step as usize <= PanelId::ALL.len() && self.hud.panel != Some(shown) {
                         a.raw_notes.push(format!("{} panel", shown.title()));
                     }
                     // A comparison held down while its panel goes away must end.
@@ -3796,11 +3445,33 @@ impl App {
                         }
                         return;
                     }
-                    self.open_panel(PanelId::View);
+                    // Then the smallest window with a very long file name: Save must stay in view.
+                    let extra = step as usize - PanelId::ALL.len();
+                    if extra == 0 {
+                        self.open_panel(PanelId::View);
+                        if let Some(doc) = &mut self.doc {
+                            a.path = Some(doc.path.clone());
+                            doc.path = doc.path.with_file_name(format!("{}.jpg", "long_name_".repeat(6)));
+                        }
+                        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(960.0, 600.0)));
+                    }
+                    if extra == 8 {
+                        let window = ctx.content_rect();
+                        if window.width() > 1000.0 || !self.hud.save_rect.is_some_and(|r| window.contains_rect(r)) {
+                            a.raw_notes.push(format!("Save in a small window ({:?} in {window:?})", self.hud.save_rect));
+                        }
+                        if let (Some(doc), Some(p)) = (&mut self.doc, a.path.take()) {
+                            doc.path = p;
+                        }
+                        ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(1280.0, 760.0)));
+                    }
+                    if extra < 16 {
+                        return;
+                    }
                     let missing = std::mem::take(&mut a.raw_notes);
                     let detail = if missing.is_empty() {
                         let panels: Vec<_> = PanelId::ALL.iter().map(|p| p.title()).collect();
-                        format!("drawn: file name, view readout, save section and the panels {}", panels.join(", "))
+                        format!("drawn: file name, view readout, Save (also at 960 × 600) and the panels {}", panels.join(", "))
                     } else {
                         format!("missing: {}", missing.join(", "))
                     };
@@ -4451,9 +4122,8 @@ impl eframe::App for App {
         self.track_history(&ctx);
         self.handle_global_input(&ctx);
 
-        let bar = |m: Margin| egui::Frame::new().fill(theme::PANEL).inner_margin(m).stroke(Stroke::new(1.0, BORDER));
-        egui::Panel::top("top_bar").frame(bar(Margin::symmetric(8, 0))).exact_size(50.0).show(ui, |ui| self.top_bar(ui));
-        egui::Panel::bottom("status_bar").frame(bar(Margin::symmetric(8, 0))).exact_size(28.0).show(ui, |ui| self.status_bar(ui));
+        let bar = |m: Margin| egui::Frame::new().fill(theme::PANEL).inner_margin(m);
+        egui::Panel::top("top_bar").frame(bar(Margin::symmetric(8, 0))).exact_size(theme::TOP_H).show(ui, |ui| self.top_bar(ui));
         egui::Panel::right("strip")
             .frame(bar(Margin::ZERO))
             .resizable(false)
@@ -4464,8 +4134,9 @@ impl eframe::App for App {
                 .frame(bar(Margin::ZERO))
                 .resizable(false)
                 .exact_size(340.0) // PANEL_W once every card is converted
-                .show(ui, |ui| self.side_panel(ui));
+                .show(ui, |ui| self.panel_host(ui));
         }
+        egui::Panel::bottom("footer").frame(bar(Margin::symmetric(8, 0))).exact_size(theme::FOOT_H).show(ui, |ui| self.footer(ui));
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG)).show(ui, |ui| self.viewer(ui));
 
         self.export_dialog(&ctx);

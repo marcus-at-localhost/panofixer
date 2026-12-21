@@ -58,6 +58,8 @@ pub struct Auto {
     pub scratch: Vec<u8>,
     /// Numbers kept between phases (retouch view check).
     pub scratch_f: Vec<f32>,
+    /// The open file's real path while a check shows another name.
+    pub path: Option<PathBuf>,
     /// Hold Alt (Alt+click).
     pub alt: bool,
     pub alt_sent: bool,
@@ -87,6 +89,7 @@ impl Auto {
             raw_expected: Vec::new(),
             scratch: Vec::new(),
             scratch_f: Vec::new(),
+            path: None,
             alt: false,
             alt_sent: false,
         }
