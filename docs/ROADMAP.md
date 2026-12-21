@@ -31,6 +31,12 @@ Check in the person's target 360° viewer or publishing site whether
   Texture as the fast default and compare both results on the same selection.
 - Reduce visible repeats on large Texture fills (penalize reusing the same source area).
 
+## 2c. Interface redesign
+
+Move the app to [DESIGN.md](DESIGN.md) in steps that each leave a working app: theme constants, font
+and shared widgets first, then the icon strip and top bar, then one panel at a time, starting with
+Retouch. Finish the Retouch work in progress before starting.
+
 ## 3. Color tools
 
 - Add Definition/Clarity controls once a defensible model and calibration data exist (deliberately

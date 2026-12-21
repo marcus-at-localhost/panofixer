@@ -3,6 +3,10 @@
 _Last updated: 2026-12-21, after fixing blurry large LaMa AI repairs with native-resolution detail
 tiles. Update this file after every completed task._
 
+**Interface guideline:** [DESIGN.md](DESIGN.md) sets the rules for text, layout, controls and colors
+(D24). Its text rules apply to new work now. The icon-strip layout is not built yet; the app still uses
+stacked cards.
+
 **Retouch (unreleased):** The Retouch card shows Move, Brush, Eraser, and Clone as visible tools. The
 view can always be dragged while painting: Move, Space+drag, or right-drag; after a repair or Mark the
 nadir, the tool returns to Move. Brush and Eraser stage an editable selection. Remove applies Texture

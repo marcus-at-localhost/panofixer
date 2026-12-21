@@ -15,6 +15,7 @@ other documents hold their own topic.
 | [docs/STATUS.md](docs/STATUS.md) | Current state, verification snapshot, known limits, open questions |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | Candidate and planned work, out of scope |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Source map, data flows, persistence, tests |
+| [docs/DESIGN.md](docs/DESIGN.md) | Interface guideline: text, layout, controls, colors. Read before any UI change |
 | [docs/DECISIONS.md](docs/DECISIONS.md) | Significant architectural decisions and rationale |
 | [docs/MECHANICS.md](docs/MECHANICS.md), [mechanics.json](mechanics.json) | Numbers behind viewer, editor, saving and stitching |
 | [docs/GRADING.md](docs/GRADING.md), [docs/RAW.md](docs/RAW.md), [docs/INSP.md](docs/INSP.md) | Feature details |
@@ -41,6 +42,9 @@ other documents hold their own topic.
   as original" or custom). Do not blur the boundary or the labels.
 - **Preserve unrelated metadata.** Only GPano tags (and Pano360's own Street View marker) are
   rewritten; EXIF, other XMP, ICC and image data stay untouched.
+- **Follow [docs/DESIGN.md](docs/DESIGN.md) for every interface change**, and go through its checklist
+  before committing. New features add no explanatory text to the screen: a panel note is only for a
+  problem, a consequence or an empty state. Everything else goes in a tooltip or the README.
 - **American English only** for code, comments, UI text, documentation and commit messages.
 - **Prompts and written deliverables use English.** Write prompts, handoffs, documentation, and similar
   deliverables in English even if the request or surrounding conversation is in German. Replies that

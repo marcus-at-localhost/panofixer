@@ -262,3 +262,14 @@ to navigation. After a repair or Mark the nadir, the tool switches back to Move.
 **Why:** People who picked Brush could not tell how to drag the picture and accidentally painted
 marks when trying. A visible Move tool plus two familiar drag gestures keeps the view reachable at
 all times.
+
+## D24 – One tool panel at a time, and explanations off the screen
+
+**Decision:** The interface follows [DESIGN.md](DESIGN.md). The target layout replaces the stacked
+cards with an icon strip and one open panel, on neutral gray surfaces with blue only for the primary
+action, selection and changes. On-screen notes are limited to problems, consequences and empty
+states; other explanations go into tooltips or the README. The text rules apply now, and the layout
+change is separate work.
+**Why:** Each new feature had added its own hints, badges and text sizes, until the Retouch card
+explained the same action in several places. Restyling the existing cards was considered, but it
+would keep every tool competing for the same column.

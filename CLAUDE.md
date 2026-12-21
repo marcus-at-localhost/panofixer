@@ -9,6 +9,7 @@ Then read what the task needs:
 - [docs/STATUS.md](docs/STATUS.md) – current state, known limits, open questions
 - [docs/ROADMAP.md](docs/ROADMAP.md) – candidate and planned work
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) – source map, data flows, persistence
+- [docs/DESIGN.md](docs/DESIGN.md) – interface guideline; read before any UI change
 - [docs/DECISIONS.md](docs/DECISIONS.md) – architectural decisions and rationale
 - [docs/MECHANICS.md](docs/MECHANICS.md) – numbers behind behavior (with `mechanics.json`)
 
