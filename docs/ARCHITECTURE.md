@@ -73,6 +73,7 @@ never change the person's settings.
 | `src/clip.rs` | Right-click clipboard menus for text and number fields (Cut/Copy/Paste/Select all, Copy/Paste value). |
 | `src/theme.rs` | Colors, fonts, icon constants, small reusable widgets. |
 | `src/demo.rs` | Synthetic demo panorama used when automated runs get no file. |
+| `src/meadow.rs` | Draws the demo picture (meadow, hills, tripod); also used by the `make_test_pano` example. |
 | `build.rs` | Embeds `assets/pano360.ico` into the executable as a COFF `.rsrc` object (GNU toolchain). |
 | `examples/` | `make_test_pano` (synthetic panorama), `make_icon` (feature `icon-tool`), `grade_pairs` / `grade_eval` (calibration evaluation). |
 | `assets/` | App icon, RAW profiles (`x5-*.pp3`), approved engines list, stitch geometry JSON, Balanced `.cube` tables. |

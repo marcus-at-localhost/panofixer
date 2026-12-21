@@ -4045,20 +4045,22 @@ impl App {
                                 return Err(format!("center is rgb({r},{g},{b}), expected ground"));
                             }
                             // Like Insta360: a small planet, sky all around it up to the frame edges. The
-                            // horizon is the nearest non-ground pixel in any of 16 directions from the
-                            // center (a building standing on the planet at one direction must not count).
-                            let planet_r = (0..16)
+                            // horizon is where the pale far meadow meets the dark hills, searched from the
+                            // edge inwards in 16 directions.
+                            let meadow = |x: usize, y: usize| {
+                                let i = (y * 640 + x) * 3;
+                                let (r, g, b) = (px[i] as i32, px[i + 1] as i32, px[i + 2] as i32);
+                                r > 90 && g > b + 15 && b < 130
+                            };
+                            let mut radii: Vec<i32> = (0..16)
                                 .map(|k| {
                                     let (sin, cos) = (k as f32 * std::f32::consts::TAU / 16.0).sin_cos();
-                                    (1..320).find(|d| {
-                                        let x = (320.0 + cos * *d as f32).round() as i64;
-                                        let y = (320.0 + sin * *d as f32).round() as i64;
-                                        !(0..640).contains(&x) || !(0..640).contains(&y) || !ground(x as usize, y as usize)
-                                    })
-                                    .unwrap_or(320)
+                                    let at = |v: f32, d: i32| (320.0 + v * d as f32).round() as usize;
+                                    (1..310).rev().find(|&d| meadow(at(cos, d), at(sin, d))).unwrap_or(0)
                                 })
-                                .min()
-                                .unwrap_or(320);
+                                .collect();
+                            radii.sort_unstable();
+                            let planet_r = radii[8];
                             // Lens model prediction (matches the reference proportions, see render tests).
                             let expected = render::planet_horizon_ratio(150.0, 0.95) * 320.0;
                             if (planet_r as f32 - expected).abs() > 12.0 {
@@ -4067,7 +4069,7 @@ impl App {
                             for (x, y) in [(320, 6), (6, 320), (633, 320), (320, 633), (12, 12), (627, 627)] {
                                 let i = (y * 640 + x) * 3;
                                 let (r, g, b) = (px[i] as i32, px[i + 1] as i32, px[i + 2] as i32);
-                                if !(b > 200 && b >= g && b > r + 20) {
+                                if b < 120 || b + 20 < r {
                                     return Err(format!("frame edge at ({x},{y}) is rgb({r},{g},{b}), expected sky"));
                                 }
                             }

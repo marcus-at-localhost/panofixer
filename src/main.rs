@@ -11,6 +11,7 @@ mod exif;
 mod gpano;
 mod grade;
 mod lut;
+mod meadow;
 mod jpeg;
 mod quality;
 mod rawengine;
