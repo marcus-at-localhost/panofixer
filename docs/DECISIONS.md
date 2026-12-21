@@ -273,6 +273,10 @@ change is separate work.
 **Why:** Each new feature had added its own hints, badges and text sizes, until the Retouch card
 explained the same action in several places. Restyling the existing cards was considered, but it
 would keep every tool competing for the same column.
+**Font:** Inter 4.1 Regular and SemiBold (SIL Open Font License 1.1) from the official release
+<https://github.com/rsms/inter/releases/tag/v4.1>, static TTF files. Inter's own symbols in the private
+use area (U+E000 to U+F8FF) are removed with fontTools, because they hide the Phosphor icons on the
+same code points; a test in `src/theme.rs` checks this.
 
 ## D25 – Two optional AI models, the small one with guarded tile detail
 
