@@ -27,19 +27,19 @@ never change the person's settings.
 
 ## Runtime structure
 
-`src/app.rs` (with child module `src/app/raw_ui.rs`) holds everything the window needs:
+`src/app.rs` and its child modules in `src/app/` hold everything the window needs:
 
 - **`App`**: open document (`Doc`), view state (yaw, pitch, zoom, lens, distortion, rotation, flat
-  view, frame aspect), edits (Turn, Tilt, Roll, `Grade`, Balanced amount, LUT), settings, side panel
-  state, toasts, Street View state, undo/redo history and the current background job.
+  view, frame aspect), edits (Turn, Tilt, Roll, `Grade`, Balanced amount, LUT), settings, the open
+  panel, toasts, Street View state, undo/redo history and the current background job.
 - **`Doc`**: original JPEG bytes and parsed segments, decoded RGB pixels and size, original `GPano`
   findings, optional RAW/INSP origin (`RawDoc` with profile, geometry, seam alignment result, previous
   development).
 - **`Job`**: loads, saves and flat exports run on worker threads and report through `mpsc` channels;
   RAW development, INSP stitching and Street View work have their own background tasks and polling in
   `App::update`. The UI thread only polls, renders and applies results.
-- **`Settings` + `Folds`**: persisted through eframe storage under the `pano360` app id (window size,
-  backup toggle, quality mode/quality/color detail, guides, last folder, folded panel sections,
+- **`Settings` + `Sections`**: persisted through eframe storage under the `pano360` app id (window size,
+  backup toggle, quality mode/quality/color detail, guides, last folder, open panel and sections,
   frame, export quality/folder, X5 stitch geometry, optical-flow seam toggle).
 - **Rendering**: `render.rs` projects the equirectangular source into the current lens/frame; the
   view re-renders into an egui texture when the `RenderKey` (mode, size, view, edits, grade, document)
@@ -50,11 +50,16 @@ never change the person's settings.
 | File | Responsibility |
 | --- | --- |
 | `src/main.rs` | Argument parsing, CLI modes (`--develop`, `--stitch`, `--raw-engine`), window setup, exclusive output creation (`create_new`). |
-| `src/app.rs` | `App` state, `update`, input and shortcuts, top/status bars, side panel cards (file, view, 360° metadata, starting view, recenter & level, color, export, Street View, settings), save/export orchestration, undo/redo history, self-test scripts. |
-| `src/app/retouch_ui.rs` | Retouch card, brush input and marks overlay in the 360° view, background fixes and rebuilds, retouch self-test phases. |
+| `src/app.rs` | `App` state, `ui`, input and shortcuts, the viewer with guides and overlays, save/export orchestration, undo/redo history, self-test scripts. |
+| `src/app/shell.rs` | The frame around the picture: icon strip and its dots, panel host, top bar, save menu, footer, shortcuts list. `PanelId` lists the panels. |
+| `src/app/view_ui.rs`, `level_ui.rs`, `color_ui.rs`, `meta_ui.rs`, `info_ui.rs` | One panel each: View, Recenter & level, Color (with the RAW section and the look files), 360° metadata with the starting view, File info. |
+| `src/app/street_ui.rs` | Street View panel, its checks, the account and publish windows, background polling. |
+| `src/app/export_ui.rs` | Export window. |
+| `src/widgets.rs` | Every control, window, message and status line of the interface, with names for screen readers. A test keeps hand-made styling out of the panels. |
+| `src/app/retouch_ui.rs` | Retouch panel, brush input and marks overlay in the 360° view, background fixes and rebuilds, retouch self-test phases. |
 | `src/retouch.rs` | Retouch engine: brush stamps on the sphere, rectilinear work picture, content-aware fill (multi-scale patch matching + voting), AI fill (crop-wide pass plus native-resolution detail tiles for large holes), clone, blending fixes into the equirectangular pixels, marks map. |
 | `src/aimodel.rs` | Optional Retouch AI fill: `Model::Lama` (208 MB) and `Model::Small` (MI-GAN, 30 MB) ONNX models with fixed 512 × 512 input, pinned download URLs, SHA-256 checks, pure-Rust tract inference (one prepared plan per model shared by concurrent fills). |
-| `src/app/raw_ui.rs` | RAW development card (Balanced, profile switching, compare), engine setup dialog, RAW progress UI. |
+| `src/app/raw_ui.rs` | Opening RAW and INSP photos with progress, engine setup and settings windows, profile switching and comparison. |
 | `src/auto.rs` | Event queue, frame counting, screenshot capture and report writing for `--screenshot` and `--self-test`. |
 | `src/render.rs` | Direction/camera math, equirectangular sampling with image pyramid, perspective lens rendering, full-sphere re-projection (Turn column shift; Tilt/Roll sphere re-projection). |
 | `src/jpeg.rs` | JPEG header segment parser/writer up to SOS; entropy data stays opaque. XMP get/set with padding trim, `with_new_image_data`, `copy_exif_and_icc_from`. |
@@ -71,7 +76,7 @@ never change the person's settings.
 | `src/streetview.rs` | Street View Publish API: OAuth 2.0 for desktop apps with PKCE and a loopback redirect listener, token storage in `%APPDATA%\Pano360`, upload request and response parsing. |
 | `src/svmark.rs` | Writes/reads Pano360's Street View marker (`Pano360SV:*` XMP namespace) into the photo losslessly; history fallback file. |
 | `src/clip.rs` | Right-click clipboard menus for text and number fields (Cut/Copy/Paste/Select all, Copy/Paste value). |
-| `src/theme.rs` | Colors, fonts, icon constants, small reusable widgets. |
+| `src/theme.rs` | Colors, fonts and sizes as named constants, egui style. |
 | `src/demo.rs` | Synthetic demo panorama used when automated runs get no file. |
 | `src/meadow.rs` | Draws the demo picture (meadow, hills, tripod); also used by the `make_test_pano` example. |
 | `build.rs` | Embeds `assets/pano360.ico` into the executable as a COFF `.rsrc` object (GNU toolchain). |
@@ -91,12 +96,12 @@ decision is binary:
 
 - No pixel edit (`has_pixel_edit` false; includes Turn/Tilt/Roll = 0 and an inactive/zero grade):
   compute the repaired GPano XMP, `Jpeg::set_xmp`, keep every other segment and the entropy data byte
-  for byte. The save bar calls this lossless / "Save – metadata only".
+  for byte. The footer calls this `Unsaved: metadata only, lossless`.
 - Pixel edit present (Turn/Tilt/Roll, active grade or retouch fixes): `render::reproject_full` for geometric edits,
   grade applied on the original pixel grid, then `quality::encode` with either the original's
   compression parameters or the custom quality. `Jpeg::with_new_image_data` swaps in the new image
-  while keeping metadata segments. The save bar shows the amber "re-encodes image" mode and the
-  quality controls.
+  while keeping metadata segments. The footer says `Unsaved: re-encodes JPEG`; the
+  menu beside Save holds the quality controls.
 
 Both paths write `<name>.pano360-tmp` next to the target and replace it on success; with "keep
 backup" (default) the first overwrite creates `name.jpg.bak`, never replacing an existing backup.
@@ -112,11 +117,11 @@ history. `Doc::base` keeps the decoded pixels; `Doc::pano` is `base` with the fi
 A new fix runs `retouch::make_patch` on the current `Doc::pano` in the background and blends it in;
 after undo/redo `App::retouch_sync` rebuilds from `base`. Saving, exporting and fixes wait until
 `applied` matches the history. Saves then use `Doc::pano` as the source pixels (before Turn/Tilt/Roll
-and the grade). The Retouch card exposes Move, Brush, Eraser, and Clone; while a paint tool is active,
+and the grade). The Retouch panel exposes Move, Brush, Eraser, and Clone; while a paint tool is active,
 Space+drag or right/middle-drag moves the view, and the tool returns to Move after a repair or Mark
-the nadir. Remove runs Texture (built in), LaMa AI or Small AI (`aimodel`: optional 208 MB / 30 MB ONNX models
+tripod. Remove runs Texture (built in), LaMa AI or Small AI (`aimodel`: optional 208 MB / 30 MB ONNX models
 downloaded from pinned URLs, SHA-256 verified, run through tract); all produce `Patch`es on the same
-selection, so the Result tiles switch between them.
+selection, so Compare switches between them.
 For crop sides over 512 px, AI fill runs a crop-wide pass as a smooth base and native-resolution
 512 px tiles in a bounded pool, adding each tile's high-pass detail (result minus Gaussian blur)
 into the hole across overlapping tiles. Small AI tile detail is guarded (distance fade and a clamp to
@@ -126,7 +131,7 @@ the photo's own local detail strength) because that model invents sharp lines in
 Balanced table first (RAW only) and the view/export/save paths all use the same prepared tables.
 `Grade::is_identity` keeps all-zero or bypassed grades on the lossless path.
 
-**Street View.** The Street View card evaluates `sv_checks` (tags, GPS, heading, date, size, unsaved
+**Street View.** The Street View panel evaluates `sv_checks` (tags, GPS, heading, date, size, unsaved
 changes, sign-in, existing marker). Publishing asks for confirmation, uploads in the background, then
 `svmark::write_file` writes the returned photo ID/link/time as a metadata-only XMP change with the
 normal backup rule.
@@ -148,13 +153,14 @@ so "Switch back" and "Compare" are instant.
 | Street View upload history fallback | `%APPDATA%\Pano360\streetview-history.json` |
 | Demo panorama for automated runs | `%TEMP%\pano360-auto` |
 | Self-test output copies | `%TEMP%\pano360-auto-out` |
+| Screenshot of one panel, window or key sequence | `PANO360_SCREENSHOT_SCENE` with `--screenshot`: `Color`, `settings`, `export`, `error`, `keys Tab Tab Enter` … (see `auto_tick`) |
 | Automation screenshots/reports | Any path passed on the command line (keep them under `shots/`, which is ignored) |
 
 ## Tests
 
 Unit tests live in `#[cfg(test)] mod tests` blocks next to the code they cover (`gpano`, `jpeg`,
 `quality`, `render`, `exif`, `grade`, `lut`, `balanced`, `x5`, `seam`, `rawjob`, `rawengine`,
-`streetview`, `svmark`, `app`). They cover GPano repair, JPEG segment round trips, XMP padding,
+`streetview`, `svmark`, `theme`, `widgets`, `app` and its panels). They cover GPano repair, JPEG segment round trips, XMP padding,
 quality estimation and table reuse, re-projection math, a full open → tag → turn → save cycle, GPS
 reading, PKCE, the sign-in redirect and Street View request bodies, camera identification, stitching
 and seam safeguards, and CLI overwrite protection. Tests never contact Google or download an engine.

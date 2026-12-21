@@ -2,6 +2,28 @@
 
 ## Unreleased
 
+### Changed
+
+- **New layout:** The stacked cards are gone. An icon strip at the right opens one panel at a time (View, Color,
+  Recenter & level, Retouch, 360° metadata, Street View, File info), so the picture gets more room. A blue dot marks a
+  tool that changed something, a red dot something that is missing.
+- **Saving in one place:** Save, undo, redo and Export are in the top bar. The arrow beside Save holds the JPEG
+  quality, the backup, **Save as copy…** and **Discard changes**. The footer always says whether saving copies the
+  image data unchanged or encodes it again.
+- **Less text:** Explanations moved from the screen into tooltips and the README. Panels only mention problems,
+  consequences, or a first step that is not obvious.
+- **Same controls everywhere:** All sliders look and work alike: drag, click the value to type, double-click to reset.
+  Color has one compare button and one reset button.
+- **Windows and messages:** All windows share one style and close with Esc. Error messages stay until you click them
+  away.
+- **Credits** for RawTherapee, the AI models, the font and the icons are in Settings.
+
+### Fixed
+
+- **Keyboard:** Tab reaches every control with a visible focus ring, and the arrow keys no longer turn the picture while
+  a slider has the focus.
+- **File info** no longer offers an unrelated DNG after an INSP photo was saved.
+
 ## [0.7.0] - 2026-12-21
 
 ### Added

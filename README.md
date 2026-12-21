@@ -9,7 +9,7 @@ and tiny planets, and publishes panoramas with a GPS position to Google Street V
 
 **[Download Pano360 for Windows x64](https://github.com/marcus-at-localhost/panofixer/releases/latest/download/pano360.exe)** · [Release notes and checksums](https://github.com/marcus-at-localhost/panofixer/releases) · [Changelog](CHANGELOG.md)
 
-![Pano360 showing the built-in city panorama in the 360° view, with the Recenter & level and Color sections and the Settings button in the top bar](docs/pano360.png)
+![Pano360 showing a meadow panorama in the 360° view, with the icon strip and the View panel on the right](docs/pano360.png)
 
 Command-line exports with `--develop` and `--stitch` require new filenames for both the JPEG and its
 `.jpg.json` report. Use a fresh report path with `--stitch ... --check` as well. A folder check
@@ -19,9 +19,21 @@ returns a failure status when no INSP files are found, a file is refused or the 
 
 1. Save the unsigned `pano360.exe` in a permanent folder and run it. No installer is needed.
 2. Drag an equirectangular JPEG into the window. A full panorama covers 360° horizontally and 180° vertically, usually in a 2:1 image. Adding tags to an ordinary photo cannot turn it into a panorama.
-3. If the **360° metadata** panel reports missing tags, click **Add 360° metadata**.
+3. A red dot on the tag icon at the right means that 360° tags are missing. Click the icon to open **360° metadata**, then click **Add 360° metadata**.
 4. Drag to look around and scroll to zoom. Under **Starting view**, click **Use current view** to set the opening direction for compatible viewers.
-5. Check the save indicator and choose **Save as copy**. Open the copy in your 360° viewer to check the result.
+5. Read the save state in the footer. Open the arrow beside **Save** and choose **Save as copy…**. Open the copy in your 360° viewer to check the result.
+
+## Find your way around
+
+- **Icon strip** (far right): View, Color, Recenter & level, Retouch, 360° metadata, Street View and File info. One
+  panel is open at a time; click its icon again to close it. A blue dot marks a tool that changed something, a red
+  dot something that is missing.
+- **Top bar**: open and browse, 360° or flat view, undo and redo, export, shortcuts, settings and **Save**. The arrow
+  beside Save holds the JPEG quality, the `.bak` backup, **Save as copy…** and **Discard changes**.
+- **Footer**: where you look, what saving will do, horizon guides, reset view and full screen.
+- Double-click a slider to reset it, or click its value to type a number. Every icon has a tooltip.
+- Everything except painting works from the keyboard: Tab moves between controls, Enter or Space presses them, the
+  arrow keys move a slider, and Esc closes menus and windows. With no control selected, the arrow keys turn the view.
 
 ## Which edits affect image quality?
 
@@ -29,27 +41,25 @@ returns a failure status when no INSP files are found, a file is refused or the 
 | --- | --- | --- |
 | Repair tags or change the opening view | 360° metadata, Starting view | Lossless. The compressed image data stays byte-for-byte identical. |
 | Move the seam or level the horizon | Turn, Tilt, Roll | Re-encodes the panorama. Even **Same as original** involves JPEG compression. |
-| Change colors and light | Color: Enhance, Adjust, presets | Re-encodes the panorama on save, like Turn. Bypassed or all-zero groups keep the lossless path. |
-| Remove the tripod or other objects | Retouch: Brush + Remove marked area (Texture or LaMa AI), Mark the nadir, or Clone | Re-encodes the panorama on save. Pixels outside the fixed areas keep their values before encoding. |
+| Change colors and light | Color: Preset, Enhance, Adjust, Look | Re-encodes the panorama on save, like Turn. With every slider at zero, saving stays lossless. |
+| Remove the tripod or other objects | Retouch: Brush and Remove, Mark tripod, or Clone | Re-encodes the panorama on save. Pixels outside the fixed areas keep their values before encoding. |
 | Make a regular picture from the scene | Choose a lens and frame, then press Ctrl+E | Exports a separate flat JPEG without 360° tags. |
 
 <details>
 <summary>Lens presets, metadata and JPEG settings</summary>
 
-- **Lens and framing** (side panel → *View*, or the toolbar in the viewer's corner):
-  - Lens presets *Dewarp* (straight lines), *Wide*, *Fisheye* and *Tiny planet* (keys `1`–`4`; tiny planet uses
+- **Lens and framing** (the *View* panel):
+  - Lens presets *Dewarp* (straight lines), *Wide*, *Fisheye* and *Planet* (keys `1`–`4`; Planet uses
     150° / 0.95 – a small planet with sky around it, scroll to resize). The lens model is checked against reference
-    proportions of common 360° editors, the current look is named under the sliders, and
-    planets get tips plus one-click *1:1 frame* and *flip to rabbit hole*. Plus free
-    *Field of view* (10–170°) and *Distortion* (0 = straight lines, 1 = stereographic / tiny planet, up to 1.5 =
-    crystal ball). Zooming out past 120° keeps going by adding distortion; zooming in straightens the lens first.
-  - Pan, tilt and *rotate* (turns the picture around the viewing axis, view only) as exact values.
+    proportions of common 360° editors. For a tiny planet choose the frame *1:1*; tilt all the way up for a rabbit
+    hole. *Field of view* (10–170°) and *Distortion* (0 = straight lines, 1 = stereographic / tiny planet, up to
+    1.5 = crystal ball) are free. Zooming out past 120° keeps going by adding distortion; zooming in straightens the
+    lens first.
+  - *Pan*, *Tilt* and *Rotate* (turns the picture around the viewing axis, view only) as exact values.
   - *Frame*: Free, 1:1, 9:16, 16:9, 4:3, 3:4, 2.35:1 – the viewer shows exactly that shape.
-- **Export** (`Ctrl+E`): a *flat photo* of the current view in the chosen frame, at any resolution up to 8000 px
+- **Export** (`Ctrl+E`): a *flat photo* of the current view in the chosen frame, at any size up to 8000 px
   (HD, 4K and "Sharpest" = one panorama pixel per photo pixel), JPEG quality 50–100, keeping EXIF and the color
   profile but no 360° tags; or a *360° panorama* copy with the current edits (same as Save as copy).
-- **Foldable side panel**: click a section title to fold it; the button at the top right hides the whole panel.
-  Folds are remembered.
 - **Add or repair 360° metadata**: writes the Google Photo Sphere XMP tags (`GPano:*`, see
   <https://developers.google.com/streetview/spherical-metadata>).
   Only the GPano tags are touched. EXIF, other XMP (tags, ratings, captions, GPS), the ICC profile and the
@@ -63,17 +73,18 @@ returns a failure status when no INSP files are found, a file is refused or the 
   - *Tilt* (pitch) and *Roll* re-project the sphere, which straightens a crooked horizon without stretching the poles.
   - "Center on current view" turns the image so what you are looking at becomes the center.
   - If the file has `PoseHeadingDegrees` it is updated so the compass stays right.
-- **Two save modes**, shown at the bottom of the side panel before you save:
-  - **Lossless** (green): only tags / starting view changed. The button reads "Save – metadata only" and the image
-    data is copied byte for byte.
-  - **Re-encodes image** (amber): Turn, Tilt or Roll is set. The button reads "Save – re-encode image" and the
-    JPEG quality choices appear:
+- **Two save modes.** While there are unsaved changes, the footer says which one applies:
+  - **Unsaved: metadata only, lossless**: only tags or the starting view changed. The image data is copied byte for
+    byte.
+  - **Unsaved: re-encodes JPEG**: Turn, Tilt, Roll, Color or Retouch changed the picture. The JPEG quality under the
+    arrow beside Save applies:
     - *Same as original* (default): reuses the file's own quantization tables, color sampling (4:2:0, 4:4:4 …)
       and baseline/progressive layout, so quality and size stay as close as possible. The estimated original
       quality (libjpeg 1–100 scale) is shown next to it.
-    - *Custom*: quality 50–100 (default 92) and an option to preserve full color detail (4:4:4), with a warning when you go below the
-      original's quality.
-- **Undo / Redo**: Ctrl+Z and Ctrl+Y (or the arrows next to the save badge) step through the unsaved edits. A slider
+    - *Custom*: quality 50–100 (default 92) and an option to preserve full color detail (4:4:4), with a warning when
+      you go below the original's quality.
+  - A photo developed from RAW or stitched from INSP says **Unsaved: writes a new JPEG**.
+- **Undo / Redo**: Ctrl+Z and Ctrl+Y (or the arrows in the top bar) step through the unsaved edits. A slider
   drag or a typed value counts as one step. Looking around and lens changes are not part of the history. Opening
   another photo or saving starts a new history.
 - **Copy & paste** works in every input with the Windows clipboard: text fields have Cut / Copy / Paste / Select all
@@ -89,12 +100,12 @@ Use **Retouch** in the 360° view to remove a tripod, camera rig, person, or sma
 
 ![The Retouch panel with a pending selection in the 360° view](docs/retouch.png)
 
-1. Pick a tool in the Retouch card: **Move** drags the picture, **Brush** paints over what should go,
+1. Pick a tool in the Retouch panel: **Move** drags the picture, **Brush** paints over what should go,
    **Eraser** takes marks back, and **Clone** copies a clean area. While Brush, Eraser, or Clone is
    selected, hold **Space** and drag, or drag with the right mouse button, to move the view; the wheel
-   zooms. Ctrl+Z takes back the last brush stroke; **Clear marks** (shown under the tools while
-   something is marked) or Delete removes every mark at once.
-2. Under **Remove with**, choose a method, then click **Remove marked area**:
+   zooms. Ctrl+Z takes back the last brush stroke; the trash icon in the panel header or Delete
+   removes every mark at once.
+2. Under **Remove with**, choose a method, then click **Remove**:
    - **Texture**: built in, instant, best for grass, sand, water, and fine texture.
    - **LaMa AI**: optional 208 MB model, downloaded once. Best at continuing lines, edges, and
      structures; about 15 s for small areas, about 25–60 s for large ones.
@@ -103,13 +114,13 @@ Use **Retouch** in the 360° view to remove a tripod, camera rig, person, or sma
 
    If an AI method still needs its model, the main button offers **Download (208 MB)** or
    **Download (30 MB)** first; the marks stay until you remove them after the download. Both models
-   can be installed side by side and removed one by one.
-3. Use **Before** to view the same area before the repair. Under **Result**, pick another method to
-   try it on the same marks and starting pixels; results already computed switch instantly. Your
+   can be installed side by side and removed one by one in Settings.
+3. After a repair, **Compare** shows the picture before it, or the same area removed with another
+   method. All methods use the same marks and starting pixels; results already computed switch instantly. Your
    other edits stay, and the switch is one undo step.
-4. **Look down** shows the nadir and **Mark the nadir** marks a circle of the chosen size around the
-   ground under the camera. With Clone, Alt+click where to copy from, then paint. After a repair or
-   Mark the nadir, the tool returns to Move so the result can be dragged right away.
+4. **Mark tripod** looks straight down and marks a circle of the chosen radius around the ground
+   under the camera. With Clone, Alt+click where to copy from, then paint. After a repair or
+   Mark tripod, the tool returns to Move so the result can be dragged right away.
 
 Each repair is one undo step. Saving encodes the image again with the JPEG quality controls. Repairs
 can cover areas up to 130° across. Texture fill can repeat detail on large structured areas. Both AI
@@ -122,15 +133,14 @@ zoom. A RAW profile change requires undoing the repairs first.
 
 ## Color grading
 
-The **Color** section grades the photo without touching the original until you save: **Adjustments** presets
-(Neutral resets only the sliders), a one-slider
-**Enhance**, and **Adjust** sliders (Exposure, Highlights, Shadows, Contrast, Brightness, Black point, Saturation,
-Vibrance, Temperature, Tint). Each group has an on/off switch and a reset; double-click a slider to reset it;
-press and hold **Hold to compare** to see the original. The grade shows in both views, in flat exports and in saves
+The **Color** panel grades the photo without touching the original until you save: a **Preset** (Neutral resets only
+the sliders), a one-slider **Enhance**, and **Adjust** sliders (Exposure, Highlights, Shadows, Contrast, Brightness,
+Black point, Saturation, Vibrance, Temperature, Tint). Press and hold the eye icon in the panel header to see the
+original; the arrow next to it resets the colors. The grade shows in both views, in flat exports and in saves
 (on the original pixel grid, so partial panoramas keep their size) and is part of undo/redo. Black point, Brightness,
 Vibrance, Temperature and Enhance are calibrated against reference exports of one backlit scene; the other
-sliders use Pano360's own scales. **Look (LUT)** loads a `.cube` 3D LUT with an
-Amount slider, and **Save as .cube…** exports the whole grade for other apps. Definition/Clarity are not
+sliders use Pano360's own scales. **Look** loads a `.cube` 3D LUT with an
+Amount slider, and **Save…** exports the whole grade as a `.cube` file for other apps. Definition/Clarity are not
 available yet. Details, processing order and a calibration tool:
 [docs/GRADING.md](docs/GRADING.md).
 
@@ -138,21 +148,20 @@ available yet. Details, processing order and a calibration tool:
 
 Drop an original ONE X2 or X5 `.dng` into the window and Pano360 develops and stitches it into a full panorama
 (ONE X2 6080 × 3040, X5 11904 × 5952). A quick preview appears within a second, the full image a few seconds
-(ONE X2) or about 20 seconds (X5) later, then every editor feature works as with a JPEG. **Save as JPEG…** writes
+(ONE X2) or about 20 seconds (X5) later, then every editor feature works as with a JPEG. **Save** writes
 `<name>-Natural.jpg` (or `-Natural-Balanced`, `-Embedded`, …) with 360° tags and the camera's date and GPS; the DNG is
 never changed.
 
-The **RAW development** card (under the file name, visible even with Color folded) has two controls:
+The **Color** panel then starts with a **RAW** section:
 
-- **Color rendering: Original / Balanced.** If a Natural panorama looks too cyan or its greens look odd, choose
-  **Balanced**: a hue correction measured for your camera (X5 and ONE X2 each have their own table) is applied at once,
-  at the same framing. It starts at 50 %; drag **Amount** up to 100 % (one click) or down if blues look too strong.
-  **Hold to compare** shows the picture without Balanced, all other edits stay. Grays never change, Original is the
-  untouched development, and undo/redo, saves, flat exports and **Save as .cube…** include it exactly once.
-- **Change RAW profile** develops the same DNG again: **Natural** (default), **Embedded** (the color profile stored in
+- **Balanced.** If a Natural panorama looks too cyan or its greens look odd, turn on **Balanced**: a hue correction
+  measured for your camera (X5 and ONE X2 each have their own table) is applied at once, at the same framing. It
+  starts at 50 %; drag **Amount** up to 100 % or down if blues look too strong. Grays never change, off is the
+  untouched development, and undo/redo, saves, flat exports and saved `.cube` files include it exactly once.
+- **Profile** develops the same DNG again: **Natural** (default), **Embedded** (the color profile stored in
   X5 DNGs, offered only when it checks out), **Soft** (camera white balance, less contrast and color) and **Vivid**
   (stronger color and contrast; bright colors can look overdone). Soft, Vivid and Embedded are X5-only for now. Pick
-  one and click **Develop with …**: the current panorama stays visible and editable, with progress and Cancel. Your
+  one and click **Develop again**: the current panorama stays visible and editable, with progress and Cancel. Your
   framing, edits, look and history are kept. The previous development is kept, so **Switch back** is instant and
   **Compare** flips between both at the same framing (Balanced is off on both sides while comparing). Balanced belongs
   to Natural and comes back when you return to it.
@@ -169,26 +178,26 @@ Other modes (ONE X2 3040 × 3040, X5 5888 × 2944) and other cameras are refused
 and size, before anything is downloaded.
 
 Developing uses [RawTherapee](https://rawtherapee.com) (free, open source, GPL-3.0), which is not included. The first
-DNG asks once: **Download & enable** fetches the tested version from the official release and checks its SHA-256
+DNG asks once: **Download** fetches the tested version from the official release and checks its SHA-256
 checksum (no admin rights), or point Pano360 to an existing installation. Everything runs on your PC; JPEG users never
 need it. Stitching is Pano360's own, not the camera maker's:
 ONE X2 photos use a shared lens model fitted on overlap matches; X5 photos use the tested classic geometry by
-default, and **Settings → X5 stitching → Shared model** switches to the experimental shared one (tighter seams in
+default, and **Settings → Stitching → X5 geometry → Shared** switches to the experimental shared one (tighter seams in
 most test scenes, worse in one). Settings (gear icon) also shows the engine and lets you switch back or remove it.
 Details: [docs/RAW.md](docs/RAW.md).
 
-**Improve seams with optical flow** (Settings → Stitching, off by default) helps when fine lines, branches or hands
+**Align seams** (Settings → Stitching, off by default) helps when fine lines, branches or hands
 look doubled or broken where the two lenses meet: Pano360 measures how the two lenses' pictures are offset along the
 whole seam and moves both halfway before stitching. It works for ONE X2 and X5 photos with either geometry, adds a
 few seconds, and applies to the next photo you open (open the photo again to change it). A local check drops the
-correction wherever it does not clearly help, and the File card shows what was used and on how much of the seam.
+correction wherever it does not clearly help, and File info shows what was used and on how much of the seam.
 Colors and all other edits are not affected.
 
 ## ONE X2 360° photos (INSP)
 
 Drop an original ONE X2 360° photo (`.insp`) into the window and Pano360 stitches it into an editable
 panorama (6080 × 3040) within a few seconds. No RAW engine or setup is needed and the photo is never
-changed: **Save as JPEG…** writes a new file (suggested as `<name>-stitched.jpg`) with 360° tags and
+changed: **Save** writes a new file (suggested as `<name>-stitched.jpg`) with 360° tags and
 the photo's capture time, GPS and color profile. Looking around, lenses, flat exports, color grading,
 Recenter & level, the starting view and metadata repair work as with any panorama. The horizon is
 as shot; level it with Recenter & level. Square ONE X2 photos, X5 photos and other modes are refused
@@ -196,10 +205,10 @@ with the reason. Details: [docs/INSP.md](docs/INSP.md).
 
 ## Publish to Google Street View
 
-Photos with GPS can be published to Google Maps from the **Street View** section of the side panel. It lists what
-the upload needs: 360° tags, a GPS position (from EXIF or XMP), the compass heading (`PoseHeadingDegrees`, else the
+Photos with GPS can be published to Google Maps from the **Street View** panel. It lists what is
+missing for the upload: 360° tags, a GPS position (from EXIF or XMP), the compass heading (`PoseHeadingDegrees`, else the
 EXIF camera direction), the capture date, at least 7.5 megapixels and no unsaved changes. Red items block the
-upload, amber items are warnings. Publishing asks for confirmation first, because the photo becomes public.
+upload, amber items are warnings, and items that are fine are not listed. Publishing asks for confirmation first, because the photo becomes public.
 
 Pano360 uploads through **your own** free Google Cloud project. One-time setup (the app shows these steps with links
 under **Connect Google account…**):
@@ -210,7 +219,7 @@ under **Connect Google account…**):
    name, your email, and add your own Google account under **Test users**.
 4. [Create an OAuth client ID](https://console.cloud.google.com/apis/credentials/oauthclient) of type **Desktop app**
    and download its JSON.
-5. In Pano360 choose **Load client JSON…** (or paste the Client ID and secret) and **Save & sign in**. Your browser
+5. In Pano360 choose **Load the JSON file…** (or paste the Client ID and secret) and **Sign in**. Your browser
    opens Google's sign-in; allow access and return to Pano360.
 
 The client and the sign-in are stored only on your PC in `%APPDATA%\Pano360\google-account.json`; **Sign out**
@@ -220,7 +229,7 @@ After a successful upload Pano360 writes the Street View photo ID into the photo
 change (image data byte for byte, `.bak` backup per the save setting). The values live in the XMP packet next to the
 360° tags, namespace `http://ns.pano360.app/streetview/1.0/` (`Pano360SV:PhotoId`, `Pano360SV:ShareLink`,
 `Pano360SV:PublishedAt` in UTC); EXIF has no field for an external photo ID. Any XMP metadata viewer shows them.
-When such a photo is opened, the Street View section shows "On Street View" with the
+When such a photo is opened, the Street View panel shows that it is published, with the
 Google Maps link and warns before a second upload. Uploads are also listed in
 `%APPDATA%\Pano360\streetview-history.json` as a fallback. Google
 reviews new photos, so they can take a while to appear on the map; remove them in Google Maps under
@@ -249,10 +258,10 @@ opened the same way.
 | Ctrl+C / Ctrl+X / Ctrl+V / Ctrl+A | Copy, cut, paste, select all in any input field (also on right-click) |
 | Ctrl+E | Export (flat photo of the view, or 360° copy) |
 | Retouch: left mouse / Move / Space+drag or right-drag / Alt+click | Paint marks or clone / look around / look around while painting / pick clone source |
-| Retouch: Alt+click | Clone: pick where to copy from |
 | Retouch: Ctrl+Z | Take back the last brush stroke (with marks pending), else undo the last fix |
 | Retouch: Delete / Backspace | Clear all pending marks |
-| Esc | End the retouch brush |
+| Tab / Enter / Space | Next control / press it |
+| Esc | Close the menu, window or message, or end the retouch brush |
 | F11 | Full screen |
 
 ## Build

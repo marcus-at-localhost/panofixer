@@ -17,9 +17,9 @@ dialogs simple, and matches the desktop-only scope (no website, preview or downl
 **Decision:** Saving is either metadata-only (lossless) or a re-encode, decided by
 `App::has_pixel_edit`:
 - Lossless: GPano tags, starting view, or a zero/bypassed color grade leave image data untouched;
-  the image data is copied byte for byte. UI: green badge, "Save – metadata only".
-- Re-encode: Turn, Tilt, Roll or an active grade changes pixels. UI: amber badge, "Save – re-encodes
-  image", with JPEG quality controls ("Same as original" default, or custom).
+  the image data is copied byte for byte. UI: the footer says `Unsaved: metadata only, lossless`.
+- Re-encode: Turn, Tilt, Roll or an active grade changes pixels. UI: the footer says
+  `Unsaved: re-encodes JPEG`, with JPEG quality controls beside Save ("Same as original" default, or custom).
 **Why:** Most fixes (repairing panorama tags, choosing the opening direction) should never cost
 image quality. Pixel edits inevitably require JPEG encoding, and hiding that would mislead the
 person. The boundary is one function so the warning, button label and actual save path cannot drift
@@ -72,7 +72,7 @@ JPEG internals; the custom path exists for deliberate control.
 
 **Decision:** Color edits are a small serializable `Grade` snapshot compiled into lookup tables
 (`Prepared`) and applied identically in the viewer, flat exports and saves. Presets are presets of
-adjustments; Enhance and Adjust sliders each have bypass/reset; "Hold to compare" shows the
+adjustments; Enhance and Adjust sliders can be reset; the eye icon, held down, shows the
 original. An identity grade stays on the lossless path. Processing order: Balanced → Enhance →
 exposure/white balance → luma-additive tone → brightness → saturation/vibrance → gamut compression
 → LUT.
@@ -255,7 +255,7 @@ blending only high-frequency detail avoids visible tile color seams.
 
 ## D23 – Retouch navigation is never locked by a paint tool
 
-**Decision:** The Retouch card exposes Move, Brush, Eraser, and Clone directly. While a paint tool is
+**Decision:** The Retouch panel exposes Move, Brush, Eraser, and Clone directly. While a paint tool is
 selected, holding Space and dragging with the left button, or dragging with the right or middle
 button, moves the view without painting; a running repair or RAW switch also returns the left button
 to navigation. After a repair or Mark the nadir, the tool switches back to Move.
@@ -265,11 +265,11 @@ all times.
 
 ## D24 – One tool panel at a time, and explanations off the screen
 
-**Decision:** The interface follows [DESIGN.md](DESIGN.md). The target layout replaces the stacked
+**Decision:** The interface follows [DESIGN.md](DESIGN.md). The layout replaced stacked
 cards with an icon strip and one open panel, on neutral gray surfaces with blue only for the primary
 action, selection and changes. On-screen notes are limited to problems, consequences and empty
-states; other explanations go into tooltips or the README. The text rules apply now, and the layout
-change is separate work.
+states; other explanations go into tooltips or the README. `src/widgets.rs` holds every
+control, and a test keeps hand-made styling out of the panels.
 **Why:** Each new feature had added its own hints, badges and text sizes, until the Retouch card
 explained the same action in several places. Restyling the existing cards was considered, but it
 would keep every tool competing for the same column.

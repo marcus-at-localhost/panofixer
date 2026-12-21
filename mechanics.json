@@ -102,28 +102,28 @@
    "group": "editing",
    "value": 180,
    "unit": "deg",
-   "source": "src/app.rs App::recenter_card"
+   "source": "src/app/level_ui.rs App::level_panel"
   },
   {
    "name": "tilt range",
    "group": "editing",
    "value": 45,
    "unit": "deg",
-   "source": "src/app.rs App::recenter_card"
+   "source": "src/app/level_ui.rs App::level_panel"
   },
   {
    "name": "roll range",
    "group": "editing",
    "value": 45,
    "unit": "deg",
-   "source": "src/app.rs App::recenter_card"
+   "source": "src/app/level_ui.rs App::level_panel"
   },
   {
    "name": "edit slider step",
    "group": "editing",
    "value": 0.1,
    "unit": "deg",
-   "source": "src/app.rs angle_row"
+   "source": "src/app/level_ui.rs App::level_panel"
   },
   {
    "name": "turn-only saves move whole pixel columns",
@@ -159,13 +159,13 @@
    "name": "custom JPEG quality minimum",
    "group": "saving",
    "value": 50,
-   "source": "src/app.rs App::quality_controls"
+   "source": "src/app/shell.rs App::save_menu"
   },
   {
    "name": "custom JPEG quality maximum",
    "group": "saving",
    "value": 100,
-   "source": "src/app.rs App::quality_controls"
+   "source": "src/app/shell.rs App::save_menu"
   },
   {
    "name": "custom full color 4:4:4",
@@ -203,7 +203,7 @@
    "name": "color slider range",
    "group": "color",
    "value": "-100..100 (Enhance 0..100)",
-   "source": "src/grade.rs ADJUST_FIELDS, src/app.rs App::color_card"
+   "source": "src/grade.rs ADJUST_FIELDS, src/app/color_ui.rs App::color_panel"
   },
   {
    "name": "exposure full scale",
@@ -286,8 +286,8 @@
   {
    "name": "LUT export round-trip error",
    "group": "color",
-   "value": 0.06,
-   "unit": "8-bit levels mean (max 3)",
+   "value": 0.02,
+   "unit": "8-bit levels mean (max 7)",
    "source": "measured: self-test step 'color lut' on the demo panorama"
   },
   {
@@ -439,21 +439,21 @@
    "group": "export",
    "value": 8000,
    "unit": "px",
-   "source": "src/app.rs App::export_dialog"
+   "source": "src/app/export_ui.rs App::export_dialog"
   },
   {
    "name": "export HD short side",
    "group": "export",
    "value": 1080,
    "unit": "px",
-   "source": "src/app.rs App::export_dialog"
+   "source": "src/app/export_ui.rs App::export_dialog"
   },
   {
    "name": "export 4K short side",
    "group": "export",
    "value": 2160,
    "unit": "px",
-   "source": "src/app.rs App::export_dialog"
+   "source": "src/app/export_ui.rs App::export_dialog"
   },
   {
    "name": "export JPEG quality default",
@@ -498,7 +498,7 @@
    "name": "Street View heading source",
    "group": "publishing",
    "value": "PoseHeadingDegrees, else EXIF GPSImgDirection",
-   "source": "src/app.rs App::sv_heading"
+   "source": "src/app/street_ui.rs App::sv_heading"
   },
   {
    "name": "Street View capture time without offset",
@@ -516,7 +516,7 @@
    "name": "publish needs confirmation",
    "group": "publishing",
    "value": true,
-   "source": "src/app.rs App::sv_confirm_dialog"
+   "source": "src/app/street_ui.rs App::sv_confirm_dialog"
   },
   {
    "name": "RAW engine",
@@ -856,7 +856,7 @@
    "name": "retouch tool after repair or nadir mark",
    "group": "controls",
    "value": "returns to Move",
-   "source": "src/app/retouch_ui.rs App::finish_fix, App::retouch_card"
+   "source": "src/app/retouch_ui.rs App::finish_fix, App::retouch_panel"
   },
   {
    "name": "LaMa AI model bytes",
@@ -999,7 +999,7 @@
    "name": "clear all pending marks",
    "group": "controls",
    "value": "Clear marks button under the tools, or Delete / Backspace",
-   "source": "src/app/retouch_ui.rs App::retouch_card, src/app.rs keys"
+   "source": "src/app/retouch_ui.rs App::retouch_panel, src/app.rs keys"
   },
   {
    "name": "retouch save mode",

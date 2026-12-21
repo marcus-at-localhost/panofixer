@@ -7,9 +7,6 @@ reason in the commit message.
 **The idea:** the picture is the interface. Controls stay gray and quiet, one tool shows at a time,
 and a control that needs a paragraph gets a better label instead.
 
-**Status:** this is the target. The current code still uses stacked cards. See
-[Until the new layout exists](#until-the-new-layout-exists) for what applies today.
-
 ## 1. Text
 
 Text is the main cause of clutter, so it has the strictest rules.
@@ -62,7 +59,7 @@ A note is allowed only for:
 
 ### Examples from this app
 
-| Now | Instead |
+| Before | Now |
 | --- | --- |
 | Hint: "Paint over the object you want to remove.", repeated in the tooltip and the status bar | One empty-state note, gone after the first mark |
 | Hint: "Hold Space and drag, or right-drag, to move the view at any time." | Tooltip on Move: `Look around (hold Space)` |
@@ -121,7 +118,7 @@ controls. Something set once goes into Settings, and so do credits and required 
 ## 3. Controls
 
 Use the shared widget for each job. Never style a button, slider or label inside a panel; if a widget
-is missing, add it to `src/widgets.rs` (`src/theme.rs` until that file exists).
+is missing, add it to `src/widgets.rs`. A test there fails when a panel styles a control by hand.
 
 | Job | Control |
 | --- | --- |
@@ -228,18 +225,7 @@ The empty start screen may use larger type.
 - The view can always be moved while a paint tool is active (D23 in [DECISIONS.md](DECISIONS.md)). This
   is why Retouch keeps its visible Move tool.
 
-## 6. Until the new layout exists
-
-The move to the icon strip follows the
-[implementation plan](superpowers/plans/2026-12-21-interface-redesign.md). Until then:
-
-- New features go into the matching card and follow **section 1 (Text) in full**.
-- Use the existing widgets and constants in `src/theme.rs`. Do not add new font sizes or colors.
-- Do not add badges, `theme::hint` calls outside the three cases, or a second blue button in a card.
-- When you change a card, remove its hints that break section 1. Leave the other cards alone.
-- Required attributions stay visible where they are until Settings shows them.
-
-## 7. Checklist
+## 6. Checklist
 
 Before you commit an interface change, look at a screenshot and answer these:
 

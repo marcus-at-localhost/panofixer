@@ -16,15 +16,15 @@ a photo to stitch. Videos (`.insv`) are not photos.
 
 ## What the person sees
 
-Drop the photo, use Open, **Open with** or pass it on the command line. A progress card shows
+Drop the photo, use Open, **Open with** or pass it on the command line. A progress bar shows
 *Reading*, *Decoding*, *Stitching the two lenses* and *Preparing the panorama*; **Cancel** stops
 and leaves nothing behind. The result opens as a new panorama, as a developed RAW file does:
 
-- The File card says it is one of the camera's 360° photos, names the stitch geometry and the seam
-  alignment actually used, and reminds that the photo is never changed.
+- File info says it is one of the camera's 360° photos and names the stitch geometry and the seam
+  alignment actually used. The photo is never changed.
 - Everything for a JPEG panorama works: looking around, lenses and frames, flat exports, color
   grading and looks, Recenter & level, the starting view, 360° metadata and Street View checks.
-- **Save as JPEG…** (Ctrl+S) writes a new file, suggested as `<name>-stitched.jpg`, next to the
+- **Save** (Ctrl+S) writes a new file, suggested as `<name>-stitched.jpg`, next to the
   photo. Writing into the photo itself is refused. The saved JPEG has 360° tags for 6080 × 3040,
   EXIF with the camera, the capture time and GPS of the photo, orientation 1 and the photo's own
   color profile when it carries one; the fisheye preview, the calibration records and the
@@ -33,8 +33,8 @@ and leaves nothing behind. The result opens as a new panorama, as a developed RA
 - After saving, the saved JPEG opens as an ordinary photo. Metadata-only saves from then on keep
   the image data byte for byte, like for any panorama JPEG.
 
-RAW-only controls are not shown for these panoramas: the RAW development card (profiles and
-Balanced), the engine setup and the "open the DNG again" note. **Improve seams with optical flow**
+RAW-only controls are not shown for these panoramas: the RAW section in Color (profiles and
+Balanced), the engine setup and the link back to the DNG. **Align seams**
 (Settings → Stitching) applies to photos as well; it runs on the decoded image before stitching.
 
 ## How it works

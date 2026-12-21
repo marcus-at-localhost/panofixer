@@ -1,7 +1,18 @@
 # Status
 
-_Last updated: 2026-12-21, after adding the Small AI removal method and the Clear marks button.
-Update this file after every completed task._
+_Last updated: 2026-12-22, after the interface redesign. Update this file after every completed task._
+
+**Interface redesign (unreleased, branch `interface-redesign`):** The app follows [DESIGN.md](DESIGN.md): an icon
+strip, one panel at a time, saving in the top bar, state in the footer, shared controls in `src/widgets.rs`.
+Verification on 2026-12-22 (Windows x64 GNU): 142 unit tests passed, 4 ignored; all 17 default self-test steps passed
+in the development build. The release build and the RAW and INSP steps (`PANO360_SELFTEST_DNG`) are covered below.
+
+- Keyboard pass with scripted keys (`PANO360_SCREENSHOT_SCENE="keys …"`): opened panels from the strip, changed Enhance
+  with the arrow keys, added 360° metadata, opened the save menu, discarded changes, opened the Save as copy dialog,
+  exported a flat photo. The focus ring was visible at each stop looked at. Painting needs a mouse.
+- The self-test opens each of the six windows and closes it with Esc.
+- Not tried in the window: a real Street View sign-in and upload, the engine and AI model downloads, and a screen
+  reader. Their code moved but their logic did not change.
 
 **Small AI and Clear marks (this release):** Retouch offers Texture, LaMa AI (208 MB) and Small AI
 (MI-GAN, 30 MB) as removal methods; both models download on request and can be installed together.
@@ -15,10 +26,6 @@ self-test (17 steps) checks that an AI method without its model keeps the marks;
 `PANO360_SELFTEST_AI=1` an 18th step switches the real result between LaMa AI, Small AI and Texture
 on the same marks (passed with both models installed). Unverified in the GUI: the in-app download and
 cancel of the small model (the file was fetched manually to the same path with the same checksum).
-
-**Interface guideline:** [DESIGN.md](DESIGN.md) sets the rules for text, layout, controls and colors
-(D24). Its text rules apply to new work now. The icon-strip layout is not built yet; the app still uses
-stacked cards.
 
 **Retouch (unreleased):** The Retouch card shows Move, Brush, Eraser, and Clone as visible tools. The
 view can always be dragged while painting: Move, Space+drag, or right-drag; after a repair or Mark the
@@ -131,12 +138,12 @@ The items below are implemented and covered by tests and/or the self-test.
 
 - **JPEG panorama viewer:** 360° view with drag/arrow look, wheel/`+`/`-` zoom, inertia, image
   pyramid, flat view, four lens presets (Dewarp, Wide, Fisheye, Tiny planet) plus free field of view
-  and distortion, rotation, aspect frames, horizon guides, full screen, foldable side panel.
+  and distortion, rotation, aspect frames, horizon guides, full screen, icon strip with one panel at a time.
 - **360° metadata:** GPano repair and editing, touching only GPano tags; EXIF, other XMP, ICC and
   image data stay untouched; status/problems list; optional `.bak` backup; atomic save.
 - **Starting view (lossless):** "Use current view" writes the GPano initial-view tags without
-  touching pixels; the card offers preview and clear and shows the stored values. Individual tags
-  (including `PoseHeadingDegrees`) are edited under "All tags" in the 360° metadata card.
+  touching pixels; the panel offers preview and clear and shows the stored values. Individual tags
+  (including `PoseHeadingDegrees`) are edited under "All tags" in the 360° metadata panel.
 - **Recenter & level (pixels change):** Turn (column shift, wrap-around), Tilt/Roll (sphere
   re-projection), "Center on current view", compass heading updated after a turn. Two save modes
   stay distinct: lossless metadata-only vs re-encode with "Same as original" or custom JPEG quality.

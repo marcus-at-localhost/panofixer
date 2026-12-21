@@ -62,6 +62,13 @@ fn focus_ring(ui: &Ui, resp: &Response) {
     }
 }
 
+/// Focus ring for a line of text, which needs some room around it.
+fn focus_ring_wide(ui: &Ui, resp: &Response) {
+    if resp.has_focus() {
+        ui.painter().rect_stroke(resp.rect.expand2(Vec2::new(6.0, 0.0)), CornerRadius::same(R_CONTROL), Stroke::new(1.5, FOCUS), StrokeKind::Inside);
+    }
+}
+
 /// The rest of the line, laid out from right to left and reaching `out` points past the edge, so that
 /// text or icons line up with the content instead of their hover background. The panel does not grow.
 fn right_side(ui: &mut Ui, out: f32, add: impl FnOnce(&mut Ui)) {
@@ -146,7 +153,8 @@ impl<'a> SliderRow<'a> {
             let (label_color, value_color) = if enabled { (LABEL, TEXT) } else { (OFF, OFF) };
             ui.horizontal(|ui| {
                 ui.set_min_height(24.0);
-                let text = egui::Label::new(RichText::new(self.label).font(theme::body()).color(label_color)).sense(Sense::click());
+                // The label resets on a double click; it is no stop for the Tab key.
+                let text = egui::Label::new(RichText::new(self.label).font(theme::body()).color(label_color)).sense(Sense::CLICK);
                 let r = explain(ui.add_enabled(enabled, text), self.tip, self.blocked);
                 reset |= r.double_clicked();
                 // Line the number up with the end of the track.
@@ -328,7 +336,7 @@ pub fn checkbox(ui: &mut Ui, on: &mut bool, label: &str, tip: &str, blocked: Opt
         w.hovered.bg_stroke = Stroke::new(1.0, LABEL);
         ui.add_enabled(blocked.is_none(), egui::Checkbox::new(on, RichText::new(label).font(theme::body()).color(TEXT)))
     });
-    focus_ring(ui, &r.inner);
+    focus_ring_wide(ui, &r.inner);
     explain(r.inner, tip, blocked)
 }
 
@@ -507,7 +515,7 @@ pub fn menu_item(ui: &mut Ui, text: &str, blocked: Option<&str>) -> bool {
     }
     let color = if blocked.is_some() { OFF } else { TEXT };
     ui.painter().text(r.rect.left_center(), Align2::LEFT_CENTER, text, theme::body(), color);
-    focus_ring(ui, &r);
+    focus_ring_wide(ui, &r);
     let clicked = explain(r, "", blocked).clicked();
     if clicked {
         ui.close();
@@ -525,7 +533,7 @@ pub fn radio(ui: &mut Ui, on: bool, label: &str, value: &str, tip: &str, blocked
         v.inactive.bg_stroke = Stroke::new(1.0, TRACK);
         v.hovered.bg_stroke = Stroke::new(1.0, LABEL);
         let r = ui.add_enabled(blocked.is_none(), egui::RadioButton::new(on, RichText::new(label).font(theme::body()).color(TEXT)));
-        focus_ring(ui, &r);
+        focus_ring_wide(ui, &r);
         clicked = explain(r, tip, blocked).clicked();
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| bar_text(ui, value));
     });
@@ -824,7 +832,7 @@ pub fn toast(ctx: &egui::Context, at: Pos2, text: &str, error: bool) -> bool {
             ui.set_max_width(440.0);
             ui.add(egui::Label::new(RichText::new(text).font(theme::body()).color(TEXT)).selectable(false).wrap());
         });
-        error && ui.interact(r.response.rect, ui.scope_id().with("close"), Sense::click()).on_hover_text("Click to close").clicked()
+        error && ui.interact(r.response.rect, ui.scope_id().with("close"), Sense::CLICK).on_hover_text("Click to close").clicked()
     });
     shown.inner
 }
@@ -1120,5 +1128,20 @@ mod tests {
         rig.frame(vec![], &mut ui);
         rig.frame(vec![], &mut ui);
         assert!(size.x <= 240.5 && size.y > 40.0, "{size:?}");
+    }
+
+    #[test]
+    fn a_slider_label_is_no_keyboard_stop() {
+        let mut rig = Rig::new();
+        let mut v = 0.0;
+        let mut ui = |ui: &mut Ui| {
+            SliderRow::new("Tilt", -45.0..=45.0).show(ui, &mut v);
+        };
+        rig.frame(vec![], &mut ui);
+        let tab = Event::Key { key: egui::Key::Tab, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        rig.frame(vec![tab], &mut ui);
+        rig.frame(vec![], &mut ui);
+        let focused = rig.ctx.memory(|m| m.focused()).and_then(|id| rig.ctx.read_response(id)).expect("focus").rect;
+        assert!(focused.center().x > 120.0, "focus is on the label at {focused:?}");
     }
 }

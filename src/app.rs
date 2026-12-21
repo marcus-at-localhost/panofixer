@@ -1457,7 +1457,8 @@ impl App {
         let ctx = ui.ctx().clone();
         let rect = ui.available_rect_before_wrap();
         self.viewer_rect = rect;
-        let resp = ui.allocate_rect(rect, Sense::click_and_drag());
+        // No Tab stop: the arrow keys turn the picture whenever no control has the focus.
+        let resp = ui.allocate_rect(rect, Sense::CLICK | Sense::DRAG);
         if resp.is_pointer_button_down_on() {
             // Back to the picture: the arrow keys look around again.
             ctx.memory_mut(|m| m.focused().map(|id| m.surrender_focus(id)));
@@ -1868,8 +1869,30 @@ impl App {
                     let c = self.frame_rect(self.viewer_rect).center();
                     a.pointer_move(c + Vec2::new(260.0, 120.0));
                 }
+                // Keyboard only: PANO360_SCREENSHOT_SCENE="keys Tab Tab Enter Ctrl+E", one key every four frames.
+                if let Some(keys) = scene.strip_prefix("keys ") {
+                    let keys: Vec<&str> = keys.split(' ').collect();
+                    if ready && a.frame >= 10 && a.frame % 4 == 0 {
+                        if let Some(k) = keys.get(a.phase as usize) {
+                            // Where the keyboard focus is before this key.
+                            let at = ctx.memory(|m| m.focused()).and_then(|id| ctx.read_response(id)).map(|r| r.rect.center());
+                            println!("{} {at:?} {k}", a.phase);
+                            match k.strip_prefix("Ctrl+") {
+                                Some(k) => a.tap_ctrl(Key::from_name(k).expect("key name")),
+                                None => a.tap(Key::from_name(k).expect("key name")),
+                            }
+                            a.phase += 1;
+                            if a.phase as usize == keys.len() {
+                                a.frame = 90;
+                            }
+                        }
+                    }
+                    if (a.phase as usize) < keys.len() && a.frame > 108 {
+                        a.frame -= 4;
+                    }
+                }
                 // Any panel by name (PANO360_SCREENSHOT_SCENE=Color), or an open menu or window.
-                if ready && a.phase == 0 && a.frame >= 10 {
+                if ready && a.phase == 0 && a.frame >= 10 && !scene.starts_with("keys ") {
                     if let Some(p) = PanelId::ALL.iter().find(|p| format!("{p:?}") == scene) {
                         a.phase = 1;
                         self.open_panel(*p);
@@ -1900,7 +1923,7 @@ impl App {
                         }
                         _ => {}
                     }
-                } else if a.phase == 2 {
+                } else if a.phase == 2 && scene == "save" {
                     let p = self.hud.save_rect.unwrap_or(Rect::ZERO).right_center() - Vec2::new(12.0, 0.0);
                     match a.frame - a.mark as u32 {
                         2 => a.pointer_button(p, true),

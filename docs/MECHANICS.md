@@ -35,7 +35,6 @@ editing and saving. There is no external original to measure: every value comes 
 | Zoom out | field of view up to 120°, then distortion +1.2 per e-fold of zoom | `App::zoom` |
 | Zoom in | distortion above 1 back to 1, then a field of view above 120° back to 120° (planet grows), then distortion, then field of view | `App::zoom` |
 | Reference comparison | 150°/0.95 → planet horizon at 0.282 of the half width (screenshot ≈0.29); 150°/1.04 → ball outline at 0.937 (screenshot 0.938) | `render::planet_horizon_ratio`, `render::ball_outline_ratio`, test `lens_model_matches_reference_proportions` |
-| Look names | distortion < 0.05 Dewarp, < 0.6 Wide, < 0.9 Fisheye, ≤ 1 Tiny planet (tilt < −60°) / Rabbit hole (> 60°) / Stereographic, > 1 Crystal ball | `App::lens_look` |
 | Outside the sphere | black | `render::BACKGROUND` |
 | Detail level | per pixel from the angle between neighboring rays, two pyramid levels blended | `Pano::render_perspective` |
 | Drag speed with distortion | fov ÷ frame width × (1 + distortion) | `App::viewer` |
@@ -50,11 +49,11 @@ editing and saving. There is no external original to measure: every value comes 
 
 | Value | Number | Source |
 | --- | --- | --- |
-| Turn (yaw) range | ±180°, step 0.1° | `App::recenter_card` |
-| Tilt (pitch) / Roll range | ±45°, step 0.1° | `App::recenter_card` |
+| Turn (yaw) range | ±180°, step 0.1° | `App::level_panel` |
+| Tilt (pitch) / Roll range | ±45°, step 0.1° | `App::level_panel` |
 | Turn-only saves | whole pixel columns, wrap-around, no resampling; angle snapped to a whole column | `render::reproject_full`, `App::effective_turn` |
 | Tilt / roll saves | full sphere re-projection, bilinear | `render::reproject_full` |
-| "Center on current view" | sets Turn to the looked-at longitude, rounded to 0.1° | `App::recenter_card` |
+| "Center on current view" | sets Turn to the looked-at longitude, rounded to 0.1° | `App::level_panel` |
 | Compass heading after a turn | PoseHeadingDegrees + turn (or InitialViewHeading − turn if there is no pose) | `App::start_save` |
 | Starting view written | heading and tilt as whole degrees, zoom rounded to 0.1° | `GPano::attributes` in src/gpano.rs |
 
@@ -62,7 +61,7 @@ editing and saving. There is no external original to measure: every value comes 
 
 | Value | Number | Source |
 | --- | --- | --- |
-| Slider ranges | Adjust −100…100, Enhance 0…100, step 1 | `grade::ADJUST_FIELDS`, `App::color_card` |
+| Slider ranges | Adjust −100…100, Enhance 0…100, step 1 | `grade::ADJUST_FIELDS`, `App::color_panel` |
 | Exposure scale | ±100 = ±2 stops (linear light) | `grade::Prepared::new` |
 | Enhance | curve on the brightest channel + saturation × 1.172 about it at strength 43, linear in strength | `grade::ENH_CURVE`, `ENH_SAT` (fitted to one reference scene) |
 | Black point | luma-additive −0.1237 × slider × (1−L)²; −41 lifts black by 12.9 levels | `grade::BP_LIFT` (fitted, − side) |
@@ -72,7 +71,7 @@ editing and saving. There is no external original to measure: every value comes 
 | Reference match (RMS, 8-bit) | Black point 1.24, Enhance 4.77, Adjust 2.47, combined preset 5.18 (was 2.21 / 8.49 / 4.54 / 11.15) | `examples/grade_eval.rs` |
 | Balanced (RAW only) | camera table blended by Amount before Enhance; grays exact | `grade::Prepared::apply_rgb`, docs/GRADING.md |
 | Look (LUT) | `.cube` 3D up to 129³, 1D up to 65 536, tetrahedral, applied last, Amount 0…100 | `lut::Lut`, `grade::Prepared::apply_rgb` |
-| LUT export | 33³ `.cube` of the whole grade; round trip mean 0.06, max 3 levels | `lut::EXPORT_SIZE`, self-test "color lut" |
+| LUT export | 33³ `.cube` of the whole grade; round trip mean 0.02, max 7 levels | `lut::EXPORT_SIZE`, self-test "color lut" |
 | Identity | all active groups zero or bypassed → lossless save path | `Grade::is_identity` |
 | 8K speed | 8192 × 4096 graded in 0.52–0.57 s with the Woodland preset (measured, release, all cores) | test `grade_8k_benchmark` |
 
@@ -99,7 +98,7 @@ Full description: docs/GRADING.md.
 | Seam alignment method | `seam-flow-2`: strip of 352 columns across the seam (about 6080 ring positions, matching rows every 8), patch matching with forward/backward check, consensus and periodic smoothing; displacement at most 1.5° | `seam::ALGORITHM`, `seam::STRIP_W`, `seam::STEP`, `seam::MAX_DEG` |
 | Seam alignment safeguard | at each interval midpoint, including after changes: the two lenses' correlation must rise by 0.05 and stay at 0.05 or more (1 = identical), and the blended edge energy may drop by at most 10 %; remove failed knots, halve neighbors on the first pass, and require lower overall sampled disagreement | `seam::NEED_GAIN`, `seam::NEED_MIN`, `seam::guard` |
 | Seam alignment band | both lenses moved half each within 6° of the seam, fading over 4.3°; blend weights unchanged | `seam::BAND_DEG`, `seam::TAPER_DEG`, `seam::Field::adjust` |
-| Seam alignment fallback | fewer than 8 accepted probes, nothing reliable left after the safeguard, or a layout without the capability: base geometry, reason in the File card | `seam::estimate` |
+| Seam alignment fallback | fewer than 8 accepted probes, nothing reliable left after the safeguard, or a layout without the capability: base geometry, reason in File info | `seam::estimate` |
 | ONE X2 photos (INSP) | model `Insta360 ONE X2`, stored 6080 × 3040, orientation 1, 3 JPEG components, consistent compact calibration after the image data; other modes refused with model and size | `x5::Insp::parse`, `x5::identify` |
 | Photo output | stitched like a developed panorama: 6080 × 3040, JPEG quality 95, 4:4:4, GPano full sphere, EXIF of the photo, orientation 1, color profile kept; suggested name `<name>-stitched.jpg`; the photo is never written | `rawjob::run_insp`, `App::save_as` |
 | Leveling | X5: gravity records in the DNG trailer (median); ONE X2: none, as shot | `x5::Geometry::for_capture` |
@@ -127,12 +126,12 @@ Full description: docs/RAW.md.
 | Matching | scanline-order patch matching with random search, 16-row strips in parallel, alternating direction | `retouch::inpaint` |
 | Vote weighting | e^(−d / 2σ²), σ² = 25 % quantile of match distances (10 % on the last full-size pass) | `retouch::VOTE_SHARP*` |
 | Clone | copies the sphere rotated by the smallest rotation from the first stroke point to the Alt+click source | `retouch::rotation_between` |
-| Retouch view while painting | Move tool, Space+drag, or right/middle-drag; the tool returns to Move after a repair or Mark the nadir | `App::retouch_card`, `App::viewer` |
+| Retouch view while painting | Move tool, Space+drag, or right/middle-drag; the tool returns to Move after a repair or Mark tripod | `App::retouch_panel`, `App::viewer` |
 | Remove methods | Texture (built in), LaMa AI, Small AI; the last method used is remembered | `retouch::Method::REMOVE`, `Settings::retouch_ai*` |
 | LaMa AI model | 208 044 816 bytes, 512 × 512 input, pinned SHA-256; about 5–7 s first load; small areas use one fill, about 12–15 s (measured on this PC, pure-Rust engine) | `aimodel::Model::Lama`, `aimodel::SIZE` |
 | Small AI model | MI-GAN, 29 546 882 bytes, 512 × 512 u8 input, pinned SHA-256; about 2.4 s for a small area and 7–10 s for a 32–44° area including first load (LaMa AI: 47–59 s on the same areas; measured on this PC) | `aimodel::Model::Small` |
 | Small AI detail guard | tile detail at full trust up to 64 px from the tile's nearest kept pixel, none from 160 px; each detail pixel limited to 2 × the mean detail strength of the real photo within 48 px (reference pixels at least 10 px from the hole; tile mean where too few). LaMa AI tiles are not guarded | `retouch::AI_SMALL_DETAIL_*`, `retouch::detail_limits` |
-| Clear marks | button under the tools while marks exist, or Delete / Backspace | `App::retouch_card`, `App::keys` |
+| Clear marks | trash icon in the Retouch header, or Delete / Backspace | `App::retouch_panel`, `App::keys` |
 | AI crop-wide pass | crop side = hole bounding box × 2, clamped to 64 px..work picture, resampled to 512 × 512; for crop sides over 512 px it is the smooth base of the result | `retouch::AI_CONTEXT`, `retouch::ai_crop`, `retouch::ai_fill_with` |
 | AI native detail pass | for crop sides over 512 px: 512 px tiles at native work-picture resolution cover the hole bounding box plus 48 px margin, overlap neighbors by at least 128 px, use at most 9 tile positions and 5 concurrent inferences. Each tile adds its high-frequency detail (tile result minus Gaussian blur, σ = 3 px, edge-weighted with a 64 px linear fade) onto the crop-wide fill. Hole pixels beyond the tile budget keep the crop-wide fill | `retouch::AI_TILE_*`, `retouch::AI_MAX_*`, `retouch::AI_DETAIL_SIGMA`, `retouch::ai_fill_with` |
 | AI fill time, large areas | crop-wide pass plus native tiles run together: about 25–45 s including first load for a 4–6 tile selection (measured on this PC) | `docs/STATUS.md` |
@@ -145,7 +144,7 @@ Full description: docs/RAW.md.
 | Metadata only (tags, starting view) | lossless: image data copied byte for byte | `save` in src/app.rs, `Jpeg::set_xmp` |
 | Pixel edits (turn, tilt, roll, color, retouch) | image encoded again, all metadata segments kept | `save`, `Jpeg::with_new_image_data` |
 | Default quality mode | "Same as original": reuse its quantization tables, color sampling and baseline/progressive | `Settings::default`, `quality::encode` |
-| Custom quality | default 92, range 50–100 | `Settings::default`, `App::quality_controls` |
+| Custom quality | default 92, range 50–100 | `Settings::default`, `App::save_menu` |
 | Custom color detail | 4:4:4 on by default, off = 4:2:0 | `Settings::default` |
 | Huffman tables | optimized (smaller file, no quality cost) | `quality::encode` |
 | Quality estimate shown | closest libjpeg 1–100 scale for the file's tables | `quality::estimate_quality` |

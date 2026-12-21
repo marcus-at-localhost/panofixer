@@ -31,20 +31,19 @@ AsShotNeutral, ColorMatrix1, the capture time (EXIF, or the main directory's Dat
 ## What the person sees
 
 1. Drop or open a `.dng`. Unsupported files show the reason right away. On the first supported DNG without an engine
-   a dialog offers **Download & enable** (recommended), **Use existing installation** (found installs are listed, or
-   **Locate rawtherapee-cli.exe…**) and **Cancel**.
-2. A quick preview (2048 × 1024) appears within about a second while a bottom card shows the stage, a progress bar,
-   the elapsed time and **Cancel**.
+   a dialog offers **Download (… MB)**, the installations found on this PC, **Locate…** for `rawtherapee-cli.exe`, and
+   **Cancel**.
+2. A quick preview (2048 × 1024) appears within about a second while a box over the picture shows the stage, a
+   progress bar and **Cancel**.
 3. When development finishes the full panorama replaces the preview and all editor features work as with a JPEG.
-   The File card names the camera, the engine, the profile and the stitch geometry.
-4. The **RAW development** card offers *Color rendering: Original / Balanced* and, folded, **Change RAW profile**
-   (see below).
-5. The save bar says "Developed from RAW"; **Save as JPEG…** (also Ctrl+S) suggests `<name>-<Profile>.jpg`
+   File info names the camera, the engine, the profile and the stitch geometry.
+4. The **RAW** section at the top of the Color panel offers **Profile** and **Balanced** (see below).
+5. The footer says `Unsaved: writes a new JPEG`; **Save** (Ctrl+S) suggests `<name>-<Profile>.jpg`
    (`<name>-Natural-Balanced.jpg` with Balanced) next to the DNG. After saving, the saved JPEG is opened as a normal
-   photo and the File card says to open the DNG again to change the profile or Balanced. The DNG is never modified.
+   photo and File info offers to open the DNG again, which is how you change the profile or Balanced. The DNG is never modified.
 
 Every DNG opens with Natural and Original (Balanced off); the choice is per document and not remembered. Color tools
-in the side panel work on the developed image like on any JPEG.
+in the Color panel work on the developed image like on any JPEG.
 
 ## Balanced and RAW profiles
 
@@ -75,7 +74,7 @@ Embedded needs, in the DNG's main directory: a finite, invertible ColorMatrix1 t
 CalibrationIlluminant1, ProfileHueSatMapDims with hue 1–360, saturation 2–64 and value 1–64 divisions and at most
 4 KB of data, and ProfileHueSatMapData1 of exactly that length with finite values (hue shift within ±180°,
 saturation and value scales 0–4). The X5 files carry dims (1, 2, 1) and six values ≈ (1.0, 0.93, 1.0, 1.0, 0.93, 1.0)
-with illuminant 21 (D65). ONE X2 files have no map, so Embedded is not offered there; the card says why.
+with illuminant 21 (D65). ONE X2 files have no map, so Embedded is not offered there; the tooltip says why.
 
 ### Changing the profile of the open photo
 
@@ -85,7 +84,7 @@ with illuminant 21 (D65). ONE X2 files have no map, so Embedded is not offered t
    the first and last 64 KB). A changed or missing file stops here and the current panorama stays.
 3. The DNG is developed again with the same engine, the same stitch geometry (the X5 Settings choice of the open
    photo, not a later change) and the same output size, without the quick preview (it does not depend on the
-   profile). The current panorama stays visible and editable; a card shows "Natural → Embedded", the stage, progress
+   profile). The current panorama stays visible and editable; a box over the picture shows the stage, progress
    and **Cancel**. Saving and exporting wait until it finishes or is canceled.
 4. On success one swap replaces the base pixels, the JPEG bytes, the view texture and the provenance together. View,
    lens, frame, Turn/Tilt/Roll, 360° tags, the grade, the look, Balanced and the undo history stay. Results for an
@@ -197,7 +196,7 @@ Ported from the study's `x5.py`:
 **Settings → Stitching → X5 geometry** (persisted with the window settings) or `--stitch classic|shared` on the
 Classic stays the default until the shared model is validated visually, especially on scene 087. Files without the
 compact record always use Classic; files without the extended record use the shared model. The geometry ID is part
-of the provenance (`Software` EXIF tag, File card, `--develop` report). No results are cached, so there is no cache
+of the provenance (`Software` EXIF tag, File info, `--develop` report). No results are cached, so there is no cache
 to invalidate.
 
 Neither geometry is the camera maker's stitcher and neither is claimed to match it. The geometry alone has no
@@ -233,8 +232,8 @@ change it; an open document is never re-rendered on its own. The setting does no
 
 The field is always estimated from the freshly developed or decoded base, never from Balanced, a grade or a cached
 JPEG. The requested alignment and the algorithm revision are part of the identity of a kept development, so a cached
-profile is only reused for the same alignment. The quick preview keeps the base geometry (the card says that the seam
-updates in the full render). The File card shows the actual result: optical flow with the share of the seam it covers,
+profile is only reused for the same alignment. The quick preview keeps the base geometry (the seam
+updates in the full render). File info shows the actual result: optical flow with the share of the seam it covers,
 or standard with the reason it was skipped. EXIF Software names the algorithm (`seam-flow-2`) only when flow was
 used. `--develop` and `--stitch` report the requested and actual alignment, the share of the seam proposed and
 covered, why knots were rejected and how much the two lenses' disagreement in the blended zone changed.
@@ -298,7 +297,7 @@ into the output (default 0). The self-test runs an extra RAW step when `PANO360_
 supported DNG and an engine is set up (use `PANO360_DATA` to keep tests away from your own setup); it checks the
 camera's full panorama size, 360° tags, the camera model in EXIF, the unchanged DNG and the removed work folder. It
 also checks Balanced (starts at 50 %, hold to compare, undo/redo, Neutral keeps it, a renamed copy of the table is
-not stacked, Discard all returns to Original) and, on an X5, a canceled change to Vivid, a dropped change to Embedded
+not stacked, Discard changes returns to Original) and, on an X5, a canceled change to Vivid, a dropped change to Embedded
 (no work folder left), a change to Soft with the framing and edits kept and Balanced bypassed, the instant lossless
 return to Natural, and a save with Balanced 80 % applied exactly once and recorded in EXIF.
 
@@ -378,4 +377,4 @@ disconnected (development itself never uses the network).
 RawTherapee is © the RawTherapee developers and licensed under the GNU GPL v3 or later
 (<https://github.com/RawTherapee/RawTherapee>). Pano360 does not include or link RawTherapee; it downloads the
 official, unmodified release on request and runs `rawtherapee-cli.exe` as a separate program. The source code is
-available from the RawTherapee project ("Source" link in the engine dialog and in Settings).
+available from the RawTherapee project ("RawTherapee source code" link in the engine dialog and in Settings).
