@@ -33,9 +33,9 @@ Check in the person's target 360° viewer or publishing site whether
 
 ## 2c. Interface redesign
 
-Move the app to [DESIGN.md](DESIGN.md) in steps that each leave a working app: theme constants, font
-and shared widgets first, then the icon strip and top bar, then one panel at a time, starting with
-Retouch. Finish the Retouch work in progress before starting.
+Move the app to [DESIGN.md](DESIGN.md) with the
+[implementation plan](superpowers/plans/2026-12-21-interface-redesign.md): ten steps that each leave
+a working app. Finish the Retouch work in progress before starting.
 
 ## 3. Color tools
 

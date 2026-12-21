@@ -85,10 +85,11 @@ A note is allowed only for:
 
 - The **icon strip** picks the tool. One panel is open at a time; clicking the active icon closes it.
 - **Undo, redo, Save and Export** live in the top bar only. The arrow beside Save opens its options:
-  JPEG quality, the backup and Save as copy.
+  JPEG quality, the backup, Save as copy and Discard changes.
 - The **footer** shows state, never instructions: heading, tilt, field of view and the save state.
 - **The two save modes stay distinct.** While there are unsaved changes, the footer says
-  `Unsaved: metadata only, lossless` or `Unsaved: re-encodes JPEG`.
+  `Unsaved: metadata only, lossless` or `Unsaved: re-encodes JPEG`. A photo developed from RAW or
+  stitched from INSP says `Unsaved: writes a new JPEG`.
 - Nothing floats over the picture except marks, guides, the frame, progress and toasts.
 
 ### Where features go
@@ -120,7 +121,7 @@ controls. Something set once goes into Settings, and so do credits and required 
 ## 3. Controls
 
 Use the shared widget for each job. Never style a button, slider or label inside a panel; if a widget
-is missing, add it to `src/theme.rs`.
+is missing, add it to `src/widgets.rs` (`src/theme.rs` until that file exists).
 
 | Job | Control |
 | --- | --- |
@@ -229,7 +230,8 @@ The empty start screen may use larger type.
 
 ## 6. Until the new layout exists
 
-The move to the icon strip is separate work. Until then:
+The move to the icon strip follows the
+[implementation plan](superpowers/plans/2026-12-21-interface-redesign.md). Until then:
 
 - New features go into the matching card and follow **section 1 (Text) in full**.
 - Use the existing widgets and constants in `src/theme.rs`. Do not add new font sizes or colors.
