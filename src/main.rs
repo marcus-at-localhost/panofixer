@@ -22,6 +22,7 @@ mod seam;
 mod streetview;
 mod svmark;
 mod theme;
+mod widgets;
 mod x5;
 
 use eframe::egui;
