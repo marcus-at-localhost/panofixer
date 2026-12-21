@@ -647,38 +647,6 @@ impl App {
             }
         }
     }
-
-    /// Where a RAW panorama came from (shown in the file card), with the Balanced table and
-    /// amount if it is applied.
-    pub(super) fn raw_info(ui: &mut Ui, raw: &RawDoc, balanced: Option<String>) {
-        let i = &raw.info;
-        if !raw.full {
-            ui.label(RichText::new(format!("{} Quick preview – developing…", ic::HOURGLASS)).size(12.5).color(WARN));
-        }
-        let photo = i.source_kind == x5::Format::Insp;
-        if photo {
-            theme::hint(ui, &format!("{} One of the camera's 360° photos (INSP), stitched into a panorama", ic::APERTURE));
-        } else {
-            theme::hint(ui, &format!("{} Developed from the DNG with {} · {}", ic::APERTURE, i.engine, i.profile));
-        }
-        if let Some(b) = balanced {
-            theme::hint(ui, &format!("{} Color rendering: Balanced ({b})", ic::SWATCHES));
-        }
-        let experimental = if i.stitch.starts_with("dual-x5") { ", experimental" } else { "" };
-        theme::hint(ui, &format!("{} · stitched by Pano360 ({}{experimental}), not by the camera maker's software.", i.camera, i.stitch));
-        if i.alignment.requested == seam::Alignment::Flow || i.alignment.result == "flow" {
-            let color = if i.alignment.result == "fallback" { WARN } else { WEAK };
-            ui.label(RichText::new(format!("{} Seam alignment: {}", ic::FLOW_ARROW, i.alignment.status())).size(12.5).color(color));
-        }
-        if !i.leveled {
-            let why = if i.camera.contains("ONE X2") { "Kept as shot (the ONE X2's tilt data is not read yet)" } else { "No gravity data in the file" };
-            ui.label(RichText::new(format!("{} {why}: the horizon may tilt – use Recenter & level.", ic::WARNING)).size(12.5).color(WARN));
-        }
-        if raw.full {
-            let original = if photo { "photo" } else { "DNG" };
-            theme::hint(ui, &format!("Not saved yet. \"Save as JPEG…\" writes a new file; the {original} is never changed."));
-        }
-    }
 }
 
 // ---- RAW profile changes in the open document -----------------------------------------------------

@@ -112,6 +112,14 @@ impl Tiff<'_> {
     }
 }
 
+/// Camera make and model for display. A make that the model repeats is left out.
+pub fn camera(jpeg: &Jpeg) -> Option<String> {
+    let exif = jpeg.head.iter().find(|s| s.marker == 0xE1 && s.data.starts_with(b"Exif\0\0"))?;
+    let (make, model, _) = camera_tags(&exif.data[6..])?;
+    let name = if model.starts_with(&make) { model } else { format!("{make} {model}") };
+    Some(name.trim().to_string()).filter(|n| !n.is_empty())
+}
+
 /// Make, Model (as the camera wrote them) and the orientation tag (1 = upright, also when the
 /// tag is missing) of a TIFF header; `None` when this is not a TIFF header.
 pub(crate) fn camera_tags(d: &[u8]) -> Option<(String, String, u16)> {

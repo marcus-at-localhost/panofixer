@@ -395,6 +395,11 @@ pub fn icon_button(ui: &mut Ui, icon: &str, tip: &str, on: bool, blocked: Option
     icon_cell(ui, icon, tip, on, blocked, 32.0, ICON)
 }
 
+/// Icon at the end of a row, as high as the row.
+pub fn row_icon(ui: &mut Ui, icon: &str, tip: &str) -> Response {
+    icon_cell(ui, icon, tip, false, None, 28.0, ICON)
+}
+
 /// Icon button in the top bar and the footer.
 pub fn bar_icon(ui: &mut Ui, icon: &str, tip: &str, on: bool, blocked: Option<&str>) -> Response {
     icon_cell(ui, icon, tip, on, blocked, 32.0, BAR_ICON)
@@ -601,19 +606,58 @@ pub fn fold_section(ui: &mut Ui, open: &mut bool, title: &str, add: impl FnOnce(
 
 /// A label with `right` at the end of the line (laid out from right to left).
 pub fn row(ui: &mut Ui, label: &str, right: impl FnOnce(&mut Ui)) {
+    tip_row(ui, label, "", right);
+}
+
+fn tip_row(ui: &mut Ui, label: &str, tip: &str, right: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
         ui.set_min_height(28.0);
-        ui.label(RichText::new(label).font(theme::body()).color(LABEL));
-        ui.with_layout(Layout::right_to_left(Align::Center), right);
+        explain(ui.label(RichText::new(label).font(theme::body()).color(LABEL)), tip, None);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            right(ui);
+        });
     });
 }
 
-/// A fact: label left, value right. A value that does not fit is shortened, with a tooltip.
-pub fn value_row(ui: &mut Ui, label: &str, value: &str) {
+/// The value in a row. If it does not fit, it is shortened and its tooltip has all of it.
+pub fn value(ui: &mut Ui, text: &str) {
+    ui.add(egui::Label::new(RichText::new(text).font(theme::body()).color(TEXT)).truncate());
+}
+
+/// A fact: label left, value right.
+pub fn value_row(ui: &mut Ui, label: &str, text: &str) {
     ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = 0.0;
-        row(ui, label, |ui| {
-            ui.add(egui::Label::new(RichText::new(value).font(theme::body()).color(TEXT)).truncate());
+        row(ui, label, |ui| value(ui, text));
+    });
+}
+
+fn number<N: emath::Numeric>(ui: &mut Ui, label: &str, v: &mut N, range: RangeInclusive<f64>, unit: &str) {
+    let decimals = if N::INTEGRAL { 0 } else { 1 };
+    let r = ui.add(egui::DragValue::new(v).range(range.clone()).speed(0.5).fixed_decimals(decimals).suffix(unit));
+    r.widget_info(|| WidgetInfo { label: Some(label.into()), ..WidgetInfo::drag_value(true, v.to_f64()) });
+    clip::number_menu(&r, v, range, decimals);
+    focus_ring(ui, &r);
+}
+
+/// A number to drag or type, for exact values without a useful slider range.
+pub fn number_row<N: emath::Numeric>(ui: &mut Ui, label: &str, tip: &str, v: &mut N, range: RangeInclusive<f64>, unit: &str) {
+    tip_row(ui, label, tip, |ui| number(ui, label, v, range, unit));
+}
+
+/// Like `number_row`, for a value that can be missing: the checkbox adds or removes it.
+pub fn optional_row(ui: &mut Ui, label: &str, tip: &str, v: &mut Option<f64>, range: RangeInclusive<f64>, unit: &str) {
+    ui.horizontal(|ui| {
+        ui.set_min_height(28.0);
+        let mut on = v.is_some();
+        if checkbox(ui, &mut on, label, tip, None).changed() {
+            *v = on.then_some(0f64.clamp(*range.start(), *range.end()));
+        }
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            if let Some(x) = v {
+                number(ui, label, x, range, unit);
+            }
         });
     });
 }
@@ -687,7 +731,8 @@ mod tests {
     /// Files whose interface uses only shared widgets and theme constants (docs/DESIGN.md, section 4).
     const CONVERTED: &[(&str, &str)] =
         &[("shell.rs", include_str!("app/shell.rs")), ("retouch_ui.rs", include_str!("app/retouch_ui.rs")),
-          ("view_ui.rs", include_str!("app/view_ui.rs")), ("level_ui.rs", include_str!("app/level_ui.rs")), ("color_ui.rs", include_str!("app/color_ui.rs"))];
+          ("view_ui.rs", include_str!("app/view_ui.rs")), ("level_ui.rs", include_str!("app/level_ui.rs")), ("color_ui.rs", include_str!("app/color_ui.rs")),
+          ("meta_ui.rs", include_str!("app/meta_ui.rs")), ("street_ui.rs", include_str!("app/street_ui.rs")), ("info_ui.rs", include_str!("app/info_ui.rs"))];
 
     #[test]
     fn converted_files_do_not_style_by_hand() {

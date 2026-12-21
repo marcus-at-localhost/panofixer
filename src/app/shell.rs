@@ -187,12 +187,9 @@ impl App {
                     PanelId::Color => self.color_panel(ui),
                     PanelId::Level => self.level_panel(ui),
                     PanelId::Retouch => self.retouch_panel(ui),
-                    PanelId::Metadata => {
-                        self.metadata_card(ui);
-                        self.start_view_card(ui);
-                    }
-                    PanelId::StreetView => self.streetview_card(ui),
-                    PanelId::Info => self.info_card(ui),
+                    PanelId::Metadata => self.meta_panel(ui),
+                    PanelId::StreetView => self.street_panel(ui),
+                    PanelId::Info => self.info_panel(ui),
                 }
             });
         });
