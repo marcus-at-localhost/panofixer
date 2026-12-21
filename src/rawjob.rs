@@ -3,8 +3,8 @@
 //! 1. Read the DNG, check the camera, sensor layout and lens calibration (fails fast for
 //!    unsupported files).
 //! 2. Quick preview straight from the sensor data, stitched at 2048 × 1024 (about a second).
-//! 3. Full development with RawTherapee and the tested "Natural" profile into a 16-bit TIFF in a
-//!    private job folder.
+//! 3. Full development with RawTherapee and the chosen profile (default "Natural") into a 16-bit
+//!    TIFF in a private job folder.
 //! 4. Stitch the full-resolution dual-fisheye image with the same geometry as the preview into a
 //!    full-size panorama (ONE X2 6080 × 3040, X5 11904 × 5952; one rounding to 8 bits at the very
 //!    end), then encode it as a high-quality JPEG with 360° tags, the capture time, GPS and the
@@ -14,12 +14,13 @@
 //! when the job ends (success, failure or cancellation); folders left behind by a crash are
 //! removed the next time Pano360 starts.
 
-use crate::exif;
+use crate::balanced;
+use crate::exif::{self, PhotoInfo};
 use crate::gpano::{self, GPano};
 use crate::jpeg::{Jpeg, Segment};
 use crate::quality::{self, EncodeChoice, SourceInfo};
 use crate::rawengine::{self, Engine};
-use crate::x5::{self, Dng, Geometry, Source, StitchChoice};
+use crate::x5::{self, Dng, Geometry, Layout, Source, StitchChoice};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -29,20 +30,146 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 /// A RawTherapee processing profile shipped with Pano360.
+#[derive(Debug, PartialEq)]
 pub struct Profile {
+    /// Stable ID (`--profile`, provenance).
     pub id: &'static str,
     pub name: &'static str,
     /// Changes whenever the profile's settings change (part of the provenance).
     pub revision: &'static str,
+    /// One line for the interface.
+    pub help: &'static str,
+    pub eligibility: Eligibility,
     pub pp3: &'static str,
 }
 
-/// Profiles in the order offered. The first one is the default. Vivid and Adaptive can be added
-/// here later (Adaptive needs a baseline render to measure the scene first).
-pub const PROFILES: &[Profile] = &[Profile { id: "natural", name: "Natural", revision: "x5-rt-1", pp3: include_str!("../assets/raw/x5-natural.pp3") }];
+/// Which DNGs a profile is offered for.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Eligibility {
+    /// Every supported camera.
+    All,
+    /// Validated on the X5 only.
+    X5,
+    /// X5 DNGs with a usable embedded color profile (checked in the file).
+    X5Embedded,
+}
+
+/// Profiles in the order offered. The first one is the default for every camera. Adaptive (which
+/// needs a separate analysis pass) is not offered.
+pub const PROFILES: &[Profile] = &[
+    Profile {
+        id: "natural",
+        name: "Natural",
+        revision: "x5-rt-1",
+        help: "The tested default: camera white balance, gentle contrast and color.",
+        eligibility: Eligibility::All,
+        pp3: include_str!("../assets/raw/x5-natural.pp3"),
+    },
+    Profile {
+        id: "embedded",
+        name: "Embedded",
+        revision: "x5-rt-embedded-1",
+        help: "Uses the color profile in this X5 DNG.",
+        eligibility: Eligibility::X5Embedded,
+        pp3: include_str!("../assets/raw/x5-embedded.pp3"),
+    },
+    Profile {
+        id: "soft",
+        name: "Soft",
+        revision: "x5-rt-soft-1",
+        help: "Camera white balance and highlight recovery, less contrast and color.",
+        eligibility: Eligibility::X5,
+        pp3: include_str!("../assets/raw/x5-soft.pp3"),
+    },
+    Profile {
+        id: "vivid",
+        name: "Vivid",
+        revision: "x5-rt-vivid-1",
+        help: "Stronger color and contrast. Bright colors can look overdone.",
+        eligibility: Eligibility::X5,
+        pp3: include_str!("../assets/raw/x5-vivid.pp3"),
+    },
+];
 
 pub fn default_profile() -> &'static Profile {
     &PROFILES[0]
+}
+
+/// A profile by its ID (`natural`, `embedded`, `soft`, `vivid`).
+pub fn profile(id: &str) -> Option<&'static Profile> {
+    PROFILES.iter().find(|p| p.id.eq_ignore_ascii_case(id.trim()))
+}
+
+impl Profile {
+    /// Whether this profile can be used for a DNG; `Err` holds the reason shown to the user.
+    pub fn eligible(&self, layout: &Layout, embedded: &Result<(), String>) -> Result<(), String> {
+        let x5 = *layout == x5::X5;
+        match self.eligibility {
+            Eligibility::All => Ok(()),
+            Eligibility::X5 if x5 => Ok(()),
+            Eligibility::X5Embedded if x5 => embedded.clone().map_err(|e| format!("{e} {} needs it.", self.name)),
+            Eligibility::X5Embedded => {
+                let why = embedded.as_ref().err().map(|e| format!("{e} ")).unwrap_or_default();
+                Err(format!("{why}{} has been validated on the X5 only.", self.name))
+            }
+            _ => Err(format!("{} has not been validated for the {} yet.", self.name, layout.short)),
+        }
+    }
+}
+
+/// Identity of a DNG file, to notice when it changes or disappears: size, modification time and a
+/// hash of its first and last 64 KB.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SourceId {
+    pub len: u64,
+    pub modified: Option<std::time::SystemTime>,
+    pub hash: [u8; 32],
+}
+
+impl SourceId {
+    fn from_bytes(bytes: &[u8], modified: Option<std::time::SystemTime>) -> SourceId {
+        use sha2::{Digest, Sha256};
+        const N: usize = 64 * 1024;
+        let mut h = Sha256::new();
+        h.update(&bytes[..bytes.len().min(N)]);
+        h.update(&bytes[bytes.len().saturating_sub(N)..]);
+        SourceId { len: bytes.len() as u64, modified, hash: h.finalize().into() }
+    }
+
+    /// Read the identity of `path` now (only the first and last 64 KB are read).
+    pub fn read(path: &Path) -> Result<SourceId, String> {
+        use sha2::{Digest, Sha256};
+        const N: u64 = 64 * 1024;
+        let missing = |e: std::io::Error| format!("The original DNG is no longer available ({e}).");
+        let mut f = std::fs::File::open(path).map_err(missing)?;
+        let meta = f.metadata().map_err(missing)?;
+        let len = meta.len();
+        let mut h = Sha256::new();
+        let mut first = vec![0u8; len.min(N) as usize];
+        f.read_exact(&mut first).map_err(missing)?;
+        h.update(&first);
+        let mut last = vec![0u8; len.min(N) as usize];
+        f.seek(SeekFrom::Start(len - last.len() as u64)).map_err(missing)?;
+        f.read_exact(&mut last).map_err(missing)?;
+        h.update(&last);
+        Ok(SourceId { len, modified: meta.modified().ok(), hash: h.finalize().into() })
+    }
+}
+
+/// What the EXIF of the developed panorama is made from (kept so a save can record the final
+/// rendering in EXIF Software).
+#[derive(Clone, Debug, Default)]
+pub struct ExifSource {
+    pub make: String,
+    pub model: String,
+    pub info: PhotoInfo,
+}
+
+impl ExifSource {
+    /// The EXIF segment (APP1 payload) with `software` as EXIF Software.
+    pub fn segment(&self, software: &str) -> Vec<u8> {
+        exif::build_exif_for(&self.make, &self.model, software, &self.info)
+    }
 }
 
 /// Width of the quick preview panorama.
@@ -64,26 +191,60 @@ pub struct Developed {
     /// Full development (false = quick preview).
     pub full: bool,
     pub info: Provenance,
+    /// Whether the DNG's own color profile is usable (the Embedded profile).
+    pub embedded: Result<(), String>,
+    /// Identity of the DNG when it was read.
+    pub source: SourceId,
+    pub exif: ExifSource,
 }
 
 /// How a panorama was made.
 #[derive(Clone, Debug, Default)]
 pub struct Provenance {
     pub engine: String,
+    /// RawTherapee version alone ("5.13").
+    pub engine_version: String,
+    /// "Natural (x5-rt-1)".
     pub profile: String,
+    pub profile_id: &'static str,
+    pub profile_name: &'static str,
+    pub profile_revision: &'static str,
     /// Stitch geometry ID (`x5-72mp-1`, `dual-x5-1`, `dual-x2-1`).
     pub stitch: String,
     /// Camera model from the DNG.
     pub camera: String,
+    /// The validated camera layout.
+    pub layout: Option<&'static Layout>,
+    /// The X5 stitch choice used (kept when the profile changes).
+    pub stitch_choice: StitchChoice,
     pub leveled: bool,
+    /// Balanced baked into the pixels (command line only): "balanced-x5-v1 50%".
+    pub balanced: Option<String>,
     /// Seconds per stage: read, develop, stitch, encode.
     pub timings: Vec<(&'static str, f32)>,
 }
 
 impl Provenance {
     pub fn software(&self) -> String {
-        format!("Pano360 {} · {} · {} · stitch {}", env!("CARGO_PKG_VERSION"), self.engine, self.profile, self.stitch)
+        self.software_with(self.balanced.as_deref())
     }
+
+    /// EXIF Software text, with the Balanced table and amount if one was applied.
+    pub fn software_with(&self, balanced: Option<&str>) -> String {
+        let b = balanced.map(|b| format!(" · {b}")).unwrap_or_default();
+        format!("Pano360 {} · {} · {} · stitch {}{b}", env!("CARGO_PKG_VERSION"), self.engine, self.profile, self.stitch)
+    }
+
+    /// The Balanced table for this development, or why there is none.
+    pub fn balanced_table(&self) -> Result<balanced::Table, String> {
+        let layout = self.layout.ok_or("Balanced needs a developed DNG.")?;
+        balanced::select(layout.camera, layout.sensor, self.profile_id, self.profile_revision, &self.engine_version)
+    }
+}
+
+/// "balanced-x5-v1 50%" for provenance and reports.
+pub fn balanced_label(t: balanced::Table, amount: f32) -> String {
+    format!("{} {}%", t.id(), amount.round() as i32)
 }
 
 pub enum Msg {
@@ -157,12 +318,16 @@ pub fn cleanup_stale() -> usize {
 
 // ---- The job --------------------------------------------------------------------------------------
 
-/// What to make: the X5 geometry and an optional smaller output width (`None` = the camera's
-/// full panorama width).
+/// What to make: the X5 geometry, an optional smaller output width (`None` = the camera's full
+/// panorama width), whether to send the quick sensor preview first (not when the profile of an
+/// open panorama changes: the preview does not depend on the profile), and Balanced to bake into
+/// the result (command line only; the app applies it as a non-destructive edit).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Options {
     pub stitch: StitchChoice,
     pub width: Option<usize>,
+    pub preview: bool,
+    pub balanced: Option<(balanced::Table, f32)>,
 }
 
 /// Develop `dng` on a background thread. Messages arrive on `tx`; `repaint` is called after each.
@@ -181,31 +346,68 @@ fn cancelled(c: &AtomicBool) -> Result<(), String> {
     if c.load(Ordering::Relaxed) { Err("Cancelled.".into()) } else { Ok(()) }
 }
 
-fn run(path: &Path, engine: &Engine, profile: &Profile, opts: Options, cancel: &AtomicBool, send: &(dyn Fn(Msg) + Sync)) -> Result<Developed, String> {
+/// Develop on the calling thread (see `spawn`).
+pub fn run(path: &Path, engine: &Engine, profile: &Profile, opts: Options, cancel: &AtomicBool, send: &(dyn Fn(Msg) + Sync)) -> Result<Developed, String> {
     // 1. Read and check.
     send(Msg::Stage("Reading the DNG…".into(), None));
     let t = Instant::now();
+    let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
     let bytes = std::fs::read(path).map_err(|e| format!("Could not read the DNG: {e}"))?;
+    let source = SourceId::from_bytes(&bytes, modified);
     let dng = Dng::parse(&bytes)?;
     let layout = dng.layout;
+    profile.eligible(layout, &dng.embedded)?;
     let geo = Geometry::for_capture(layout, &bytes[bytes.len().saturating_sub(x5::TRAILER)..], opts.stitch)?;
     let mut info = Provenance {
         engine: format!("RawTherapee {}", engine.version),
+        engine_version: engine.version.clone(),
         profile: format!("{} ({})", profile.name, profile.revision),
+        profile_id: profile.id,
+        profile_name: profile.name,
+        profile_revision: profile.revision,
         stitch: geo.id().to_string(),
         camera: layout.camera.to_string(),
+        layout: Some(layout),
+        stitch_choice: opts.stitch,
         leveled: geo.leveled(),
         ..Default::default()
     };
+    // Balanced to bake in (command line): only for a validated combination.
+    let bake = match opts.balanced {
+        Some((t, a)) if a > 0.0 => {
+            let want = info.balanced_table()?;
+            if want != t {
+                return Err(format!("{} does not belong to this development (expected {}).", t.id(), want.id()));
+            }
+            info.balanced = Some(balanced_label(t, a));
+            Some((t, a.min(100.0)))
+        }
+        _ => None,
+    };
+    let exif_src = ExifSource { make: dng.make.clone(), model: dng.model.clone(), info: dng.info.clone() };
     info.timings.push(("read", t.elapsed().as_secs_f32()));
     cancelled(cancel)?;
 
-    // 2. Quick preview (same geometry as the final render).
-    send(Msg::Stage("Preparing a quick preview…".into(), None));
-    let (prgb, pw, ph) = x5::preview_source(&dng, &bytes, layout.preview_bin());
-    let pano = x5::stitch(&Source { rgb: &prgb, w: pw, h: ph }, 1.0, &geo, layout, PREVIEW_W, cancel, &|_| {}).ok_or("Cancelled.")?;
-    let jpeg = output_jpeg(&pano, PREVIEW_W, PREVIEW_W / 2, 90, &dng, &info)?;
-    send(Msg::Preview(Developed { rgb: pano, w: PREVIEW_W, h: PREVIEW_W / 2, jpeg, full: false, info: info.clone() }));
+    // 2. Quick preview (same geometry as the final render; never with Balanced, which belongs to
+    //    the developed result).
+    if opts.preview {
+        send(Msg::Stage("Preparing a quick preview…".into(), None));
+        let (prgb, pw, ph) = x5::preview_source(&dng, &bytes, layout.preview_bin());
+        let pano = x5::stitch(&Source { rgb: &prgb, w: pw, h: ph }, 1.0, &geo, layout, PREVIEW_W, cancel, &|_| {}).ok_or("Cancelled.")?;
+        let preview_info = Provenance { balanced: None, ..info.clone() };
+        let jpeg = output_jpeg(&pano, PREVIEW_W, PREVIEW_W / 2, 90, &exif_src, &preview_info)?;
+        send(Msg::Preview(Developed {
+            rgb: pano,
+            w: PREVIEW_W,
+            h: PREVIEW_W / 2,
+            jpeg,
+            full: false,
+            info: preview_info,
+            embedded: dng.embedded.clone(),
+            source: source.clone(),
+            exif: exif_src.clone(),
+        }));
+    }
     drop(bytes);
     cancelled(cancel)?;
 
@@ -227,17 +429,23 @@ fn run(path: &Path, engine: &Engine, profile: &Profile, opts: Options, cancel: &
     let t = Instant::now();
     send(Msg::Stage("Stitching the two lenses…".into(), Some(0.0)));
     let out_w = opts.width.unwrap_or(layout.out_w).clamp(512, layout.out_w) / 2 * 2;
-    let pano = x5::stitch(&Source { rgb: &rgb16, w, h }, 257.0, &geo, layout, out_w, cancel, &|f| send(Msg::Stage("Stitching the two lenses…".into(), Some(f)))).ok_or("Cancelled.")?;
+    let mut pano = x5::stitch(&Source { rgb: &rgb16, w, h }, 257.0, &geo, layout, out_w, cancel, &|f| send(Msg::Stage("Stitching the two lenses…".into(), Some(f)))).ok_or("Cancelled.")?;
     drop(rgb16);
     info.timings.push(("stitch", t.elapsed().as_secs_f32()));
     cancelled(cancel)?;
+    if let Some((t, a)) = bake {
+        let g = crate::grade::Grade { balanced_on: true, balanced_amount: a, balanced_table: Some(t), ..Default::default() };
+        if let Some(p) = g.prepare() {
+            p.apply_buffer(&mut pano);
+        }
+    }
 
     let t = Instant::now();
     send(Msg::Stage("Preparing the panorama…".into(), None));
-    let jpeg = output_jpeg(&pano, out_w, out_w / 2, OUTPUT_QUALITY, &dng, &info)?;
+    let jpeg = output_jpeg(&pano, out_w, out_w / 2, OUTPUT_QUALITY, &exif_src, &info)?;
     info.timings.push(("encode", t.elapsed().as_secs_f32()));
     drop(job);
-    Ok(Developed { rgb: pano, w: out_w, h: out_w / 2, jpeg, full: true, info })
+    Ok(Developed { rgb: pano, w: out_w, h: out_w / 2, jpeg, full: true, info, embedded: dng.embedded.clone(), source, exif: exif_src })
 }
 
 /// Run RawTherapee; returns the 16-bit TIFF it wrote.
@@ -398,11 +606,11 @@ pub fn read_tiff16(p: &Path) -> Result<(Vec<u16>, usize, usize), String> {
 }
 
 /// Encode the panorama with 360° tags and EXIF taken from the DNG.
-fn output_jpeg(rgb: &[u8], w: usize, h: usize, q: u8, dng: &Dng, info: &Provenance) -> Result<Vec<u8>, String> {
+fn output_jpeg(rgb: &[u8], w: usize, h: usize, q: u8, src: &ExifSource, info: &Provenance) -> Result<Vec<u8>, String> {
     let choice = EncodeChoice { same_as_original: false, quality: q, full_color: true };
     let buf = quality::encode(rgb, w, h, &choice, &SourceInfo::default())?;
     let mut j = Jpeg::parse(&buf)?;
-    let exif = exif::build_exif_for(&dng.make, &dng.model, &info.software(), &dng.info);
+    let exif = src.segment(&info.software());
     // EXIF goes right after a JFIF header, else first.
     let at = j.head.iter().position(|s| s.marker != 0xE0).unwrap_or(j.head.len());
     j.head.insert(at, Segment { marker: 0xE1, data: exif });
@@ -498,6 +706,85 @@ mod tests {
         std::fs::write(stale.join("lock"), b"").unwrap();
         cleanup_stale();
         assert!(!stale.exists());
+    }
+
+    #[test]
+    fn profiles_have_stable_ids_and_eligibility() {
+        let ids: Vec<&str> = PROFILES.iter().map(|p| p.id).collect();
+        assert_eq!(ids, ["natural", "embedded", "soft", "vivid"]);
+        assert_eq!(profile("Vivid").map(|p| p.name), Some("Vivid"));
+        assert!(profile("adaptive").is_none());
+        let ok: Result<(), String> = Ok(());
+        let no_map: Result<(), String> = Err("This DNG has no embedded hue/saturation map.".into());
+        for p in PROFILES {
+            // Everything on a validated X5 with a usable embedded profile.
+            assert_eq!(p.eligible(&x5::X5, &ok), Ok(()), "{}", p.id);
+        }
+        // Natural everywhere; Embedded only with the map; Soft and Vivid not on the ONE X2 yet.
+        assert_eq!(profile("natural").unwrap().eligible(&x5::ONE_X2, &no_map), Ok(()));
+        assert!(profile("embedded").unwrap().eligible(&x5::X5, &no_map).unwrap_err().contains("no embedded hue/saturation map"));
+        assert!(profile("embedded").unwrap().eligible(&x5::ONE_X2, &ok).unwrap_err().contains("X5 only"));
+        assert!(profile("embedded").unwrap().eligible(&x5::ONE_X2, &no_map).unwrap_err().contains("no embedded hue/saturation map"));
+        assert!(profile("soft").unwrap().eligible(&x5::ONE_X2, &ok).unwrap_err().contains("not been validated"));
+        assert!(profile("vivid").unwrap().eligible(&x5::ONE_X2, &ok).is_err());
+        // No fixed Kelvin values and every profile keeps the full sensor frame.
+        for p in PROFILES {
+            assert!(p.pp3.contains("Border=0"), "{}", p.id);
+            assert!(!p.pp3.contains("Temperature="), "{}", p.id);
+            assert!(p.pp3.contains("Setting=Camera"), "{}", p.id);
+        }
+        let emb = profile("embedded").unwrap().pp3;
+        assert!(emb.contains("InputProfile=(embedded)") && emb.contains("ApplyHueSatMap=true"));
+        // Embedded is Natural plus the color management lines.
+        let lines = |s: &str| s.lines().map(|l| l.trim_end().to_string()).filter(|l| !l.is_empty()).collect::<Vec<_>>();
+        let (n, e) = (lines(default_profile().pp3), lines(emb));
+        assert_eq!(&e[..n.len()], &n[..]);
+        assert_eq!(&e[n.len()..], ["[Color Management]", "InputProfile=(embedded)", "ApplyHueSatMap=true"]);
+        assert!(profile("vivid").unwrap().pp3.contains("Pastels=36"));
+        assert!(!profile("soft").unwrap().pp3.contains("[Vibrance]"));
+    }
+
+    #[test]
+    fn balanced_follows_the_development() {
+        let mut info = Provenance { engine_version: "5.13".into(), profile_id: "natural", profile_revision: "x5-rt-1", layout: Some(&x5::X5), ..Default::default() };
+        assert_eq!(info.balanced_table(), Ok(balanced::Table::X5V1));
+        info.layout = Some(&x5::ONE_X2);
+        assert_eq!(info.balanced_table(), Ok(balanced::Table::X2V1));
+        info.profile_id = "vivid";
+        assert!(info.balanced_table().is_err());
+        info.profile_id = "natural";
+        info.engine_version = "5.12".into();
+        assert!(info.balanced_table().is_err());
+        info.layout = None;
+        assert!(info.balanced_table().is_err());
+        assert_eq!(balanced_label(balanced::Table::X5V1, 49.6), "balanced-x5-v1 50%");
+        // The tables name exactly the validated layouts.
+        assert_eq!(balanced::Table::X5V1.camera(), (x5::X5.camera, x5::X5.sensor));
+        assert_eq!(balanced::Table::X2V1.camera(), (x5::ONE_X2.camera, x5::ONE_X2.sensor));
+        let p = Provenance { engine: "RawTherapee 5.13".into(), profile: "Natural (x5-rt-1)".into(), stitch: "x5-72mp-1".into(), ..Default::default() };
+        assert!(p.software_with(Some("balanced-x5-v1 50%")).ends_with("stitch x5-72mp-1 · balanced-x5-v1 50%"));
+        assert!(p.software().ends_with("stitch x5-72mp-1"));
+    }
+
+    #[test]
+    fn source_id_notices_changes() {
+        let dir = std::env::temp_dir().join(format!("pano360-srcid-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("a.dng");
+        let data: Vec<u8> = (0..300_000u32).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&p, &data).unwrap();
+        let a = SourceId::read(&p).unwrap();
+        let modified = std::fs::metadata(&p).unwrap().modified().ok();
+        assert_eq!(a, SourceId::from_bytes(&data, modified));
+        let mut changed = data.clone();
+        changed[10] ^= 1;
+        std::fs::write(&p, &changed).unwrap();
+        let b = SourceId::read(&p).unwrap();
+        std::fs::remove_file(&p).unwrap();
+        let gone = SourceId::read(&p);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_ne!(a.hash, b.hash);
+        assert!(gone.unwrap_err().contains("no longer available"));
     }
 
     #[test]

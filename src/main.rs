@@ -3,6 +3,7 @@
 
 mod app;
 mod auto;
+mod balanced;
 mod clip;
 mod demo;
 mod exif;
@@ -28,14 +29,21 @@ fn icon() -> egui::IconData {
     eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon-256.png")).unwrap_or_default()
 }
 
-/// `--develop <photo.dng> <out.jpg> [--engine <rawtherapee-cli.exe>] [--stitch classic|shared] [--width N] [--cancel-after S]`:
-/// develop and stitch without the window (for testing). The DNG is checked the same way as when it
-/// is dropped into the window. Writes `<out.jpg>.json` with the timings or the error.
+/// `--develop <photo.dng> <out.jpg> [--engine <rawtherapee-cli.exe>] [--profile natural|embedded|soft|vivid]
+/// [--balanced 0..100] [--stitch classic|shared] [--width N] [--cancel-after S]`: develop and stitch without the
+/// window (for testing and unattended use). The DNG is checked the same way as when it is dropped into the
+/// window. `--balanced` bakes the camera's Balanced table into the result (Natural only, default 0). Writes
+/// `<out.jpg>.json` with the timings or the error.
 fn develop_cli(args: &[std::ffi::OsString]) -> i32 {
     use std::sync::atomic::AtomicBool;
     let (Some(dng), Some(out)) = (args.first().map(PathBuf::from), args.get(1).map(PathBuf::from)) else {
-        eprintln!("usage: pano360 --develop <photo.dng> <out.jpg> [--engine <rawtherapee-cli.exe>] [--stitch classic|shared] [--width N]");
+        eprintln!("usage: pano360 --develop <photo.dng> <out.jpg> [--engine <rawtherapee-cli.exe>] [--profile natural|embedded|soft|vivid] [--balanced 0..100] [--stitch classic|shared] [--width N]");
         return 2;
+    };
+    let fail = |e: String| {
+        let report = serde_json::json!({ "ok": false, "error": e });
+        println!("{report}");
+        1
     };
     let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).and_then(|v| v.to_str());
     let stitch = match arg("--stitch").map(x5::StitchChoice::parse) {
@@ -46,17 +54,46 @@ fn develop_cli(args: &[std::ffi::OsString]) -> i32 {
             return 2;
         }
     };
-    // Unsupported files fail here, before any engine is looked at.
-    if let Err(e) = x5::quick_check(&dng) {
-        let report = serde_json::json!({ "ok": false, "error": e });
-        println!("{report}");
-        return 1;
+    let names = || rawjob::PROFILES.iter().map(|p| p.id).collect::<Vec<_>>().join(", ");
+    let profile = match arg("--profile") {
+        None => rawjob::default_profile(),
+        Some(id) => match rawjob::profile(id) {
+            Some(p) => p,
+            None => {
+                eprintln!("Unknown --profile \"{id}\". Choose one of: {}.", names());
+                return 2;
+            }
+        },
+    };
+    let amount: f32 = match arg("--balanced").map(|v| v.trim_end_matches('%').parse::<f32>()) {
+        None => 0.0,
+        Some(Ok(v)) if (0.0..=100.0).contains(&v) => v,
+        Some(_) => {
+            eprintln!("--balanced must be a number from 0 to 100.");
+            return 2;
+        }
+    };
+    // Unsupported files and profiles fail here, before any engine is looked at.
+    let inspection = match x5::inspect(&dng) {
+        Ok(i) => i,
+        Err(e) => return fail(e),
+    };
+    if let Err(e) = profile.eligible(inspection.layout, &inspection.embedded) {
+        return fail(format!("{e} Use --profile natural (available for every supported camera)."));
     }
     let engine = match args.iter().position(|a| a == "--engine").and_then(|i| args.get(i + 1)) {
         Some(p) => rawengine::probe(std::path::Path::new(p)).map(|version| rawengine::Engine { exe: PathBuf::from(p), version, managed: false }),
         None => rawengine::active().ok_or_else(|| "No RawTherapee engine is set up.".to_string()),
     };
     let width = arg("--width").and_then(|v| v.parse().ok());
+    // Balanced needs the validated camera, profile, revision and engine.
+    let table = match (&engine, amount > 0.0) {
+        (Ok(e), true) => match balanced::select(inspection.layout.camera, inspection.layout.sensor, profile.id, profile.revision, &e.version) {
+            Ok(t) => Some((t, amount)),
+            Err(err) => return fail(format!("--balanced {amount}: {err} Use --balanced 0 or --profile natural.")),
+        },
+        _ => None,
+    };
     let (tx, rx) = std::sync::mpsc::channel();
     let res = engine.and_then(|e| {
         let cancel = Arc::new(AtomicBool::new(false));
@@ -68,7 +105,7 @@ fn develop_cli(args: &[std::ffi::OsString]) -> i32 {
                 c.store(true, std::sync::atomic::Ordering::Relaxed);
             });
         }
-        rawjob::spawn(dng.clone(), e, rawjob::default_profile(), rawjob::Options { stitch, width }, cancel, tx, || {});
+        rawjob::spawn(dng.clone(), e, profile, rawjob::Options { stitch, width, preview: true, balanced: table }, cancel, tx, || {});
         let mut last = String::new();
         loop {
             match rx.recv() {
@@ -87,7 +124,9 @@ fn develop_cli(args: &[std::ffi::OsString]) -> i32 {
             let written = std::fs::write(&out, &d.jpeg).map_err(|e| e.to_string());
             serde_json::json!({
                 "ok": written.is_ok(), "error": written.err(), "output": out, "width": d.w, "height": d.h,
-                "engine": d.info.engine, "profile": d.info.profile, "stitch": d.info.stitch, "camera": d.info.camera, "leveled": d.info.leveled,
+                "engine": d.info.engine, "profile": d.info.profile, "profile_id": d.info.profile_id, "stitch": d.info.stitch, "camera": d.info.camera, "leveled": d.info.leveled,
+                "balanced": d.info.balanced, "balanced_table": table.map(|(t, _)| t.id()), "balanced_revision": table.map(|(t, _)| t.revision()), "balanced_amount": table.map(|(_, a)| a).unwrap_or(0.0),
+                "embedded_profile": d.embedded.as_ref().err().map(|e| e.as_str()).unwrap_or("usable"), "software": d.info.software(),
                 "seconds": d.info.timings.iter().map(|(k, v)| (k.to_string(), *v)).collect::<std::collections::BTreeMap<_, _>>(),
             })
         }

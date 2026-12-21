@@ -34,11 +34,67 @@ AsShotNeutral, ColorMatrix1, the capture time (EXIF, or the main directory's Dat
    the elapsed time and **Cancel**.
 3. When development finishes the full panorama replaces the preview and all editor features work as with a JPEG.
    The File card names the camera, the engine, the profile and the stitch geometry.
-4. The save bar says "Developed from RAW"; **Save as JPEG…** (also Ctrl+S) suggests `<name>-Natural.jpg` next to the
-   DNG. After saving, the saved JPEG is opened. The DNG is never modified.
+4. The **RAW development** card offers *Color rendering: Original / Balanced* and, folded, **Change RAW profile**
+   (see below).
+5. The save bar says "Developed from RAW"; **Save as JPEG…** (also Ctrl+S) suggests `<name>-<Profile>.jpg`
+   (`<name>-Natural-Balanced.jpg` with Balanced) next to the DNG. After saving, the saved JPEG is opened as a normal
+   photo and the File card says to open the DNG again to change the profile or Balanced. The DNG is never modified.
 
-There are no RAW sliders: the look is always **Natural**. Color tools in the side panel work on the developed image
-like on any JPEG.
+Every DNG opens with Natural and Original (Balanced off); the choice is per document and not remembered. Color tools
+in the side panel work on the developed image like on any JPEG.
+
+## Balanced and RAW profiles
+
+### Balanced (color rendering)
+
+A camera-specific hue correction for Natural developments, applied as the first, non-destructive step of the color
+grade (docs/GRADING.md). Tables: `balanced-x5-v1` (X5 11904 × 5952) and `balanced-x2-v1` (ONE X2 3040 × 6080), both
+33³ sRGB, measured for Natural `x5-rt-1` with RawTherapee 5.13 and embedded in the program. The table comes from the
+validated layout plus the actual profile ID, revision and engine version of the development (`balanced::select`);
+the shared `x5-rt-1` string or a file name is never enough, and one camera's table is never used for the other. Any
+other combination (another engine version, profile or revision, a quick preview) shows the reason and bypasses
+Balanced. Development, white balance, stitching and geometry are not touched; Balanced is not run on sensor data or
+on the quick preview.
+
+### Profiles
+
+| Profile | ID, revision | Offered for | What it is |
+| --- | --- | --- | --- |
+| Natural | `natural`, `x5-rt-1` | both cameras (default) | `assets/raw/x5-natural.pp3`, unchanged |
+| Embedded | `embedded`, `x5-rt-embedded-1` | X5 DNGs whose embedded profile checks out | Natural plus `InputProfile=(embedded)` and `ApplyHueSatMap=true` |
+| Soft | `soft`, `x5-rt-soft-1` | X5 | camera white balance and highlight recovery, no added curve, vibrance or local contrast |
+| Vivid | `vivid`, `x5-rt-vivid-1` | X5 | Natural with a steeper curve, Pastels 36, Saturated 7, local contrast 0.24; bright colors can look overdone |
+
+Soft and Vivid are not offered for the ONE X2 until they are validated there. There is no Adaptive profile (it needs
+a separate analysis pass) and no fixed color temperature.
+
+Embedded needs, in the DNG's main directory: a finite, invertible ColorMatrix1 that keeps a D65 white positive,
+CalibrationIlluminant1, ProfileHueSatMapDims with hue 1–360, saturation 2–64 and value 1–64 divisions and at most
+4 KB of data, and ProfileHueSatMapData1 of exactly that length with finite values (hue shift within ±180°,
+saturation and value scales 0–4). The X5 files carry dims (1, 2, 1) and six values ≈ (1.0, 0.93, 1.0, 1.0, 0.93, 1.0)
+with illuminant 21 (D65). ONE X2 files have no map, so Embedded is not offered there; the card says why.
+
+### Changing the profile of the open photo
+
+1. Unfold **Change RAW profile**, pick a profile (its one-line description shows), click **Develop with …**. Nothing
+   runs before that click.
+2. The original DNG is checked against the identity it had when it was developed (size, modification time, hash of
+   the first and last 64 KB). A changed or missing file stops here and the current panorama stays.
+3. The DNG is developed again with the same engine, the same stitch geometry (the X5 Settings choice of the open
+   photo, not a later change) and the same output size, without the quick preview (it does not depend on the
+   profile). The current panorama stays visible and editable; a card shows "Natural → Embedded", the stage, progress
+   and **Cancel**. Saving and exporting wait until it finishes or is cancelled.
+4. On success one swap replaces the base pixels, the JPEG bytes, the view texture and the provenance together. View,
+   lens, frame, Turn/Tilt/Roll, 360° tags, the grade, the look, Balanced and the undo history stay. Results for an
+   older request or another document are dropped. On failure, cancel, a changed file or opening another photo, the
+   current panorama and its edits stay; RawTherapee is stopped and its work folder removed.
+5. The previous development is kept (one slot): its pixels losslessly compressed (left-difference filter + deflate,
+   at most 192 MB; X5 about 80–120 MB) with its JPEG bytes, plus a comparison preview at most 6144 px wide.
+   **Switch back** restores it without a new run if the DNG, engine version, size and geometry still match;
+   otherwise it is developed again. **Compare** flips between the current and the previous development at the same
+   framing with the same edits; Balanced is off on both sides while comparing. Esc or **Done** ends it. The slot is
+   cleared when another photo opens. Undo entries never hold pixels.
+
 
 ## Pipeline
 
@@ -46,14 +102,13 @@ like on any JPEG.
 | --- | --- | --- |
 | Check | header, main directory and trailer only: model, sensor size, pixel format, calibration | `x5::quick_check` |
 | Preview | 2 × 2 color quads (ONE X2 unbinned, X5 binned 2 × 2: about 1500 px per lens), black per CFA position, scaled by the white level, color matrix ÷ as-shot white balance (X5: the study's daylight matrix with blue × 0.92; ONE X2: from ColorMatrix1), scale to the 98th percentile, tone `1.12·L/(0.73+L)`, stitched to 2048 wide with the final geometry | `x5::preview_source` |
-| Develop | `rawtherapee-cli -o out.tif -t -b16 -Y -p x5-natural.pp3 -c photo.dng` into a private work folder | `rawjob::develop` |
+| Develop | `rawtherapee-cli -o out.tif -t -b16 -Y -p <profile>.pp3 -c photo.dng` into a private work folder | `rawjob::develop` |
 | Read | 16-bit RGB TIFF; size, strip bounds and dimensions checked against the sensor before use | `rawjob::read_tiff16` |
 | Stitch | full resolution from the 16-bit data, both lenses, all cores; one rounding to 8 bits at the end | `x5::stitch` |
-| Output | JPEG quality 95, 4:4:4, GPano full-sphere XMP, EXIF (camera, date with offset, GPS, `Software` = Pano360 + engine + profile + stitch geometry) | `rawjob::output_jpeg`, `exif::build_exif_for` |
+| Output | JPEG quality 95, 4:4:4, GPano full-sphere XMP, EXIF (camera, date with offset, GPS, `Software` = Pano360 + engine + profile + stitch geometry, plus the Balanced table and amount when saved with it) | `rawjob::output_jpeg`, `exif::build_exif_for` |
 
-The profile `assets/raw/x5-natural.pp3` is a byte-identical copy of the study's `rtnatural.pp3` (profile set
-`x5-rt-1`) and is used for both cameras. Profiles live in `rawjob::PROFILES`, separate from the geometry, so Vivid
-or Adaptive can be added later without touching the engine or the stitcher.
+`assets/raw/x5-natural.pp3` is a byte-identical copy of the study's `rtnatural.pp3` (profile set `x5-rt-1`) and is
+used for both cameras. Profiles live in `rawjob::PROFILES`, separate from the geometry.
 
 ## Stitching
 
@@ -136,14 +191,23 @@ removed at the next start. Cancel stops RawTherapee immediately.
 ## Command line (for maintainers and tests)
 
 ```
-pano360.exe --develop photo.dng out.jpg [--engine rawtherapee-cli.exe] [--stitch classic|shared] [--width N] [--cancel-after S]
+pano360.exe --develop photo.dng out.jpg [--engine rawtherapee-cli.exe] [--profile natural|embedded|soft|vivid]
+            [--balanced 0..100] [--stitch classic|shared] [--width N] [--cancel-after S]
 pano360.exe --raw-engine status | install | use <rawtherapee-cli.exe> | rollback | off | clean
 ```
 
 `--develop` checks the DNG like the window does, then writes `out.jpg.json` with camera, engine, profile, stitch
-geometry, leveling and stage timings. The self-test runs an extra RAW step when `PANO360_SELFTEST_DNG` points to a
+geometry, leveling, the embedded-profile check, the Balanced table, revision and amount, EXIF Software and stage
+timings. An unknown profile or a `--balanced` value outside 0–100 exits with code 2 and the valid choices; a profile
+that is not offered for the file (for example Embedded or Soft on a ONE X2) or a nonzero `--balanced` without a
+validated table (another profile or engine version) is refused before anything runs. `--balanced` bakes Balanced
+into the output (default 0). The self-test runs an extra RAW step when `PANO360_SELFTEST_DNG` points to a
 supported DNG and an engine is set up (use `PANO360_DATA` to keep tests away from your own setup); it checks the
-camera's full panorama size, 360° tags, the camera model in EXIF, the unchanged DNG and the removed work folder.
+camera's full panorama size, 360° tags, the camera model in EXIF, the unchanged DNG and the removed work folder. It
+also checks Balanced (starts at 50 %, hold to compare, undo/redo, Neutral keeps it, a renamed copy of the table is
+not stacked, Discard all returns to Original) and, on an X5, a cancelled change to Vivid, a dropped change to Embedded
+(no work folder left), a change to Soft with the framing and edits kept and Balanced bypassed, the instant lossless
+return to Natural, and a save with Balanced 80 % applied exactly once and recorded in EXIF.
 
 Tests: `cargo test` covers both layouts, unsupported layouts, corrupt calibration and headers, the preview's CFA
 handling for both patterns, output sizes, preview/full-scale parity and the study's fixture rays (both lenses inside
@@ -178,6 +242,38 @@ the nadir edge of 243 shows the same smear as in the study.
 - Cancel after 5 s (X5 087): no output, no work folder, no RawTherapee process, DNG SHA-256 unchanged.
 - Download and install: 17 s, checksum and render test passed. Killing Pano360 during development also ended
   RawTherapee; the leftover work folder was removed at the next start.
+
+### Balanced and profiles (RawTherapee 5.13, full size)
+
+Percentages are shares of all pixels; "clipped" means a channel at 0 or 255; "new blue clip" counts pixels whose blue
+channel reaches 255 only with Balanced. Measured on the JPEGs written by `--develop`.
+
+| Frame | Change | Mean change | Clipped | Red channel 0 | New blue clip | Develop |
+| --- | --- | --- | --- | --- | --- | --- |
+| X5 102 | Balanced 100 % | 5.1 | 15.4 → 1.4 % | 14.4 → 0.01 % | 0.62 % | 15.5 s |
+| X5 102 | Embedded | 9.1 | 15.4 → 1.2 % | 14.4 → 0.04 % | 0.42 % | 19.9 s |
+| X5 102 | Soft / Vivid | 5.5 / 5.1 | 10.4 / 20.2 % | 10.3 / 18.4 % | 0.03 / 1.35 % | 14.6 / 16.0 s |
+| X5 103 | Balanced 100 % / Embedded | 4.5 / 8.9 | 14.1 → 4.1 / 4.0 % | 10.6 → 0.01 / 0.02 % | 1.3 / 1.3 % | 22.1 / 14.4 s |
+| X5 140 | Balanced 100 % | 2.2 | 0.44 → 0.47 % | 0.08 → 0.01 % | 0.17 % | 18.5 s |
+| X5 136 | Balanced 100 % | 2.1 | 0.44 → 0.35 % | 0.14 → 0.00 % | 0.11 % | 15.6 s |
+| X5 087 / 094 | Balanced 100 % | 5.6 / 5.8 | 25.9 → 3.8 / 25.7 → 4.4 % | 22.7 → 0.01 / 21.8 → 0.09 % | 1.4 / 1.4 % | 12.7 / 12.3 s |
+| ONE X2 243 / 522 | Balanced 100 % | 0.8 / 1.3 | 1.3 → 1.3 / 3.6 → 3.9 % | 0.04 / 0.00 % | 0.03 / 1.2 % | 3.1 / 3.1 s |
+
+Also rendered and reviewed: X5 083, 097 and 144 and ONE X2 420 and 580 at 50 %. Natural without Balanced is
+pixel-identical to 0.5.0 (X5 140, maximum difference 0). Balancing adds no time to the development itself: in the app
+it is part of the grade.
+
+Visual review at full resolution: Natural's cyan skies (whose red channel is 0 on 10–23 % of the frame) become a
+purer blue. The sky gradients stay smooth, with no visible banding even where the blue channel clips (087, 094, 103).
+At 100 % the bright sky on 087 leans towards violet-blue (094 and 103 show the same amount of new blue clipping), which is why 50 % is the starting point and the
+help text suggests lowering the amount. Cyan jeans on 102 become denim blue while the teal shirt stays teal, and grass
+turns slightly warmer. Embedded gives lighter, softer skies with similar hue changes. RawTherapee printed no warnings
+for Embedded on 102, and its output differs clearly from Natural (mean 9 levels), so the DNG's profile is really
+used. Grays: all 256 levels are unchanged by both tables (unit test); JPEG noise in the renders is ±10 levels.
+
+In-app self-test with Balanced and profile changes: X5 102 and 140 and ONE X2 243 pass (17 of 17 steps). The kept
+Natural development of 102 took 104 MB compressed. A profile change takes as long as opening the DNG (X5 12–20 s,
+ONE X2 3–4 s). Returning to the kept development needs no RawTherapee run.
 
 Not verified: a second camera body of either model, straight-line targets away from the seams, ONE X2 gravity
 leveling, matched exports from the camera maker's software for the ONE X2 frames, and use with the network

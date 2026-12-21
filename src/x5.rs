@@ -73,6 +73,7 @@ pub static X5: Layout = Layout {
 
 pub static LAYOUTS: [&Layout; 2] = [&ONE_X2, &X5];
 
+
 fn supported_list() -> String {
     LAYOUTS.iter().map(|l| format!("{} {} × {}", l.camera, l.sensor.0, l.sensor.1)).collect::<Vec<_>>().join(" and ")
 }
@@ -126,6 +127,8 @@ pub struct Dng {
     pub as_shot: [f32; 3],
     /// ColorMatrix1 (XYZ → camera), row by row.
     color_matrix: Option<[[f64; 3]; 3]>,
+    /// `Ok` when the DNG's own color profile can be used (see `Header::embedded_profile`).
+    pub embedded: Result<(), String>,
     pub make: String,
     pub model: String,
     /// Capture time and GPS (from the DNG's EXIF and GPS directories).
@@ -176,6 +179,8 @@ impl Tiff<'_> {
                         let (a, b) = (self.u32(o)? as i32 as f64, self.u32(o + 4)? as i32 as f64);
                         if b == 0.0 { return None } else { a / b }
                     }
+                    11 => f32::from_bits(self.u32(o)?) as f64,
+                    12 => f64::from_bits(u64::from_le_bytes(self.get(o, 8)?.try_into().ok()?)),
                     _ => return None,
                 })
             })
@@ -192,8 +197,8 @@ fn type_size(typ: u16) -> usize {
     match typ {
         1 | 2 | 6 | 7 => 1,
         3 | 8 => 2,
-        4 | 9 => 4,
-        5 | 10 => 8,
+        4 | 9 | 11 => 4,
+        5 | 10 | 12 => 8,
         _ => 0,
     }
 }
@@ -219,6 +224,13 @@ struct Header {
     white: Option<f64>,
     as_shot: Vec<f64>,
     color_matrix: Vec<f64>,
+    /// CalibrationIlluminant1, ProfileHueSatMapDims and ProfileHueSatMapData1 (the DNG's own
+    /// color profile, used by the Embedded RAW profile).
+    illuminant: Option<f64>,
+    hsm_dims: Vec<f64>,
+    hsm_data: Vec<f64>,
+    /// ProfileHueSatMapData1 count as written (to catch values the reader could not use).
+    hsm_count: usize,
     make: String,
     model: String,
     date: String,
@@ -257,6 +269,12 @@ impl Header {
                 50717 => hd.white = v().first().copied(),
                 50721 => hd.color_matrix = v(),
                 50728 => hd.as_shot = v(),
+                50778 => hd.illuminant = v().first().copied(),
+                50937 => hd.hsm_dims = v(),
+                50938 => {
+                    hd.hsm_data = v();
+                    hd.hsm_count = count as usize;
+                }
                 _ => {}
             }
         }
@@ -288,6 +306,58 @@ impl Header {
         }
         Ok(layout)
     }
+
+    /// Whether the DNG carries a usable color profile of its own: ColorMatrix1,
+    /// CalibrationIlluminant1 and a hue/saturation map with supported dimensions, a matching
+    /// length and bounded, finite values. `Err` holds a short reason for the interface.
+    fn embedded_profile(&self) -> Result<(), String> {
+        let m = &self.color_matrix;
+        if m.len() != 9 || m.iter().any(|v| !v.is_finite() || v.abs() > 16.0) {
+            return Err("This DNG has no usable color matrix.".into());
+        }
+        let det = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6]);
+        // The matrix maps XYZ to camera RGB: it must be invertible and keep a D65 white positive.
+        let d65 = [0.9505, 1.0, 1.089];
+        let white_ok = (0..3).all(|r| (0..3).map(|c| m[r * 3 + c] * d65[c]).sum::<f64>() > 0.0);
+        if det.abs() < 1e-4 || !white_ok {
+            return Err("This DNG's color matrix cannot be used.".into());
+        }
+        match self.illuminant {
+            Some(i) if (1.0..=24.0).contains(&i) || i == 255.0 => {}
+            _ => return Err("This DNG has no calibration illuminant for its color matrix.".into()),
+        }
+        if self.hsm_dims.is_empty() && self.hsm_data.is_empty() {
+            return Err("This DNG has no embedded hue/saturation map.".into());
+        }
+        let d = &self.hsm_dims;
+        let int = |v: f64| v.fract() == 0.0;
+        if d.len() != 3 || !d.iter().all(|&v| int(v)) || !(1.0..=360.0).contains(&d[0]) || !(2.0..=64.0).contains(&d[1]) || !(1.0..=64.0).contains(&d[2]) {
+            return Err("This DNG's hue/saturation map has unsupported dimensions.".into());
+        }
+        let n = (d[0] * d[1] * d[2]) as usize * 3;
+        // Larger maps are not read by the quick check (it skips values over 4 KB).
+        if n * 4 > 4096 {
+            return Err("This DNG's hue/saturation map is larger than Pano360 has been tested with.".into());
+        }
+        if self.hsm_count != n || self.hsm_data.len() != n {
+            return Err("This DNG's hue/saturation map has the wrong length.".into());
+        }
+        // Entries: hue shift in degrees, saturation scale, value scale.
+        let ok = self.hsm_data.chunks_exact(3).all(|e| {
+            e.iter().all(|v| v.is_finite()) && e[0].abs() <= 180.0 && (0.0..=4.0).contains(&e[1]) && (0.0..=4.0).contains(&e[2])
+        });
+        if !ok {
+            return Err("This DNG's hue/saturation map has values out of range.".into());
+        }
+        Ok(())
+    }
+}
+
+/// What the quick check found out about a DNG.
+pub struct Inspection {
+    pub layout: &'static Layout,
+    /// `Ok` when the DNG's own color profile can be used (the Embedded RAW profile).
+    pub embedded: Result<(), String>,
 }
 
 impl Dng {
@@ -341,7 +411,8 @@ impl Dng {
             let s = &hd.date;
             info.taken = Some(format!("{}-{}-{}T{}", &s[0..4], &s[5..7], &s[8..10], &s[11..19]));
         }
-        Ok(Dng { layout, width: w, height: h, raw_offset, cfa, black, white, as_shot, color_matrix, make: hd.make, model: hd.model, info })
+        let embedded = hd.embedded_profile();
+        Ok(Dng { layout, width: w, height: h, raw_offset, cfa, black, white, as_shot, color_matrix, embedded, make: hd.make, model: hd.model, info })
     }
 
     #[inline]
@@ -355,6 +426,11 @@ impl Dng {
 /// directory with the values it points to, and the trailer, never the sensor data. Returns the
 /// camera layout.
 pub fn quick_check(path: &std::path::Path) -> Result<&'static Layout, String> {
+    inspect(path).map(|i| i.layout)
+}
+
+/// `quick_check` that also reports whether the DNG's own color profile is usable.
+pub fn inspect(path: &std::path::Path) -> Result<Inspection, String> {
     use std::io::{Read, Seek, SeekFrom};
     let mut f = std::fs::File::open(path).map_err(|e| format!("Could not open the DNG: {e}"))?;
     let len = f.metadata().map_err(|e| e.to_string())?.len();
@@ -394,7 +470,7 @@ pub fn quick_check(path: &std::path::Path) -> Result<&'static Layout, String> {
     let tail = len.min(TRAILER as u64);
     let trailer = read_at(len - tail, tail)?;
     Geometry::for_capture(layout, &trailer, StitchChoice::Classic)?;
-    Ok(layout)
+    Ok(Inspection { layout, embedded: hd.embedded_profile() })
 }
 
 // ---- Calibration records ------------------------------------------------------------------------------
@@ -1315,6 +1391,13 @@ mod tests {
 
     /// Synthetic DNG: header, raw strip, then the main directory and its values (ONE X2 order).
     fn fake_dng(model: &str, w: u32, h: u32, cfa: [u8; 4], black: [u32; 4], white: u32, raw: Option<u16>) -> Vec<u8> {
+        fake_dng_with(model, w, h, cfa, black, white, raw, Vec::new())
+    }
+
+    type Entry = (u16, u16, u32, Vec<u8>);
+
+    #[allow(clippy::too_many_arguments)]
+    fn fake_dng_with(model: &str, w: u32, h: u32, cfa: [u8; 4], black: [u32; 4], white: u32, raw: Option<u16>, more: Vec<Entry>) -> Vec<u8> {
         let mut d = b"II*\0\0\0\0\0".to_vec();
         let raw_at = d.len() as u32;
         if let Some(v) = raw {
@@ -1342,6 +1425,7 @@ mod tests {
             (50717, 4, 1, white.to_le_bytes().to_vec()),
             (50728, 5, 3, rational(&[1, 1, 1])),
         ];
+        entries.extend(more);
         let ifd = d.len() as u32;
         d[4..8].copy_from_slice(&ifd.to_le_bytes());
         let extra_at = ifd + 2 + entries.len() as u32 * 12 + 4;
@@ -1414,6 +1498,79 @@ mod tests {
         assert!(garbage.is_err());
     }
 
+    /// ColorMatrix1, CalibrationIlluminant1 and the hue/saturation map as in the X5 files.
+    fn x5_profile_tags(dims: [u32; 3], data: &[f32], illuminant: Option<u16>, matrix: &[i32]) -> Vec<Entry> {
+        let srational: Vec<u8> = matrix.iter().flat_map(|v| [v.to_le_bytes(), 10000i32.to_le_bytes()].concat()).collect();
+        let mut v: Vec<Entry> = vec![
+            (50721, 10, matrix.len() as u32, srational),
+            (50937, 4, 3, dims.iter().flat_map(|d| d.to_le_bytes()).collect()),
+            (50938, 11, data.len() as u32, data.iter().flat_map(|f| f.to_le_bytes()).collect()),
+        ];
+        if let Some(i) = illuminant {
+            v.push((50778, 3, 1, i.to_le_bytes().to_vec()));
+        }
+        v
+    }
+
+    #[test]
+    fn embedded_profile_needs_valid_tags() {
+        const M: [i32; 9] = [7034, -804, -1014, -4420, 12564, 2058, -851, 1994, 5758];
+        let good = [1.0f32, 0.93, 1.0, 1.0, 0.93, 1.0];
+        let check = |tags: Vec<Entry>, full_parse: bool| -> (Result<(), String>, Result<(), String>) {
+            let tags_again = tags.clone();
+            let mut d = fake_dng_with("Insta360 X5", 11904, 5952, [1, 2, 0, 1], [4096; 4], 65472, None, tags);
+            // The full parser needs the pixel data (a zero strip of the right size, 140 MB): only
+            // for some cases.
+            let parsed = if full_parse {
+                let mut f = d.clone();
+                f.resize(f.len() + 11904 * 5952 * 2, 0);
+                Dng::parse(&f).map(|g| g.embedded).unwrap_or_else(|e| Err(format!("parse: {e}")))
+            } else {
+                Err("not parsed: skipped".into())
+            };
+            // The quick check reads only the header and the trailer, but the file must be as long
+            // as the pixel data says.
+            let len = d.len() as u64 + 11904 * 5952 * 2;
+            d.clear();
+            let dir = std::env::temp_dir().join(format!("pano360-emb-{}-{:?}", std::process::id(), std::thread::current().id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let p = dir.join("t.dng");
+            {
+                use std::io::{Seek, SeekFrom, Write};
+                let head = fake_dng_with("Insta360 X5", 11904, 5952, [1, 2, 0, 1], [4096; 4], 65472, None, tags_again.clone());
+                let mut f = std::fs::File::create(&p).unwrap();
+                f.write_all(&head).unwrap();
+                f.set_len(len).unwrap();
+                f.seek(SeekFrom::End(0)).unwrap();
+                f.write_all(&trailer(&[X5_CAL])).unwrap();
+            }
+            let quick = inspect(&p).map(|i| i.embedded).unwrap_or_else(|e| Err(format!("inspect: {e}")));
+            let _ = std::fs::remove_dir_all(&dir);
+            (parsed, quick)
+        };
+        // As in the X5 files: usable, and both readers agree.
+        let (a, b) = check(x5_profile_tags([1, 2, 1], &good, Some(21), &M), true);
+        assert_eq!(a, Ok(()));
+        assert_eq!(b, Ok(()));
+        // No map at all (like the ONE X2 files), missing illuminant, wrong length, odd dimensions,
+        // values out of range or not finite, and an unusable matrix.
+        let cases: Vec<(&str, Vec<Entry>)> = vec![
+            ("no embedded hue/saturation map", vec![(50721, 10, 9, M.iter().flat_map(|v| [v.to_le_bytes(), 10000i32.to_le_bytes()].concat()).collect()), (50778, 3, 1, 21u16.to_le_bytes().to_vec())]),
+            ("illuminant", x5_profile_tags([1, 2, 1], &good, None, &M)),
+            ("wrong length", x5_profile_tags([1, 2, 1], &good[..3], Some(21), &M)),
+            ("dimensions", x5_profile_tags([1, 1, 1], &good[..3], Some(21), &M)),
+            ("out of range", x5_profile_tags([1, 2, 1], &[1.0, 9.0, 1.0, 1.0, 0.93, 1.0], Some(21), &M)),
+            ("out of range", x5_profile_tags([1, 2, 1], &[f32::NAN, 0.93, 1.0, 1.0, 0.93, 1.0], Some(21), &M)),
+            ("cannot be used", x5_profile_tags([1, 2, 1], &good, Some(21), &[1, 2, 3, 2, 4, 6, 1, 1, 1])),
+            ("color matrix", x5_profile_tags([1, 2, 1], &good, Some(21), &M[..6])),
+        ];
+        for (i, (want, tags)) in cases.into_iter().enumerate() {
+            let (a, b) = check(tags, i == 0);
+            let (a, b) = (a.unwrap_err(), b.unwrap_err());
+            assert!(b.contains(want) && (i != 0 || a.contains(want)), "{want}: {a} / {b}");
+        }
+    }
+
     /// The preview must read each CFA layout correctly: a red scene stays red for GRBG and GBRG.
     #[test]
     fn preview_reads_both_cfa_patterns() {
@@ -1442,6 +1599,7 @@ mod tests {
                 white,
                 as_shot: [1.0; 3],
                 color_matrix: None,
+                embedded: Err(String::new()),
                 make: String::new(),
                 model: String::new(),
                 info: PhotoInfo::default(),

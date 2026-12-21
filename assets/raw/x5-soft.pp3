@@ -1,0 +1,11 @@
+[Exposure]
+Auto=true
+Clip=0.02
+HistogramMatching=false
+[HLRecovery]
+Enabled=true
+Method=Coloropp
+[White Balance]
+Setting=Camera
+[RAW Bayer]
+Border=0

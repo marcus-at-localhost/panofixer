@@ -11,6 +11,7 @@
 use rayon::prelude::*;
 use std::sync::Arc;
 
+use crate::balanced;
 use crate::lut::{self, Lut, LutId};
 
 /// User-facing settings. Every slider is −100…100 (Enhance 0…100); 0 means "no change".
@@ -33,6 +34,12 @@ pub struct Grade {
     pub look_on: bool,
     pub look: Option<LutId>,
     pub look_amount: f32,
+    /// Balanced (developed RAW panoramas only): Original (off) or Balanced, and its amount
+    /// 0…100. These are the user's choices; `balanced_table` comes from the document, so a base
+    /// without a validated table bypasses Balanced.
+    pub balanced_on: bool,
+    pub balanced_amount: f32,
+    pub balanced_table: Option<balanced::Table>,
 }
 
 impl Default for Grade {
@@ -54,6 +61,9 @@ impl Default for Grade {
             look_on: true,
             look: None,
             look_amount: 100.0,
+            balanced_on: false,
+            balanced_amount: balanced::DEFAULT_AMOUNT,
+            balanced_table: None,
         }
     }
 }
@@ -124,6 +134,8 @@ struct Params {
     tint: f32,
     /// Look table and its blend 0…1.
     look: Option<(LutId, f32)>,
+    /// Balanced table and its blend 0…1 (applied first, on the developed base).
+    balanced: Option<(balanced::Table, f32)>,
 }
 
 impl Params {
@@ -153,6 +165,7 @@ impl Grade {
                 temperature: unit(self.temperature),
                 tint: unit(self.tint),
                 look: None,
+                balanced: None,
             };
         }
         if self.enhance_on {
@@ -164,18 +177,54 @@ impl Grade {
                 p.look = self.look.map(|id| (id, a));
             }
         }
+        if let Some(t) = self.balanced_table.filter(|_| self.balanced_on) {
+            let a = unit(self.balanced_amount).max(0.0);
+            // Never apply the same table twice: a look with the Balanced table's contents
+            // (whatever its name) takes the place of Balanced.
+            let same_look = p.look.and_then(|(id, _)| lut::get(id)).map(|l| l.same_table(t.lut())).unwrap_or(false);
+            if a > 0.0 && !same_look {
+                p.balanced = Some((t, a));
+            }
+        }
         p
     }
 
-    /// Same Enhance and Adjust values, ignoring the Look (used to match presets).
+    /// Balanced changes the picture (chosen, amount above zero, the base has a table and no
+    /// identical look replaces it).
+    pub fn balanced_active(&self) -> bool {
+        self.params().balanced.is_some()
+    }
+
+    /// The same grade with Balanced bypassed (comparisons, ineligible bases).
+    pub fn without_balanced(&self) -> Grade {
+        Grade { balanced_table: None, ..*self }
+    }
+
+    /// Same Enhance and Adjust values, ignoring the Look and Balanced (used to match presets).
     pub fn same_sliders(&self, other: &Grade) -> bool {
-        let strip = |g: &Grade| Grade { look_on: true, look: None, look_amount: 100.0, ..*g };
+        let strip = |g: &Grade| Grade {
+            look_on: true,
+            look: None,
+            look_amount: 100.0,
+            balanced_on: false,
+            balanced_amount: 0.0,
+            balanced_table: None,
+            ..*g
+        };
         strip(self) == strip(other)
     }
 
-    /// Apply a preset's sliders, keeping the current Look.
+    /// Apply a preset's sliders, keeping the current Look and Balanced choice.
     pub fn with_sliders_of(&self, preset: &Grade) -> Grade {
-        Grade { look_on: self.look_on, look: self.look, look_amount: self.look_amount, ..*preset }
+        Grade {
+            look_on: self.look_on,
+            look: self.look,
+            look_amount: self.look_amount,
+            balanced_on: self.balanced_on,
+            balanced_amount: self.balanced_amount,
+            balanced_table: self.balanced_table,
+            ..*preset
+        }
     }
 
     /// True when the grade changes nothing (all zero, or the active groups bypassed).
@@ -290,7 +339,7 @@ fn lookup(t: &[f32], x: f32) -> f32 {
 
 /// A compiled grade. Apply per pixel (`apply`) or to whole RGB buffers (`apply_buffer`).
 ///
-/// Stages: Enhance (HSV value curve + saturation) → white balance and exposure (linear light) →
+/// Stages: Balanced (camera table blended with the developed base) → Enhance (HSV value curve + saturation) → white balance and exposure (linear light) →
 /// luma-additive tone (black point, shadows, highlights, contrast) → brightness per channel →
 /// saturation and vibrance about luma → gamut compression → 8-bit.
 pub struct Prepared {
@@ -310,6 +359,8 @@ pub struct Prepared {
     chroma: Option<Vec<f32>>,
     /// Look table and blend.
     look: Option<(Arc<Lut>, f32)>,
+    /// Balanced table and blend.
+    balanced: Option<(&'static Lut, f32)>,
 }
 
 impl Prepared {
@@ -347,7 +398,8 @@ impl Prepared {
                 .collect()
         });
         let look = p.look.and_then(|(id, a)| lut::get(id).map(|l| (l, a)));
-        Prepared { enh, tone, bright, dec, enc, gains, chroma, look }
+        let balanced = p.balanced.map(|(t, a)| (t.lut(), a));
+        Prepared { enh, tone, bright, dec, enc, gains, chroma, look, balanced }
     }
 
     #[inline]
@@ -381,6 +433,10 @@ impl Prepared {
     pub fn apply_rgb(&self, mut c: [f32; 3]) -> [f32; 3] {
         let luma = |c: &[f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
 
+        // 0. Balanced: mix(base, table(base), amount) on the developed, ungraded base.
+        if let Some((t, a)) = self.balanced {
+            c = balanced::mix(t, c, a).map(|v| v.clamp(0.0, 1.0));
+        }
         // 1. Enhance: curve on the brightest channel, colors scaled with it and saturated about it.
         if let Some((curve, k)) = &self.enh {
             let v = c[0].max(c[1]).max(c[2]);
@@ -655,6 +711,95 @@ mod tests {
         }
         let mean = sum / n as f64;
         assert!(mean < 0.5 && max < 6.0, "mean {mean:.2} max {max:.2} levels");
+    }
+
+    fn balanced(t: balanced::Table, amount: f32) -> Grade {
+        with(|g| {
+            g.balanced_on = true;
+            g.balanced_amount = amount;
+            g.balanced_table = Some(t);
+        })
+    }
+
+    #[test]
+    fn balanced_original_and_zero_are_identity() {
+        use balanced::Table;
+        // Original (off), zero amount, or no table for this base: nothing to do.
+        let mut g = balanced(Table::X5V1, 50.0);
+        assert!(!g.is_identity());
+        g.balanced_on = false;
+        assert!(g.is_identity() && g.prepare().is_none());
+        assert!(balanced(Table::X5V1, 0.0).is_identity());
+        assert!(balanced(Table::X5V1, 100.0).without_balanced().is_identity());
+        // The default amount is the conservative starting point.
+        assert_eq!(Grade::default().balanced_amount, 50.0);
+        assert!(!Grade::default().balanced_on);
+    }
+
+    #[test]
+    fn balanced_full_strength_equals_loading_the_table_alone() {
+        use balanced::Table;
+        for t in Table::ALL {
+            let b = balanced(t, 100.0).prepare().unwrap();
+            let id = lut::register(t.lut().clone());
+            let look = with(|g| g.look = Some(id)).prepare().unwrap();
+            for i in 0..4096u32 {
+                let px = [(i * 37 % 256) as u8, (i * 101 % 256) as u8, (i * 59 % 256) as u8];
+                let (a, c) = (b.apply(px), look.apply(px));
+                assert!(a.iter().zip(c).all(|(x, y)| x.abs_diff(y) <= 1), "{} {px:?}: {a:?} vs {c:?}", t.id());
+            }
+            // Grays stay exact at any amount.
+            for a in [50.0, 100.0] {
+                let p = balanced(t, a).prepare().unwrap();
+                for v in 0..=255u8 {
+                    assert_eq!(p.apply([v, v, v]), [v, v, v], "{} {a} gray {v}", t.id());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn balanced_runs_before_enhance_adjust_and_look() {
+        use balanced::Table;
+        let woodland = presets()[1].grade;
+        let both = Grade { balanced_on: true, balanced_amount: 50.0, balanced_table: Some(Table::X5V1), ..woodland }.prepare().unwrap();
+        let w = woodland.prepare().unwrap();
+        for px in [[121u8, 174, 183], [0, 160, 230], [100, 145, 61], [212, 138, 121]] {
+            let base = [px[0] as f32 / 255.0, px[1] as f32 / 255.0, px[2] as f32 / 255.0];
+            let pre = balanced::mix(Table::X5V1.lut(), base, 0.5);
+            let want = w.apply_rgb(pre);
+            let got = both.apply_rgb(base);
+            assert!((0..3).all(|c| (want[c] - got[c]).abs() < 1e-5), "{px:?}");
+        }
+        // Presets change only the adjustments and keep Balanced; matching ignores it.
+        let g = balanced(Table::X5V1, 70.0).with_sliders_of(&woodland);
+        assert!(g.balanced_on && g.balanced_amount == 70.0 && g.balanced_table == Some(Table::X5V1));
+        assert!(g.same_sliders(&woodland));
+        let n = g.with_sliders_of(&presets()[0].grade);
+        assert!(n.balanced_active() && n.same_sliders(&Grade::default()));
+        // Baked LUTs include Balanced.
+        let cube = lut::Lut::parse(&balanced(Table::X5V1, 100.0).prepare().unwrap().to_cube("b"), "b").unwrap();
+        let o = cube.apply([121.0 / 255.0, 174.0 / 255.0, 183.0 / 255.0]).map(|v| (v * 255.0).round() as i32);
+        assert!((o[0] - 128).abs() <= 1 && (o[1] - 172).abs() <= 1 && (o[2] - 186).abs() <= 1, "{o:?}");
+    }
+
+    #[test]
+    fn an_identical_look_never_applies_twice() {
+        use balanced::Table;
+        // The same contents under another name, loaded as a look.
+        let renamed = lut::Lut::parse(&lut::write_cube("renamed", 33, |c| Table::X2V1.lut().apply(c)), "x").unwrap();
+        assert!(renamed.same_table(&lut::Lut::parse(&lut::write_cube("other", 33, |c| Table::X2V1.lut().apply(c)), "y").unwrap()));
+        let id = lut::register(Table::X2V1.lut().clone());
+        let mut g = balanced(Table::X2V1, 100.0);
+        g.look = Some(id);
+        assert!(!g.balanced_active(), "the look replaces Balanced");
+        let once = with(|g| g.look = Some(id)).prepare().unwrap();
+        let p = g.prepare().unwrap();
+        assert_eq!(p.apply([0, 160, 230]), once.apply([0, 160, 230]));
+        // A different look keeps both.
+        let inv = lut::register(lut::Lut::parse(&lut::write_cube("inv", 9, |c| [1.0 - c[0], 1.0 - c[1], 1.0 - c[2]]), "x").unwrap());
+        g.look = Some(inv);
+        assert!(g.balanced_active());
     }
 
     /// `cargo test --release grade_8k -- --ignored --nocapture`

@@ -133,6 +133,11 @@ impl Lut {
         Ok(Lut { title, one_d, three_d })
     }
 
+    /// Same table contents (the title and file name do not count).
+    pub fn same_table(&self, other: &Lut) -> bool {
+        self.one_d == other.one_d && self.three_d == other.three_d
+    }
+
     /// Short description, e.g. "33³" or "1D 1024 + 33³".
     pub fn describe(&self) -> String {
         match (&self.one_d, &self.three_d) {

@@ -25,6 +25,8 @@ open = "5"
 ureq = { version = "2.12", default-features = false, features = ["json", "native-tls"] }
 # Extracting the optional RawTherapee engine (portable ZIP from the official release).
 zip = { version = "2", default-features = false, features = ["deflate"] }
+# Lossless compression of the one previous RAW development kept for comparing profiles.
+flate2 = "1"
 
 [target.'cfg(windows)'.dependencies]
 # Ends a running RawTherapee if Pano360 exits unexpectedly (Job Object, kill on close).

@@ -6,7 +6,7 @@ use crate::render::{self, Level, Pano, Placement};
 use crate::streetview::{self as sv, Account, Published};
 use crate::exif::{self, PhotoInfo};
 use crate::grade::{self, Grade};
-use crate::{clip, lut, rawengine, rawjob, svmark, x5};
+use crate::{balanced, clip, lut, rawengine, rawjob, svmark, x5};
 use crate::theme::{self, ACCENT, BAD, BG, BORDER, OK, TEXT, WARN, WEAK};
 use eframe::egui::{
     self, Align, Align2, Color32, ColorImage, CornerRadius, FontId, Key, Layout, Margin, Pos2, Rect, RichText, Sense,
@@ -67,6 +67,7 @@ impl Default for Settings {
 #[serde(default)]
 struct Folds {
     file: bool,
+    raw: bool,
     view: bool,
     meta: bool,
     start: bool,
@@ -77,7 +78,7 @@ struct Folds {
 
 impl Default for Folds {
     fn default() -> Self {
-        Folds { file: true, view: true, meta: true, start: true, recenter: true, color: true, streetview: true }
+        Folds { file: true, raw: true, view: true, meta: true, start: true, recenter: true, color: true, streetview: true }
     }
 }
 
@@ -251,6 +252,25 @@ struct RawDoc {
     /// Full development (false = quick preview while it runs).
     full: bool,
     info: rawjob::Provenance,
+    /// Whether the DNG's own color profile is usable (the Embedded profile).
+    embedded: Result<(), String>,
+    /// Identity of the DNG when it was developed.
+    source: rawjob::SourceId,
+    exif: rawjob::ExifSource,
+}
+
+impl RawDoc {
+    /// The Balanced table for this base, or why Balanced is not available.
+    fn balanced_table(&self) -> Result<balanced::Table, String> {
+        if !self.full {
+            return Err("Available when the full development is ready.".into());
+        }
+        self.info.balanced_table()
+    }
+
+    fn profile(&self) -> &'static rawjob::Profile {
+        rawjob::profile(self.info.profile_id).unwrap_or(rawjob::default_profile())
+    }
 }
 
 impl Doc {
@@ -316,6 +336,8 @@ enum Job {
 
 #[derive(Clone, Copy, PartialEq)]
 struct RenderKey {
+    /// Showing the previous RAW profile's comparison preview.
+    alt: bool,
     mode: Mode,
     w: usize,
     h: usize,
@@ -362,6 +384,26 @@ pub struct App {
     grade: Grade,
     /// "Hold to compare": show the ungraded picture while held.
     compare: bool,
+    /// "Hold to compare" for Balanced only (all other edits stay).
+    compare_balanced: bool,
+    /// Last Balanced amount above zero in this document (the first choice starts at 50 %).
+    balanced_last: f32,
+    /// "Change RAW profile" is unfolded, and the selection not developed yet.
+    profile_open: bool,
+    profile_pick: Option<&'static rawjob::Profile>,
+    /// Same-document RAW profile change in progress.
+    switch: Option<raw_ui::SwitchJob>,
+    /// The previous development of this document (one slot, for returning and comparing).
+    prev: Option<Arc<raw_ui::PrevBase>>,
+    /// Profile comparison: `None` off, `Some(true)` shows the previous development.
+    profile_compare: Option<bool>,
+    /// Identity of the open document across profile changes, and of switch requests.
+    doc_id: u64,
+    request_id: u64,
+    /// After saving a developed panorama: (saved JPEG, the DNG it came from).
+    developed_from: Option<(PathBuf, PathBuf)>,
+    /// Last engine lookup for the RAW card (time, result).
+    engine_seen: Option<(f64, Option<rawengine::Engine>)>,
     history: History,
     list: Vec<PathBuf>,
     texture: Option<TextureHandle>,
@@ -433,7 +475,7 @@ fn load(path: PathBuf) -> Result<Doc, String> {
 /// A document for a panorama developed from a RAW file (kept in memory until saved).
 fn doc_from_developed(dng: PathBuf, d: rawjob::Developed) -> Result<Doc, String> {
     let jpeg = Jpeg::parse(&d.jpeg)?;
-    let raw = RawDoc { full: d.full, info: d.info };
+    let raw = RawDoc { full: d.full, info: d.info, embedded: d.embedded, source: d.source, exif: d.exif };
     Ok(make_doc(dng, d.jpeg.len() as u64, jpeg, d.rgb, d.w as u32, d.h as u32, Some(raw)))
 }
 
@@ -564,6 +606,17 @@ impl App {
             meta: MetaChange::Keep,
             grade: Grade::default(),
             compare: false,
+            compare_balanced: false,
+            balanced_last: balanced::DEFAULT_AMOUNT,
+            profile_open: false,
+            profile_pick: None,
+            switch: None,
+            prev: None,
+            profile_compare: None,
+            doc_id: 0,
+            request_id: 0,
+            developed_from: None,
+            engine_seen: None,
             history: History::default(),
             list: Vec::new(),
             texture: None,
@@ -605,7 +658,23 @@ impl App {
 
     /// An effective color grade (bypassed or all-zero grades don't count).
     fn has_grade(&self) -> bool {
-        !self.grade.is_identity()
+        !self.effective_grade().is_identity()
+    }
+
+    /// The Balanced table of the current base (`None` for JPEGs, quick previews and bases
+    /// without a validated table: Balanced is then bypassed, the choice is kept).
+    fn doc_balanced_table(&self) -> Option<balanced::Table> {
+        self.doc.as_ref()?.raw.as_ref()?.balanced_table().ok()
+    }
+
+    /// The grade with Balanced resolved for the current base: what saves and exports apply.
+    fn effective_grade(&self) -> Grade {
+        Grade { balanced_table: self.doc_balanced_table(), ..self.grade }
+    }
+
+    /// Saving and exporting wait for a RAW profile change to finish or be cancelled.
+    fn can_write(&self) -> bool {
+        !self.busy() && self.switch.is_none() && self.doc.as_ref().map(|d| d.raw.as_ref().map(|r| r.full).unwrap_or(true)).unwrap_or(false)
     }
 
     /// Anything that changes pixels and needs re-encoding.
@@ -613,9 +682,16 @@ impl App {
         self.has_geometry_edit() || self.has_grade()
     }
 
-    /// The grade the views show (none while "hold to compare" is pressed).
+    /// The grade the views show: none while "hold to compare" is pressed; without Balanced while
+    /// its own compare button is held or RAW profiles are compared.
     fn view_grade(&self) -> Grade {
-        if self.compare { Grade::default() } else { self.grade }
+        if self.compare {
+            Grade::default()
+        } else if self.compare_balanced || self.profile_compare.is_some() {
+            self.effective_grade().without_balanced()
+        } else {
+            self.effective_grade()
+        }
     }
 
     fn dirty(&self) -> bool {
@@ -926,6 +1002,9 @@ impl App {
     }
 
     fn start_load(&mut self, ctx: &egui::Context, path: PathBuf) {
+        // Opening another photo (or the same one again) ends a pending RAW profile change; the
+        // current document stays until the new one is ready.
+        self.cancel_switch(true);
         if rawjob::is_dng(&path) {
             self.open_dng(ctx, path);
             return;
@@ -997,6 +1076,13 @@ impl App {
             self.toast(ctx, format!("{} Save the developed panorama as a JPEG – the DNG is never changed.", ic::WARNING_CIRCLE), true);
             return;
         }
+        if self.switch.is_some() {
+            self.after_save = None;
+            self.toast(ctx, format!("{} Wait for the RAW profile change to finish, or cancel it, before saving.", ic::WARNING_CIRCLE), true);
+            return;
+        }
+        // What is saved is what the view shows outside a comparison.
+        self.profile_compare = None;
         let turn = self.effective_turn();
         let Some(doc) = &self.doc else { return };
         let geometry = self.has_geometry_edit();
@@ -1023,12 +1109,21 @@ impl App {
             }
         }
         let same_file = target == doc.path;
+        let mut jpeg = doc.jpeg.clone();
+        let eff = self.effective_grade();
+        if let (Some(raw), Some(t)) = (&doc.raw, eff.balanced_table.filter(|_| eff.balanced_active())) {
+            // Record the Balanced table and amount in EXIF Software (applied once, here).
+            let software = raw.info.software_with(Some(&rawjob::balanced_label(t, eff.balanced_amount)));
+            if let Some(seg) = jpeg.head.iter_mut().find(|s| s.marker == 0xE1 && s.data.starts_with(b"Exif")) {
+                seg.data = raw.exif.segment(&software);
+            }
+        }
         let task = SaveTask {
-            jpeg: doc.jpeg.clone(),
+            jpeg,
             xmp: doc.xmp.clone(),
             pano: doc.pano.clone(),
             edit: geometry.then_some([turn, self.e_pitch, self.e_roll]),
-            grade: self.has_grade().then_some(self.grade),
+            grade: self.has_grade().then_some(self.effective_grade()),
             meta,
             target,
             backup: self.settings.keep_backup && same_file,
@@ -1049,7 +1144,13 @@ impl App {
     fn save_as(&mut self, ctx: &egui::Context) {
         let Some(doc) = &self.doc else { return };
         let stem = doc.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-        let name = if doc.raw.is_some() { format!("{stem}-{}.jpg", rawjob::default_profile().name) } else { format!("{stem}_360.jpg") };
+        let name = match &doc.raw {
+            Some(r) => {
+                let b = if self.effective_grade().balanced_active() { "-Balanced" } else { "" };
+                format!("{stem}-{}{b}.jpg", r.info.profile_name)
+            }
+            None => format!("{stem}_360.jpg"),
+        };
         let mut dlg = rfd::FileDialog::new().add_filter("JPEG image", &["jpg"]).set_file_name(name);
         if let Some(dir) = doc.path.parent() {
             dlg = dlg.set_directory(dir);
@@ -1100,13 +1201,18 @@ impl App {
 
     /// Render the current view at full quality and write it as a JPEG.
     fn start_flat_export(&mut self, ctx: &egui::Context, target: PathBuf, w: u32, h: u32) {
+        if self.switch.is_some() {
+            self.toast(ctx, format!("{} Wait for the RAW profile change to finish, or cancel it, before exporting.", ic::WARNING_CIRCLE), true);
+            return;
+        }
+        self.profile_compare = None;
         let Some(doc) = &self.doc else { return };
         let pano = doc.pano.clone();
         let src_jpeg = doc.jpeg.clone();
         let src_info = doc.src_info.clone();
         let m = render::mul(&self.edit_matrix(), &self.view_m());
         let (fov, dist) = (self.fov, self.dist);
-        let grade = self.grade;
+        let grade = self.effective_grade();
         let choice = EncodeChoice { same_as_original: false, quality: self.settings.export_quality, full_color: true };
         let (tx, rx) = channel();
         let c = ctx.clone();
@@ -1143,6 +1249,7 @@ impl App {
                             self.reset_view();
                         }
                         self.velocity = Vec2::ZERO;
+                        self.new_document();
                         self.doc = Some(doc);
                         self.doc_serial += 1;
                         self.load_error = None;
@@ -1166,6 +1273,9 @@ impl App {
                         let after = self.after_save.take();
                         if self.is_raw_doc() && is_jpeg(&path) {
                             // The developed panorama now exists as a file: continue with it.
+                            if let Some(dng) = self.doc.as_ref().map(|d| d.path.clone()) {
+                                self.developed_from = Some((path.clone(), dng));
+                            }
                             self.reset_edits();
                             match after {
                                 Some(a) => self.perform(ctx, a),
@@ -1255,7 +1365,7 @@ impl App {
         }
         if cmd && o {
             self.request(ctx, Action::OpenDialog);
-        } else if cmd && s && self.dirty() && !self.busy() {
+        } else if cmd && s && self.dirty() && self.can_write() {
             if self.is_raw_doc() {
                 self.save_as(ctx);
             } else if let Some(p) = self.doc.as_ref().map(|d| d.path.clone()) {
@@ -1265,7 +1375,7 @@ impl App {
             self.redo();
         } else if cmd && z && !self.busy() {
             self.undo();
-        } else if cmd && e && self.doc.is_some() && !self.busy() {
+        } else if cmd && e && self.doc.is_some() && self.can_write() {
             self.open_export_dialog();
         } else if !cmd && self.doc.is_some() {
             for (i, k) in [k1, k2, k3, k4].into_iter().enumerate() {
@@ -1500,9 +1610,14 @@ impl App {
                 if self.e_pitch.abs() > 1e-3 || self.e_roll.abs() > 1e-3 {
                     changes.push("level");
                 }
-                if self.has_grade() {
+                let eff = self.effective_grade();
+                if eff.balanced_active() {
+                    changes.push("Balanced");
+                }
+                if !eff.without_balanced().is_identity() {
                     changes.push("color");
                 }
+                let can_write = self.can_write();
 
                 // Which of the two save modes applies.
                 let raw = self.is_raw_doc();
@@ -1557,9 +1672,11 @@ impl App {
                 }
                 let full = ui.available_width();
                 if self.is_raw_doc() {
-                    let ready = self.doc.as_ref().and_then(|d| d.raw.as_ref()).map(|r| r.full).unwrap_or(false);
                     let label = format!("{}  Save as JPEG…", ic::FLOPPY_DISK);
-                    if theme::primary(ui, ready && !busy, label, full)
+                    if self.switch.is_some() {
+                        theme::hint(ui, "Saving is available again when the RAW profile change finishes or is cancelled.");
+                    }
+                    if theme::primary(ui, can_write, label, full)
                         .on_hover_text("Write the developed panorama (with your edits) as a new JPEG next to the DNG (Ctrl+S)")
                         .clicked()
                     {
@@ -1574,7 +1691,7 @@ impl App {
                 } else {
                     (format!("{}  Save – metadata only", ic::FLOPPY_DISK), "Write only the tags into this file, image untouched (Ctrl+S)")
                 };
-                if theme::primary(ui, dirty && !busy, label, full).on_hover_text(tip).clicked() {
+                if theme::primary(ui, dirty && can_write, label, full).on_hover_text(tip).clicked() {
                     if let Some(p) = self.doc.as_ref().map(|d| d.path.clone()) {
                         self.start_save(&ctx, p);
                     }
@@ -1591,7 +1708,12 @@ impl App {
                 });
             });
 
-        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        let mut panel = egui::ScrollArea::vertical().auto_shrink([false, false]);
+        if self.auto.is_some() {
+            // Screenshots and self-tests start at the top, whatever the last session scrolled to.
+            panel = panel.vertical_scroll_offset(0.0);
+        }
+        panel.show(ui, |ui| {
             egui::Frame::new().inner_margin(Margin { left: 12, right: 12, top: 12, bottom: 8 }).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 8.0;
 
@@ -1618,11 +1740,20 @@ impl App {
                                 .on_hover_text("Not 2:1 – treated as a partial panorama (top and bottom missing).");
                         }
                     });
+                    let eff = self.effective_grade();
+                    let bal = eff.balanced_table.filter(|_| eff.balanced_active()).map(|t| rawjob::balanced_label(t, eff.balanced_amount));
                     if let Some(raw) = self.doc.as_ref().and_then(|d| d.raw.as_ref()) {
-                        App::raw_info(ui, raw);
+                        App::raw_info(ui, raw, bal);
+                    } else if let Some((jpg, dng)) = &self.developed_from {
+                        if self.doc.as_ref().map(|d| &d.path == jpg).unwrap_or(false) {
+                            theme::hint(ui, &format!("{} Developed from {}. To change the RAW profile or Balanced, open the DNG again.", ic::APERTURE, file_name(dng)));
+                        }
                     }
                 });
                 self.settings.folds.file = open;
+                if self.is_raw_doc() {
+                    self.raw_card(ui);
+                }
 
                 self.view_card(ui);
                 self.metadata_card(ui, status, &problems, found_any);
@@ -2436,7 +2567,8 @@ impl App {
                 theme::hint(ui, "Non-destructive until you save. Pano360's own approximate scales – not a copy of any other editor's processing.");
                 ui.horizontal_wrapped(|ui| {
                     ui.spacing_mut().item_spacing.x = 6.0;
-                    ui.label(RichText::new("Preset").size(12.5).color(WEAK));
+                    ui.label(RichText::new("Adjustments").size(12.5).color(WEAK))
+                        .on_hover_text("Starting points for Enhance and Adjust. They keep the look and Balanced.");
                     for p in grade::presets() {
                         let on = self.grade.same_sliders(&p.grade);
                         if ui.selectable_label(on, RichText::new(p.name).size(12.5)).on_hover_text(p.tip).clicked() {
@@ -2554,6 +2686,7 @@ impl App {
         }
         let Some(p) = dlg.pick_file() else { return };
         match self.load_lut_file(&p) {
+            Ok(name) if name.contains("Balanced is now on") => self.toast(ctx, name, false),
             Ok(name) => self.toast(ctx, format!("Look loaded: {name}"), false),
             Err(e) => self.toast(ctx, format!("Could not load {}: {e}", p.display()), true),
         }
@@ -2564,6 +2697,15 @@ impl App {
         let stem = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let l = lut::Lut::parse(&text, &stem)?;
         let name = format!("{} ({})", l.title, l.describe());
+        // The built-in Balanced table of this camera (under any name) is not stacked as a look:
+        // it switches Balanced on at full strength instead, and the look slot stays as it was.
+        if let Some(t) = balanced::Table::matching(&l) {
+            if self.doc_balanced_table() == Some(t) {
+                self.grade.balanced_on = true;
+                self.grade.balanced_amount = 100.0;
+                return Ok(format!("{name} is this camera's Balanced table: Balanced is now on at 100 % instead of a second copy as a look."));
+            }
+        }
         self.grade.look = Some(lut::register(l));
         self.grade.look_on = true;
         self.grade.look_amount = 100.0;
@@ -2572,7 +2714,7 @@ impl App {
 
     /// Save the current grade as a `.cube` file.
     fn save_lut(&mut self, ctx: &egui::Context) {
-        let Some(prep) = self.grade.prepare() else { return };
+        let Some(prep) = self.effective_grade().prepare() else { return };
         let stem = self.doc.as_ref().and_then(|d| d.path.file_stem()).map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "pano360".into());
         let mut dlg = rfd::FileDialog::new().add_filter("3D LUT", &["cube"]).set_file_name(format!("{stem}_grade.cube"));
         if let Some(d) = self.lut_dir() {
@@ -2710,7 +2852,9 @@ impl App {
         let now = ctx.input(|i| i.time);
         let dt = ctx.input(|i| i.stable_dt).min(0.05);
 
-        if let Some(pano) = self.doc.as_ref().map(|d| d.pano.clone()) {
+        let alt = self.profile_compare == Some(true) && self.prev.is_some();
+        let shown = if alt { self.prev.as_ref().map(|p| p.preview.clone()) } else { self.doc.as_ref().map(|d| d.pano.clone()) };
+        if let Some(pano) = shown {
             let ppp = ctx.pixels_per_point();
             match self.mode {
                 Mode::Sphere => {
@@ -2767,6 +2911,7 @@ impl App {
                     let pw = ((frame.width() * ppp * scale) as usize).clamp(16, 3200);
                     let ph = ((frame.height() * ppp * scale) as usize).clamp(16, 2000);
                     let key = RenderKey {
+                        alt,
                         mode: Mode::Sphere,
                         w: pw,
                         h: ph,
@@ -2827,6 +2972,7 @@ impl App {
                     let pw = ((iw * ppp * scale) as usize).clamp(16, 4096);
                     let ph = (pw / 2).max(8);
                     let key = RenderKey {
+                        alt,
                         mode: Mode::Flat,
                         w: pw,
                         h: ph,
@@ -2867,6 +3013,12 @@ impl App {
 
         if self.develop.is_some() {
             self.develop_card(ui, rect);
+        }
+        if self.switch.is_some() {
+            self.switch_card(ui, rect);
+        }
+        if alt {
+            self.compare_banner(ui, rect);
         }
         // Busy overlay with a spinning arc.
         if self.job.is_some() {
@@ -4025,10 +4177,8 @@ impl App {
                         a.record("raw dng", false, format!("no developed panorama: {}", self.load_error.clone().unwrap_or_default()));
                         a.finished = true;
                     } else {
-                        let _ = std::fs::create_dir_all(&work);
-                        self.last_save = None;
-                        self.start_save(ctx, work.join("selftest-raw-natural.jpg"));
-                        a.next_phase();
+                        a.phase = 22;
+                        a.phase_frame = 0;
                     }
                 }
             }
@@ -4065,11 +4215,37 @@ impl App {
                             if !saw_preview {
                                 return Err("no quick preview was shown during development".into());
                             }
+                            // Balanced 80 % is recorded in EXIF Software and applied exactly once.
+                            let table = rawjob::Provenance { engine_version: rawengine::active().map(|e| e.version).unwrap_or_default(), profile_id: "natural", profile_revision: "x5-rt-1", layout: Some(layout), ..Default::default() }.balanced_table();
+                            if let Ok(t) = table {
+                                let label = rawjob::balanced_label(t, 80.0);
+                                let exif = j.head.iter().find(|s| s.marker == 0xE1 && s.data.starts_with(b"Exif")).map(|s| s.data.clone()).unwrap_or_default();
+                                if !exif.windows(label.len()).any(|w| w == label.as_bytes()) {
+                                    return Err(format!("EXIF Software lacks \"{label}\""));
+                                }
+                                let want = std::mem::take(&mut a.raw_expected);
+                                let got = img.to_rgb8().into_raw();
+                                let mean = if want.len() == got.len() && !got.is_empty() {
+                                    want.iter().zip(&got).map(|(x, y)| x.abs_diff(*y) as u64).sum::<u64>() as f64 / got.len() as f64
+                                } else {
+                                    f64::MAX
+                                };
+                                if mean > 1.5 {
+                                    return Err(format!("saved pixels differ from Natural + Balanced 80 % applied once (mean {mean:.2} levels)"));
+                                }
+                                a.raw_notes.push(format!("saved with {label} applied once (mean difference {mean:.2} levels after JPEG)"));
+                            }
+                            let reopened = self.doc.as_ref().map(|d| d.raw.is_none() && d.path == out).unwrap_or(false);
+                            let hint = matches!(&self.developed_from, Some((j, d)) if j == &out && d == &dng);
+                            if !reopened || !hint {
+                                return Err("after saving, the JPEG did not open as a normal photo with the reopen-the-DNG hint".into());
+                            }
                             Ok(format!(
-                                "{} developed (quick preview first), saved as {} × {} JPEG with 360° tags and camera EXIF; DNG unchanged, work folder removed",
+                                "{} developed (quick preview first), saved as {} × {} JPEG with 360° tags and camera EXIF; DNG unchanged, work folder removed; {}",
                                 file_name(&dng),
                                 img.width(),
-                                img.height()
+                                img.height(),
+                                a.raw_notes.join("; ")
                             ))
                         })(),
                         Some(Err(e)) => Err(e),
@@ -4079,6 +4255,7 @@ impl App {
                     a.finished = true;
                 }
             }
+            22..=27 => self.self_test_raw_profiles(ctx, a),
             _ => a.finished = true,
         }
     }
@@ -4122,6 +4299,7 @@ impl eframe::App for App {
         self.hud = HudSeen::default();
         self.poll_job(&ctx);
         self.poll_develop(&ctx);
+        self.poll_switch(&ctx);
         self.poll_install(&ctx);
         self.sv_poll(&ctx);
         self.track_history(&ctx);

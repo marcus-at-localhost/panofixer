@@ -2,6 +2,32 @@
 
 ## Unreleased
 
+### Added
+
+- **Balanced color rendering for developed DNGs**: a new **RAW development** card (visible even with Color folded)
+  offers *Color rendering: Original / Balanced* for Natural developments. Balanced applies a measured hue correction for
+  the camera (separate tables for the X5 and the ONE X2, `balanced-x5-v1` and `balanced-x2-v1`) instantly at the
+  current framing. It starts at 50 %, keeps your last amount, has a one-click 100 %, **Hold to compare** (bypasses only
+  Balanced) and full undo/redo. Grays never change. Original is pixel-identical to before. Saves, flat exports and
+  **Save as .cube…** include it exactly once, and EXIF Software records the table and amount.
+- **Change RAW profile** in the same card: **Natural** (default), **Embedded** (the DNG's own color profile, X5 files
+  whose embedded profile checks out), **Soft** and **Vivid** (X5). The open photo is developed again with an explicit
+  click. The current panorama stays visible and editable while it runs, with progress and Cancel. Framing, edits,
+  look and history are kept. The previous development is kept losslessly, so **Switch back** is instant and
+  **Compare** shows both at the same framing with Balanced off on both sides. The suggested file name follows the
+  profile (`<name>-Embedded.jpg`, `<name>-Natural-Balanced.jpg`).
+- Loading a copy of the camera's Balanced table as a look (even renamed) turns Balanced on at 100 % instead of
+  applying it twice.
+- After saving a developed panorama, the File card says which DNG to open again to change its profile or Balanced.
+- Command line: `--develop … --profile natural|embedded|soft|vivid --balanced 0..100`, with clear errors for
+  unsupported combinations and the table, amount and profile in the report.
+
+### Changed
+
+- The color preset row is now labeled **Adjustments** (Neutral, Woodland backlight). Neutral resets only the
+  adjustments and keeps Balanced and the look. **Discard all** returns to the photo as opened (Original, no
+  adjustments).
+
 ## [0.5.0] - 2026-12-21
 
 ### Added

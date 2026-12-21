@@ -79,7 +79,8 @@ and tiny planets, and publishes panoramas with a GPS position to Google Street V
 
 ## Color grading
 
-The **Color** section grades the photo without touching the original until you save: presets, a one-slider
+The **Color** section grades the photo without touching the original until you save: **Adjustments** presets
+(Neutral resets only the sliders), a one-slider
 **Enhance**, and **Adjust** sliders (Exposure, Highlights, Shadows, Contrast, Brightness, Black point, Saturation,
 Vibrance, Temperature, Tint). Each group has an on/off switch and a reset; double-click a slider to reset it;
 press and hold **Hold to compare** to see the original. The grade shows in both views, in flat exports and in saves
@@ -95,7 +96,26 @@ available yet. Details, processing order and a calibration tool:
 Drop an original ONE X2 or X5 `.dng` into the window and Pano360 develops and stitches it into a full panorama
 (ONE X2 6080 × 3040, X5 11904 × 5952). A quick preview appears within a second, the full image a few seconds
 (ONE X2) or about 20 seconds (X5) later, then every editor feature works as with a JPEG. **Save as JPEG…** writes
-`<name>-Natural.jpg` with 360° tags and the camera's date and GPS; the DNG is never changed.
+`<name>-Natural.jpg` (or `-Natural-Balanced`, `-Embedded`, …) with 360° tags and the camera's date and GPS; the DNG is
+never changed.
+
+The **RAW development** card (under the file name, visible even with Color folded) has two controls:
+
+- **Color rendering: Original / Balanced.** If a Natural panorama looks too cyan or its greens look odd, choose
+  **Balanced**: a hue correction measured for your camera (X5 and ONE X2 each have their own table) is applied at once,
+  at the same framing. It starts at 50 %; drag **Amount** up to 100 % (one click) or down if blues look too strong.
+  **Hold to compare** shows the picture without Balanced, all other edits stay. Grays never change, Original is the
+  untouched development, and undo/redo, saves, flat exports and **Save as .cube…** include it exactly once.
+- **Change RAW profile** develops the same DNG again: **Natural** (default), **Embedded** (the color profile stored in
+  X5 DNGs, offered only when it checks out), **Soft** (camera white balance, less contrast and color) and **Vivid**
+  (stronger color and contrast; bright colors can look overdone). Soft, Vivid and Embedded are X5-only for now. Pick
+  one and click **Develop with …**: the current panorama stays visible and editable, with progress and Cancel. Your
+  framing, edits, look and history are kept. The previous development is kept, so **Switch back** is instant and
+  **Compare** flips between both at the same framing (Balanced is off on both sides while comparing). Balanced belongs
+  to Natural and comes back when you return to it.
+
+Every DNG opens with Natural and Original. After saving, the saved JPEG opens as a normal photo; open the DNG again
+to change its profile or Balanced.
 
 | Camera | RAW frame | Panorama | Horizon |
 | --- | --- | --- | --- |
@@ -108,7 +128,7 @@ and size, before anything is downloaded.
 Developing uses [RawTherapee](https://rawtherapee.com) (free, open source, GPL-3.0), which is not included. The first
 DNG asks once: **Download & enable** fetches the tested version from the official release and checks its SHA-256
 checksum (no admin rights), or point Pano360 to an existing installation. Everything runs on your PC; JPEG users never
-need it. The look is RawTherapee "Natural" with no extra sliders. Stitching is Pano360's own, not the camera maker's:
+need it. Stitching is Pano360's own, not the camera maker's:
 ONE X2 photos use a shared lens model fitted on overlap matches; X5 photos use the tested classic geometry by
 default, and **Settings → X5 stitching → Shared model** switches to the experimental shared one (tighter seams in
 most test scenes, worse in one). Settings (gear icon) also shows the engine and lets you switch back or remove it.
@@ -216,6 +236,9 @@ show it too (GNU toolchain only; with MSVC the window icon still works).
 
 - JPEG panoramas, plus Insta360 ONE X2 (3040 × 6080) and X5 (11904 × 5952) DNG files when RawTherapee is set up.
   Other RAW cameras and modes are not supported. ONE X2 RAW panoramas are not leveled automatically.
+- Balanced was measured for Natural with RawTherapee 5.13 on study photos of one X5 and one ONE X2. With another
+  engine version or profile it is not offered. It can push some bright blues too far and clip a few saturated
+  colors at 100 %; lower the amount if so. Soft, Vivid and Embedded are not offered for the ONE X2 yet.
 - After Tilt or Roll, the embedded EXIF thumbnail can still show the old framing.
 - Tilt/Roll need a full 360 × 180° image. Partial panoramas can be viewed and tagged, and turned when they cover
   the full 360° horizontally.

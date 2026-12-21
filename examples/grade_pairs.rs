@@ -10,6 +10,9 @@
 //!       spatial (surround-dependent) processing. With --preset N it also grades `neutral.jpg`
 //!       with Pano360 preset N (see src/grade.rs `presets()`) and reports the residual.
 
+#[path = "../src/balanced.rs"]
+#[allow(dead_code)]
+mod balanced;
 #[path = "../src/grade.rs"]
 #[allow(dead_code)]
 mod grade;

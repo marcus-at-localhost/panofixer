@@ -520,10 +520,10 @@
    "source": "assets/raw/engines.json"
   },
   {
-   "name": "RAW look",
+   "name": "RAW profiles",
    "group": "raw",
-   "value": "Natural (x5-natural.pp3, profile set x5-rt-1), both cameras",
-   "source": "src/rawjob.rs PROFILES"
+   "value": "Natural (x5-natural.pp3, x5-rt-1, default, both cameras); Embedded (x5-rt-embedded-1, X5 with a valid embedded hue/saturation map); Soft (x5-rt-soft-1, X5); Vivid (x5-rt-vivid-1, X5)",
+   "source": "src/rawjob.rs PROFILES, Profile::eligible"
   },
   {
    "name": "RAW quick preview width",
@@ -590,6 +590,37 @@
    "group": "raw",
    "value": "X5 from gravity records; ONE X2 none (manual)",
    "source": "src/x5.rs Geometry::for_capture"
+  },
+  {
+   "name": "Balanced tables",
+   "group": "raw",
+   "value": "balanced-x5-v1 (X5 11904 x 5952), balanced-x2-v1 (ONE X2 3040 x 6080); 33^3 sRGB, tetrahedral; Natural x5-rt-1 with RawTherapee 5.13 only",
+   "source": "src/balanced.rs, assets/raw/looks/*.cube"
+  },
+  {
+   "name": "Balanced amount",
+   "group": "raw",
+   "value": "0-100, first choice 50, last nonzero amount kept per document",
+   "unit": "%",
+   "source": "src/balanced.rs DEFAULT_AMOUNT, App::set_balanced"
+  },
+  {
+   "name": "Balanced position in the grade",
+   "group": "color",
+   "value": "first: mix(base, table(base), amount/100), then Enhance, Adjust, Look",
+   "source": "src/grade.rs Prepared::apply_rgb"
+  },
+  {
+   "name": "Kept previous RAW development",
+   "group": "raw",
+   "value": "one, lossless (left-difference + deflate, at most 192 MB) plus a comparison preview at most 6144 px wide",
+   "source": "src/app/raw_ui.rs PREV_MAX_BYTES, PREV_PREVIEW_W"
+  },
+  {
+   "name": "Embedded profile checks",
+   "group": "raw",
+   "value": "ColorMatrix1 usable, CalibrationIlluminant1, ProfileHueSatMapDims hue 1-360 / sat 2-64 / val 1-64, matching length, hue shift within 180 deg, scales 0-4",
+   "source": "src/x5.rs Header::embedded_profile"
   }
  ]
 }

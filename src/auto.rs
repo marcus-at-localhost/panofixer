@@ -49,6 +49,11 @@ pub struct Auto {
     pub work_dir: PathBuf,
     /// Optional RAW check (`PANO360_SELFTEST_DNG`): the DNG, its SHA-256 before, preview seen.
     pub raw: Option<(PathBuf, String, bool)>,
+    /// RAW profile checks: SHA-256 of the Natural base pixels and notes for the report.
+    pub raw_base: String,
+    pub raw_notes: Vec<String>,
+    /// Expected pixels of the RAW save (Natural + Balanced applied once).
+    pub raw_expected: Vec<u8>,
 }
 
 impl Auto {
@@ -70,6 +75,9 @@ impl Auto {
             // Saved copies go next to, not into, the demo folder so browsing stays at one image.
             work_dir: std::env::temp_dir().join("pano360-auto-out"),
             raw: None,
+            raw_base: String::new(),
+            raw_notes: Vec::new(),
+            raw_expected: Vec::new(),
         }
     }
 

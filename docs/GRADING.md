@@ -27,6 +27,8 @@ Each group has a bypass switch. A grade whose active groups are all zero (or byp
 
 ## Processing order
 
+0. Balanced (developed RAW panoramas only, see below): `mix(base, table(base), amount / 100)` on the
+   developed, ungraded sRGB values.
 1. Enhance on the encoded values.
 2. White balance and exposure in linear RGB.
 3. Luma-additive tone (black point, shadows, highlights, contrast): every channel moves by the same
@@ -109,6 +111,29 @@ in the photo.
 The reader is Pano360's own (`src/lut.rs`); the `.cube` crates checked on crates.io (oximedia-lut
 0.2, filmcraft_color 0.9) were very new when this was written.
 
+## Balanced (RAW panoramas)
+
+For a panorama developed from an Insta360 X5 or ONE X2 DNG with the Natural profile, the RAW development
+card offers *Color rendering: Original / Balanced*. Balanced is a camera-specific 33³ sRGB table measured
+for Natural (`x5-rt-1`) with RawTherapee 5.13: `balanced-x5-v1` for the X5 (11904 × 5952) and
+`balanced-x2-v1` for the ONE X2 (3040 × 6080), in `assets/raw/looks/`. The table is chosen from the
+validated camera layout, the actual profile ID and revision and the engine version of the development, never
+from file names; any other combination is unsupported and Balanced is bypassed (the choice is kept and
+comes back on a matching base, also after undo/redo). It runs first, before Enhance, Adjust and the Look,
+with the same tetrahedral sampler as imported looks. Grays are unchanged at every amount (all 256 levels
+tested); at 100 % the study fixtures are reproduced within one level, for example X5
+[121, 174, 183] → [128, 172, 186] and ONE X2 [121, 174, 183] → [123, 173, 185].
+
+- Original or Amount 0 → the grade is identical to before (saves stay lossless when nothing else changed).
+- First choice 50 %, then the last amount above zero in this document; 100 % is one click.
+- **Hold to compare** in the RAW card bypasses only Balanced; **Hold to compare with the original** in
+  Color bypasses everything.
+- Saves, flat exports and **Save as .cube…** include Balanced once; EXIF Software records the table and
+  amount (`… · balanced-x5-v1 50%`). A saved JPEG is a normal photo: nothing is applied again when it is
+  opened.
+- Loading a copy of the same table as a look (any title or file name) turns Balanced on at 100 % instead;
+  a look with identical contents never runs together with Balanced.
+
 ## Not available yet
 
 Definition, clarity, haze reduction and color noise reduction need local (spatial) processing and
@@ -116,7 +141,11 @@ are not implemented.
 
 ## Presets
 
-- **Neutral** – no change.
+The row is labeled **Adjustments**. A preset sets Enhance and Adjust only; the Look and Balanced stay.
+**Discard all** (save bar) returns the whole document to how it was opened: no adjustments, no look,
+Balanced off (Original), and can be undone with Ctrl+Z.
+
+- **Neutral** – no change to the adjustments.
 - **Woodland backlight** – the reference settings: Enhance 43; Highlights −1, Contrast +1,
   Brightness +19, Black point −41, Saturation +5, Vibrance +30, Temperature −7.
 

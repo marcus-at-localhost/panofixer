@@ -13,6 +13,9 @@
 //! writes 480 × 320 crops (full resolution, top-left corners given in pixels) as rows of
 //! original | Pano360 Woodland preset | reference 04-combined, for visual inspection.
 
+#[path = "../src/balanced.rs"]
+#[allow(dead_code)]
+mod balanced;
 #[path = "../src/grade.rs"]
 #[allow(dead_code)]
 mod grade;

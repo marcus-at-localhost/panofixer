@@ -70,6 +70,7 @@ editing and saving. There is no external original to measure: every value comes 
 | Temperature | linear-light R × 2^(0.151·t), B × 2^(−0.219·t) | `grade::TEMP_R`, `TEMP_B` (fitted) |
 | Vibrance | chroma × (1 + 1.406·v·(1−s)^6.27) | `grade::VIB_GAIN`, `VIB_POW` (fitted) |
 | Reference match (RMS, 8-bit) | Black point 1.24, Enhance 4.77, Adjust 2.47, combined preset 5.18 (was 2.21 / 8.49 / 4.54 / 11.15) | `examples/grade_eval.rs` |
+| Balanced (RAW only) | camera table blended by Amount before Enhance; grays exact | `grade::Prepared::apply_rgb`, docs/GRADING.md |
 | Look (LUT) | `.cube` 3D up to 129³, 1D up to 65 536, tetrahedral, applied last, Amount 0…100 | `lut::Lut`, `grade::Prepared::apply_rgb` |
 | LUT export | 33³ `.cube` of the whole grade; round trip mean 0.06, max 3 levels | `lut::EXPORT_SIZE`, self-test "color lut" |
 | Identity | all active groups zero or bypassed → lossless save path | `Grade::is_identity` |
@@ -85,14 +86,18 @@ Full description: docs/GRADING.md.
 | Refused | everything else, e.g. ONE X2 3040 × 3040, X5 5888 × 2944 (message names model and size) | `x5::identify` |
 | CFA, black, white | read from tags (ONE X2 GRBG, 1026/1025/1025/1026, 16383; X5 GBRG, 4096, 65472) | `Dng::parse` |
 | Engine | RawTherapee 5.13 (pinned, SHA-256 checked), optional | `assets/raw/engines.json` |
-| Look | Natural (`x5-natural.pp3`, profile set `x5-rt-1`) for both cameras, no sliders | `rawjob::PROFILES` |
+| Profiles | Natural (`x5-natural.pp3`, `x5-rt-1`, default, both cameras); Embedded (`x5-rt-embedded-1`, X5 with a valid embedded profile); Soft (`x5-rt-soft-1`, X5); Vivid (`x5-rt-vivid-1`, X5) | `rawjob::PROFILES`, `Profile::eligible` |
+| Embedded profile check | ColorMatrix1 invertible and finite, CalibrationIlluminant1, ProfileHueSatMapDims hue 1–360 / sat 2–64 / val 1–64, matching data length, hue shift ≤ 180°, scales 0–4 | `x5::Header::embedded_profile` |
+| Balanced | `balanced-x5-v1` / `balanced-x2-v1`, 33³ sRGB, tetrahedral, first in the grade; Natural `x5-rt-1` + RawTherapee 5.13 only | `balanced::select`, `grade::Prepared::apply_rgb` |
+| Balanced amount | 0–100 %, first choice 50 %, last amount above zero kept per document | `balanced::DEFAULT_AMOUNT`, `App::set_balanced` |
+| Profile change | explicit click, same framing and edits; one previous development kept (lossless, ≤ 192 MB, plus a ≤ 6144 px comparison preview) | `App::start_profile_switch`, `raw_ui::PREV_MAX_BYTES` |
 | Quick preview | 2048 px wide; ONE X2 unbinned, X5 2 × 2 binned sensor quads; same geometry as the final render | `rawjob::PREVIEW_W`, `x5::preview_source`, `Layout::preview_bin` |
 | Full output | ONE X2 6080 × 3040, X5 11904 × 5952, JPEG quality 95, 4:4:4, GPano full sphere | `Layout::out_w`, `rawjob::OUTPUT_QUALITY`, `rawjob::output_jpeg` |
 | Stitch geometry | ONE X2 `dual-x2-1`; X5 `x5-72mp-1` (default) or `dual-x5-1` (Settings → X5 stitching, experimental) | `x5::Geometry::for_capture` |
 | Seam blend | classic `clip(0.5 + 12·z)`, shared `clip(0.5 + 18·z)` | `x5::CLASSIC_SLOPE`, `assets/raw/geometry/*.json` |
 | Leveling | X5: gravity records in the DNG trailer (median); ONE X2: none, as shot | `x5::Geometry::for_capture` |
 | Time (test PC) | ONE X2: develop 3–4 s, stitch 0.6–0.7 s, encode 0.6–0.8 s; X5: develop 12–16 s, stitch 1.3–2.7 s, encode 1.3–2.4 s | measured, `--develop` |
-| Default file name | `<name>-Natural.jpg` next to the DNG | `App::save_as` |
+| Default file name | `<name>-<Profile>.jpg` (`-Natural-Balanced` with Balanced) next to the DNG | `App::save_as` |
 
 Full description: docs/RAW.md.
 
