@@ -1,12 +1,19 @@
 # Status
 
-_Last updated: 2026-12-21, after adding the Retouch tool (tripod/nadir removal). Update this file after
+_Last updated: 2026-12-21, after reviewing the Retouch tool (tripod/nadir removal). Update this file after
 every completed task._
 
 **Retouch (unreleased):** Mark / Mark the nadir + Remove marked area (patch-based content-aware fill,
 no AI) and a Clone brush. Checked by the self-test on the demo and on one real 11968 × 5984 photo
 (20° nadir disk filled in about 3 s; plausible texture with some repetition). Not yet checked on the
 person's own tripod shots.
+
+The review reran the unit suite and all 16 desktop self-test steps successfully. The saved real-photo
+crop shows broken stonework through the filled area. Before expanding Retouch, test small and large
+tripod masks on textured and structured ground, and measure full-resolution memory across fill, Clone,
+and undo. Applying a local patch currently rebuilds the full panorama pyramid while retaining the
+original pyramid. RAW profile selection comes before Retouch because saved patches depend on the
+development they were sampled from.
 
 The architecture review found two distinct image-quality gaps. Flow can improve overlap agreement
 while bending visible edges. RAW tone and color are applied to the dual-fisheye frame before the
@@ -23,8 +30,8 @@ are unchanged. The gap to the camera JPEG remains open for a future decision.
 
 ## Snapshot
 
-- **Version:** 0.6.1 (released 2026-12-21; `CHANGELOG.md` has an empty Unreleased section).
-- **Code state:** 0.6.1 is a documentation release with the 0.6.0 rendering behavior.
+- **Version:** 0.6.1 is the latest release. Retouch is available on local `main` and listed under Unreleased.
+- **Code state:** Retouch handles local repairs after a panorama is created. RAW development and stitch alignment use the 0.6.0 rendering behavior.
 - **Verification (2026-12-21, Windows x64 GNU toolchain):**
   - `cargo test`: 108 tests, 106 passed, 0 failed, 2 ignored (`grade_8k_benchmark`, `real_nadir_fill`, manual checks).
   - `cargo build --release`: succeeds; `dist/pano360.exe` rebuilt from the current source.
@@ -33,7 +40,7 @@ are unchanged. The gap to the camera JPEG remains open for a future decision.
 
 ## Working functionality
 
-All items below are implemented, covered by tests and/or the self-test, and shipped in 0.6.0.
+The items below are implemented and covered by tests and/or the self-test.
 
 - **JPEG panorama viewer:** 360° view with drag/arrow look, wheel/`+`/`-` zoom, inertia, image
   pyramid, flat view, four lens presets (Dewarp, Wide, Fisheye, Tiny planet) plus free field of view
