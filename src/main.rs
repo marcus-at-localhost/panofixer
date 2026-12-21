@@ -27,6 +27,9 @@ use eframe::egui;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+/// App name and version (from Cargo.toml) for the window title.
+pub const WINDOW_TITLE: &str = concat!("Pano360 v", env!("CARGO_PKG_VERSION"));
+
 /// Window/taskbar icon: the header's globe glyph, rendered by `examples/make_icon.rs`.
 fn icon() -> egui::IconData {
     eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon-256.png")).unwrap_or_default()
@@ -396,7 +399,7 @@ fn main() -> eframe::Result {
     }
 
     let mut viewport = egui::ViewportBuilder::default()
-        .with_title("Pano360")
+        .with_title(WINDOW_TITLE)
         .with_app_id("pano360")
         .with_inner_size([1280.0, 760.0])
         .with_min_inner_size([960.0, 600.0])

@@ -1,9 +1,11 @@
 # Status
 
-_Last updated: 2026-12-21, after adding the Small AI removal method and the Clear marks button.
+_Last updated: 2026-12-22, after adding the version number to the window title.
 Update this file after every completed task._
 
-**Small AI and Clear marks (this release):** Retouch offers Texture, LaMa AI (208 MB) and Small AI
+**Window title (unreleased):** Shows the version from `Cargo.toml` (`WINDOW_TITLE` in `src/main.rs`).
+
+**Small AI and Clear marks (0.7.0):** Retouch offers Texture, LaMa AI (208 MB) and Small AI
 (MI-GAN, 30 MB) as removal methods; both models download on request and can be installed together.
 Small AI tiles invented sharp ladder/grid lines in large holes, so its tile detail is faded with the
 distance to real context and clamped to the photo's own local detail strength (`AI_SMALL_DETAIL_*`).
