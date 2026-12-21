@@ -875,8 +875,64 @@
   {
    "name": "LaMa AI fill time",
    "group": "retouch",
-   "value": "about 12-15 s per 512 px crop after about 7 s first load (measured on this PC)",
-   "source": "docs/STATUS.md model evaluation"
+   "value": "about 12-15 s for a small area (single 512 px crop); about 25-45 s for a large area (crop-wide pass plus native tiles, run concurrently); after about 5-7 s first load (measured on this PC)",
+   "source": "docs/STATUS.md model evaluation, docs/MECHANICS.md"
+  },
+  {
+   "name": "LaMa AI crop context factor",
+   "group": "retouch",
+   "value": 2.0,
+   "unit": "x hole bounding box (crop-wide pass)",
+   "source": "src/retouch.rs AI_CONTEXT"
+  },
+  {
+   "name": "LaMa AI native tile size",
+   "group": "retouch",
+   "value": 512,
+   "unit": "px (native work-picture pixels)",
+   "source": "src/aimodel.rs SIZE, src/retouch.rs ai_fill_with"
+  },
+  {
+   "name": "LaMa AI tile context margin",
+   "group": "retouch",
+   "value": 48,
+   "unit": "px around the hole bounding box",
+   "source": "src/retouch.rs AI_TILE_MARGIN"
+  },
+  {
+   "name": "LaMa AI tile overlap",
+   "group": "retouch",
+   "value": 128,
+   "unit": "px minimum",
+   "source": "src/retouch.rs AI_TILE_OVERLAP"
+  },
+  {
+   "name": "LaMa AI max tiles per fix",
+   "group": "retouch",
+   "value": 9,
+   "unit": "tiles",
+   "source": "src/retouch.rs AI_MAX_TILES"
+  },
+  {
+   "name": "LaMa AI concurrent inferences",
+   "group": "retouch",
+   "value": 5,
+   "unit": "runs",
+   "source": "src/retouch.rs AI_MAX_THREADS"
+  },
+  {
+   "name": "LaMa AI tile detail blur sigma",
+   "group": "retouch",
+   "value": 3.0,
+   "unit": "px",
+   "source": "src/retouch.rs AI_DETAIL_SIGMA"
+  },
+  {
+   "name": "LaMa AI tile edge fade",
+   "group": "retouch",
+   "value": 64,
+   "unit": "px",
+   "source": "src/retouch.rs AI_TILE_FADE"
   },
   {
    "name": "retouch save mode",

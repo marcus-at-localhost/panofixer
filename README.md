@@ -95,9 +95,9 @@ Use **Retouch** in the 360° view to remove a tripod, camera rig, person, or sma
    zooms. Ctrl+Z takes back the last brush stroke.
 2. Under **Remove with**, choose **Texture** (built in, instant, best for grass, sand, and fine
    texture) or **LaMa AI** (optional 208 MB model downloaded once, better at continuing lines, edges,
-   and structures, about 15 s per removal). Then click **Remove marked area**. If LaMa AI still needs
-   its model, the main button offers **Download LaMa model (208 MB)** first; the selection stays until
-   you remove it after the download.
+   and structures; about 15 s for small areas, longer for large ones). Then click **Remove marked
+   area**. If LaMa AI still needs its model, the main button offers **Download LaMa model (208 MB)**
+   first; the selection stays until you remove it after the download.
 3. Use **Before** to view the same area before the repair. **Try Texture instead** / **Try LaMa AI
    instead** use the same selection and starting pixels. Once both repairs are ready, switch between
    them; your other edits and one undo step stay intact.
@@ -106,9 +106,11 @@ Use **Retouch** in the 360° view to remove a tripod, camera rig, person, or sma
    Mark the nadir, the tool returns to Move so the result can be dragged right away.
 
 Each repair is one undo step. Saving encodes the image again with the JPEG quality controls. Repairs
-can cover areas up to 130° across. Texture fill can repeat detail on large structured areas; the AI
-model works on a 512-pixel crop, so long repairs can look soft at high zoom. For demanding
-backgrounds, inspect the result at high zoom. A RAW profile change requires undoing the repairs first.
+can cover areas up to 130° across. Texture fill can repeat detail on large structured areas. LaMa AI
+keeps large repairs sharp: it combines a crop-wide pass for consistent color and structure with
+native-resolution tiles that bring back fine texture, so a large repair takes longer (roughly 25–45 s
+on the development PC, depending on the area). For demanding backgrounds, inspect the result at high
+zoom. A RAW profile change requires undoing the repairs first.
 
 ## Color grading
 

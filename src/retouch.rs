@@ -9,8 +9,9 @@
 //! Three methods:
 //! - **Fill** (content-aware): multi-scale patch matching (randomized nearest-neighbor search with
 //!   propagation) plus weighted voting rebuilds the marked area from texture around it.
-//! - **AI** (optional LaMa model, about 208 MB downloaded on demand): fills a 512 x 512 crop around
-//!   the hole with a pure-Rust ONNX inference engine and enlarges the result back into the hole.
+//! - **AI** (optional LaMa model, about 208 MB downloaded on demand): fills a crop around the hole
+//!   with a pure-Rust ONNX inference engine. Large areas combine the consistent crop-wide fill
+//!   with native-resolution tiles that restore sharp texture detail.
 //! - **Clone**: copies another part of the sphere (rotated so the brush offset is kept).
 
 use crate::render::{self, Level, Mat3, Pano, Placement};
@@ -44,6 +45,18 @@ pub const VOTE_SHARP: f32 = 0.25;
 pub const VOTE_SHARP_FINAL: f32 = 0.1;
 /// AI fill: the model sees the hole's bounding box × this factor (context), scaled to 512 × 512.
 pub const AI_CONTEXT: f32 = 2.0;
+/// AI fill detail pass (for crops larger than the model input): native-resolution tiles of the
+/// model's 512 px size cover the hole's bounding box plus this much context and overlap their
+/// neighbors by at least this much. At most AI_MAX_TILES tile positions are used; hole pixels
+/// outside the tile budget keep the crop-wide fill. Inferences run in a pool of AI_MAX_THREADS.
+pub const AI_TILE_MARGIN: usize = 48;
+pub const AI_TILE_OVERLAP: usize = 128;
+pub const AI_MAX_TILES: usize = 9;
+pub const AI_MAX_THREADS: usize = 5;
+/// Detail transfer from each tile result: the tile result minus a Gaussian blur of this sigma
+/// (pixels), weighted across overlapping tiles with a linear fade over this many pixels.
+pub const AI_DETAIL_SIGMA: f32 = 3.0;
+pub const AI_TILE_FADE: f32 = 64.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Stamp {
@@ -462,15 +475,10 @@ fn resample(img: &[[f32; 3]], n: usize, x0: usize, y0: usize, side: usize, to: u
     out
 }
 
-/// AI fill: the model fills a 512 × 512 version of the area around the hole; the result is enlarged
-/// into the hole. (Texture refinement on top was tried and made results worse; see DECISIONS.)
-fn ai_fill(rgb: &mut [[f32; 3]], n: usize, hole: &[bool], usable: &[bool]) -> Result<(), String> {
-    let (x0, y0, side) = ai_crop(hole, n).ok_or("The marked area is too small.")?;
-    let m = crate::aimodel::SIZE;
-    let small = resample(rgb, n, x0, y0, side, m);
+/// Pixels the model may copy from: the same source footprint the RGB sampler uses. Scattering the
+/// work mask into model pixels leaves gaps when a small crop is enlarged.
+fn ai_keep_mask(usable: &[bool], n: usize, x0: usize, y0: usize, side: usize, m: usize) -> Vec<bool> {
     let k = side as f32 / m as f32;
-    // Test the same source footprint the RGB sampler uses. Scattering the work mask into
-    // model pixels leaves gaps when a small crop is enlarged.
     let bounds = |i: usize| {
         if k > 1.0 {
             ((i as f32 * k) as usize, (((i + 1) as f32 * k).ceil() as usize).min(side))
@@ -479,12 +487,167 @@ fn ai_fill(rgb: &mut [[f32; 3]], n: usize, hole: &[bool], usable: &[bool]) -> Re
             (p.floor() as usize, p.ceil() as usize + 1)
         }
     };
-    let keep: Vec<bool> = (0..m * m).map(|i| {
+    (0..m * m).map(|i| {
         let (a, b) = bounds(i % m);
         let (c, d) = bounds(i / m);
         (c..d).all(|y| (a..b).all(|x| usable[(y0 + y) * n + x0 + x]))
-    }).collect();
-    let small8: Vec<u8> = small.iter().flat_map(|c| [c[0].round().clamp(0.0, 255.0) as u8, c[1].round().clamp(0.0, 255.0) as u8, c[2].round().clamp(0.0, 255.0) as u8]).collect();
+    }).collect()
+}
+
+fn rgb8(c: [f32; 3]) -> [u8; 3] {
+    [c[0].round().clamp(0.0, 255.0) as u8, c[1].round().clamp(0.0, 255.0) as u8, c[2].round().clamp(0.0, 255.0) as u8]
+}
+
+fn rgb_f32(out: &[u8]) -> Vec<[f32; 3]> {
+    out.chunks_exact(3).map(|c| [c[0] as f32, c[1] as f32, c[2] as f32]).collect()
+}
+
+/// Separable Gaussian blur with edge pixels repeated; used for the AI tile detail split.
+fn gaussian_blur(src: &[[f32; 3]], w: usize, h: usize, sigma: f32) -> Vec<[f32; 3]> {
+    let radius = (sigma * 3.0).ceil() as isize;
+    let mut kernel = Vec::with_capacity((2 * radius + 1) as usize);
+    let mut sum = 0.0f32;
+    for i in -radius..=radius {
+        let v = (-(i * i) as f32 / (2.0 * sigma * sigma)).exp();
+        kernel.push(v);
+        sum += v;
+    }
+    for v in &mut kernel {
+        *v /= sum;
+    }
+    let mut tmp = vec![[0.0f32; 3]; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let mut acc = [0.0f32; 3];
+            for (j, &kv) in kernel.iter().enumerate() {
+                let sx = (x as isize + j as isize - radius).clamp(0, (w - 1) as isize) as usize;
+                let p = src[y * w + sx];
+                for c in 0..3 {
+                    acc[c] += p[c] * kv;
+                }
+            }
+            tmp[y * w + x] = acc;
+        }
+    }
+    let mut dst = vec![[0.0f32; 3]; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let mut acc = [0.0f32; 3];
+            for (j, &kv) in kernel.iter().enumerate() {
+                let sy = (y as isize + j as isize - radius).clamp(0, (h - 1) as isize) as usize;
+                let p = tmp[sy * w + x];
+                for c in 0..3 {
+                    acc[c] += p[c] * kv;
+                }
+            }
+            dst[y * w + x] = acc;
+        }
+    }
+    dst
+}
+
+/// High-frequency detail of one tile result: the model output minus its Gaussian blur.
+fn high_pass_detail(out: &[u8], m: usize, sigma: f32) -> Vec<[f32; 3]> {
+    let img = rgb_f32(out);
+    let blur = gaussian_blur(&img, m, m, sigma);
+    img.iter().zip(&blur).map(|(a, b)| [a[0] - b[0], a[1] - b[1], a[2] - b[2]]).collect()
+}
+
+/// Evenly spaced offsets of `side`-long tiles covering `[lo, hi)` inside `0..n`, keeping at least
+/// `overlap` pixels shared by neighboring tiles when the span needs more than one tile.
+fn ai_tile_axis(lo: usize, hi: usize, n: usize, side: usize, overlap: usize) -> Vec<usize> {
+    debug_assert!(hi > lo && hi <= n && side <= n && overlap < side);
+    let extent = hi - lo;
+    if extent <= side {
+        let center = (lo + hi) / 2;
+        return vec![center.saturating_sub(side / 2).min(n - side)];
+    }
+    let stride = side - overlap;
+    let span = extent - side;
+    let count = 1 + (span + stride - 1) / stride;
+    (0..count).map(|i| lo + (i * span + (count - 1) / 2) / (count - 1)).collect()
+}
+
+fn ai_tile_hole_count(hole: &[bool], n: usize, tx: usize, ty: usize, side: usize) -> usize {
+    (ty..ty + side).map(|y| hole[y * n + tx..y * n + tx + side].iter().filter(|&&h| h).count()).sum()
+}
+
+fn ai_tile_grid(hole: &[bool], n: usize, side: usize, x0: usize, x1: usize, y0: usize, y1: usize, margin: usize, overlap: usize) -> Vec<(usize, usize)> {
+    let lo_x = x0.saturating_sub(margin);
+    let hi_x = (x1 + margin).min(n);
+    let lo_y = y0.saturating_sub(margin);
+    let hi_y = (y1 + margin).min(n);
+    let xs = ai_tile_axis(lo_x, hi_x, n, side, overlap);
+    let ys = ai_tile_axis(lo_y, hi_y, n, side, overlap);
+    let mut tiles = Vec::new();
+    for &ty in &ys {
+        for &tx in &xs {
+            if ai_tile_hole_count(hole, n, tx, ty, side) > 0 {
+                tiles.push((tx, ty));
+            }
+        }
+    }
+    tiles
+}
+
+/// Native-resolution tiles covering the hole (and its margin context). If the regular grid would
+/// exceed the tile budget it first drops the overlap and margin; any tiles still over budget are
+/// dropped so the crop-wide pass covers those pixels.
+fn ai_tile_plan(hole: &[bool], n: usize, side: usize) -> Vec<(usize, usize)> {
+    let (mut x0, mut y0, mut x1, mut y1) = (n, n, 0, 0);
+    let mut any = false;
+    for y in 0..n {
+        for x in 0..n {
+            if hole[y * n + x] {
+                any = true;
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x + 1);
+                y1 = y1.max(y + 1);
+            }
+        }
+    }
+    if !any || side > n {
+        return Vec::new();
+    }
+    let mut tiles = ai_tile_grid(hole, n, side, x0, x1, y0, y1, AI_TILE_MARGIN, AI_TILE_OVERLAP);
+    if tiles.len() > AI_MAX_TILES {
+        tiles = ai_tile_grid(hole, n, side, x0, x1, y0, y1, 0, 0);
+    }
+    if tiles.len() > AI_MAX_TILES {
+        let mut ranked: Vec<(usize, usize, usize)> = tiles.iter().map(|&(tx, ty)| (tx, ty, ai_tile_hole_count(hole, n, tx, ty, side))).collect();
+        ranked.sort_by(|a, b| b.2.cmp(&a.2).then(a.1.cmp(&b.1)).then(a.0.cmp(&b.0)));
+        ranked.truncate(AI_MAX_TILES);
+        ranked.sort_by_key(|&(tx, ty, _)| (ty, tx));
+        tiles = ranked.into_iter().map(|(tx, ty, _)| (tx, ty)).collect();
+    }
+    tiles
+}
+
+fn tile_weight(x: usize, y: usize, side: usize) -> f32 {
+    let d = x.min(y).min(side - 1 - x).min(side - 1 - y) as f32;
+    ((d + 1.0) / AI_TILE_FADE).clamp(0.02, 1.0)
+}
+
+enum AiTask {
+    Global,
+    Tile { tx: usize, ty: usize, input: Vec<u8>, keep: Vec<bool> },
+}
+
+/// AI fill. Small crops use one pass of the 512 × 512 model. Larger crops combine a crop-wide
+/// pass (consistent color and structure across the whole hole) with native-resolution tiles: each
+/// tile result contributes its high-frequency detail (the result minus a Gaussian blur) into the
+/// hole, blended across overlaps. This keeps large repairs sharp instead of enlarging a single
+/// 512 px result over the whole hole.
+fn ai_fill_with<F>(rgb: &mut [[f32; 3]], n: usize, hole: &[bool], usable: &[bool], infer: &F) -> Result<(), String>
+where
+    F: Fn(&[u8], &[bool]) -> Result<Vec<u8>, String> + Sync,
+{
+    let (x0, y0, side) = ai_crop(hole, n).ok_or("The marked area is too small.")?;
+    let m = crate::aimodel::SIZE;
+    let small = resample(rgb, n, x0, y0, side, m);
+    let keep = ai_keep_mask(usable, n, x0, y0, side, m);
+    let small8: Vec<u8> = small.iter().flat_map(|c| rgb8(*c)).collect();
     #[cfg(test)]
     let external = std::env::var_os("PANO360_RETOUCH_AI_OUTPUT").map(|path| -> Result<Vec<u8>, String> {
         let im = image::open(path).map_err(|e| e.to_string())?.to_rgb8();
@@ -495,28 +658,109 @@ fn ai_fill(rgb: &mut [[f32; 3]], n: usize, hole: &[bool], usable: &[bool]) -> Re
     }).transpose()?;
     #[cfg(not(test))]
     let external: Option<Vec<u8>> = None;
-    let out = match external {
-        Some(rgb) => rgb,
-        None => crate::aimodel::inpaint(&small8, &keep)?,
+    let write_global = |rgb: &mut [[f32; 3]], out: &[u8]| {
+        let outf = rgb_f32(out);
+        let big = resample(&outf, m, 0, 0, m, side);
+        for y in 0..side {
+            for x in 0..side {
+                let i = (y0 + y) * n + x0 + x;
+                if hole[i] {
+                    rgb[i] = big[y * side + x];
+                }
+            }
+        }
     };
-    #[cfg(test)]
-    if let Some(dir) = std::env::var_os("PANO360_RETOUCH_DEBUG") {
-        let d = std::path::Path::new(&dir);
-        let _ = image::RgbImage::from_raw(m as u32, m as u32, small8.clone()).unwrap().save(d.join("ai_in.png"));
-        let _ = image::GrayImage::from_raw(m as u32, m as u32, keep.iter().map(|&k| if k { 255 } else { 0 }).collect()).unwrap().save(d.join("ai_keep.png"));
-        let _ = image::RgbImage::from_raw(m as u32, m as u32, out.clone()).unwrap().save(d.join("ai_out.png"));
+    if side <= m || external.is_some() {
+        let out = match external {
+            Some(out) => out,
+            None => infer(&small8, &keep)?,
+        };
+        #[cfg(test)]
+        if let Some(dir) = std::env::var_os("PANO360_RETOUCH_DEBUG") {
+            let d = std::path::Path::new(&dir);
+            let _ = image::RgbImage::from_raw(m as u32, m as u32, small8.clone()).unwrap().save(d.join("ai_in.png"));
+            let _ = image::GrayImage::from_raw(m as u32, m as u32, keep.iter().map(|&k| if k { 255 } else { 0 }).collect()).unwrap().save(d.join("ai_keep.png"));
+            let _ = image::RgbImage::from_raw(m as u32, m as u32, out.clone()).unwrap().save(d.join("ai_out.png"));
+        }
+        write_global(rgb, &out);
+        return Ok(());
     }
-    let outf: Vec<[f32; 3]> = out.chunks_exact(3).map(|c| [c[0] as f32, c[1] as f32, c[2] as f32]).collect();
-    let big = resample(&outf, m, 0, 0, m, side);
-    for y in 0..side {
-        for x in 0..side {
-            let i = (y0 + y) * n + x0 + x;
-            if hole[i] {
-                rgb[i] = big[y * side + x];
+    let tiles = ai_tile_plan(hole, n, m);
+    let mut tasks = Vec::with_capacity(tiles.len() + 1);
+    tasks.push(AiTask::Global);
+    for &(tx, ty) in &tiles {
+        let mut input = Vec::with_capacity(m * m * 3);
+        let mut keep = Vec::with_capacity(m * m);
+        for y in ty..ty + m {
+            for x in tx..tx + m {
+                input.extend_from_slice(&rgb8(rgb[y * n + x]));
+                keep.push(usable[y * n + x]);
+            }
+        }
+        tasks.push(AiTask::Tile { tx, ty, input, keep });
+    }
+    let run = |task: &AiTask| -> Result<Vec<u8>, String> {
+        match task {
+            AiTask::Global => infer(&small8, &keep),
+            AiTask::Tile { input, keep, .. } => infer(input, keep),
+        }
+    };
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(AI_MAX_THREADS).build().map_err(|e| format!("The AI worker pool could not start: {e}"))?;
+    let results: Vec<Result<Vec<u8>, String>> = pool.install(|| tasks.par_iter().map(run).collect());
+    let mut results = results.into_iter();
+    let global_out = results.next().ok_or("internal: missing AI crop result")??;
+    let big = resample(&rgb_f32(&global_out), m, 0, 0, m, side);
+    let mut detail = vec![[0.0f32; 3]; n * n];
+    let mut weights = vec![0.0f32; n * n];
+    for (task, result) in tasks.iter().skip(1).zip(results) {
+        let AiTask::Tile { tx, ty, .. } = task else { continue };
+        let (tx, ty) = (*tx, *ty);
+        let out = result?;
+        let tile_detail = high_pass_detail(&out, m, AI_DETAIL_SIGMA);
+        for y in 0..m {
+            let iy = ty + y;
+            for x in 0..m {
+                let ix = tx + x;
+                let i = iy * n + ix;
+                if !hole[i] {
+                    continue;
+                }
+                let w = tile_weight(x, y, m);
+                weights[i] += w;
+                let d = tile_detail[y * m + x];
+                for c in 0..3 {
+                    detail[i][c] += d[c] * w;
+                }
+            }
+        }
+    }
+    for y in y0..(y0 + side).min(n) {
+        for x in x0..(x0 + side).min(n) {
+            let i = y * n + x;
+            if !hole[i] {
+                continue;
+            }
+            let g = big[(y - y0) * side + (x - x0)];
+            for c in 0..3 {
+                let v = if weights[i] > 0.0 { g[c] + detail[i][c] / weights[i] } else { g[c] };
+                rgb[i][c] = v.clamp(0.0, 255.0);
             }
         }
     }
     Ok(())
+}
+
+/// AI fill: prepare the shared model when native tiles will run, then fill with it.
+fn ai_fill(rgb: &mut [[f32; 3]], n: usize, hole: &[bool], usable: &[bool]) -> Result<(), String> {
+    let side = ai_crop(hole, n).map(|(_, _, side)| side).unwrap_or(0);
+    #[cfg(test)]
+    let needs_model = side > crate::aimodel::SIZE && std::env::var_os("PANO360_RETOUCH_AI_OUTPUT").is_none();
+    #[cfg(not(test))]
+    let needs_model = side > crate::aimodel::SIZE;
+    if needs_model {
+        crate::aimodel::prepare()?;
+    }
+    ai_fill_with(rgb, n, hole, usable, &|input, keep| crate::aimodel::inpaint(input, keep))
 }
 
 #[inline]
@@ -1118,6 +1362,7 @@ pub fn inpaint(img: &mut [[f32; 3]], w: usize, h: usize, hole: &[bool], usable: 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::atomic::AtomicUsize;
 
     fn pano_from(w: usize, f: impl Fn(usize, usize) -> [u8; 3]) -> Pano {
         let h = w / 2;
@@ -1342,5 +1587,144 @@ mod tests {
                 assert!(overlay.at(grid.dir(75, 50)));
             }
         }
+    }
+
+    fn rect_hole(n: usize, x0: usize, x1: usize, y0: usize, y1: usize) -> Vec<bool> {
+        (0..n * n).map(|i| (x0..x1).contains(&(i % n)) && (y0..y1).contains(&(i / n))).collect()
+    }
+
+    #[test]
+    fn ai_tiles_cover_the_hole_inside_bounds() {
+        let n = 778;
+        let side = crate::aimodel::SIZE;
+        // Large hole, like a person with a shadow: four overlapping tiles.
+        let hole = rect_hole(n, 152, 681, 92, 761);
+        let tiles = ai_tile_plan(&hole, n, side);
+        assert_eq!(tiles.len(), 4, "tiles: {tiles:?}");
+        for &(tx, ty) in &tiles {
+            assert!(tx + side <= n && ty + side <= n);
+            assert!(ai_tile_hole_count(&hole, n, tx, ty, side) > 0);
+        }
+        for y in 0..n {
+            for x in 0..n {
+                if hole[y * n + x] {
+                    assert!(tiles.iter().any(|&(tx, ty)| (tx..tx + side).contains(&x) && (ty..ty + side).contains(&y)), "hole pixel {x},{y} not tiled");
+                }
+            }
+        }
+        // A small hole gets one tile with context around it.
+        let small = rect_hole(n, 300, 400, 300, 400);
+        let one = ai_tile_plan(&small, n, side);
+        assert_eq!(one.len(), 1);
+        let (tx, ty) = one[0];
+        assert!(tx <= 300 - AI_TILE_MARGIN.min(300) && tx + side >= 400);
+        assert!(ty <= 300 - AI_TILE_MARGIN.min(300) && ty + side >= 400);
+        // A huge hole falls back to the minimal grid, capped at the tile budget.
+        let huge = rect_hole(1600, 0, 1600, 0, 1600);
+        let capped = ai_tile_plan(&huge, 1600, side);
+        assert_eq!(capped.len(), AI_MAX_TILES);
+        for &(tx, ty) in &capped {
+            assert!(tx + side <= 1600 && ty + side <= 1600);
+        }
+        assert!(ai_tile_plan(&vec![false; n * n], n, side).is_empty());
+    }
+
+    #[test]
+    fn ai_detail_split_keeps_texture_and_drops_the_gradient() {
+        let m = 64;
+        let mut tile = vec![0u8; m * m * 3];
+        for y in 0..m {
+            for x in 0..m {
+                let smooth = 60.0 + 80.0 * (x + y) as f32 / (2 * m) as f32;
+                let check = if (x / 3 + y / 3) % 2 == 0 { 20.0 } else { -20.0 };
+                let v = (smooth + check).round() as u8;
+                tile[(y * m + x) * 3..(y * m + x) * 3 + 3].copy_from_slice(&[v, v, v]);
+            }
+        }
+        let detail = high_pass_detail(&tile, m, AI_DETAIL_SIGMA);
+        let mut max_err = 0.0f32;
+        let mut mean = 0.0f32;
+        for y in 2..m - 2 {
+            for x in 2..m - 2 {
+                let check = if (x / 3 + y / 3) % 2 == 0 { 20.0 } else { -20.0 };
+                max_err = max_err.max((detail[y * m + x][0] - check).abs());
+                mean += detail[y * m + x][0];
+            }
+        }
+        mean /= ((m - 4) * (m - 4)) as f32;
+        assert!(max_err < 8.0, "detail error {max_err}");
+        assert!(mean.abs() < 1.0, "detail mean {mean}");
+    }
+
+    #[test]
+    fn ai_fill_large_hole_runs_global_and_native_tiles() {
+        let n = 800;
+        let hole = rect_hole(n, 150, 650, 200, 600);
+        let usable: Vec<bool> = hole.iter().map(|&h| !h).collect();
+        let original = [11.0f32, 22.0, 33.0];
+        let tiles = ai_tile_plan(&hole, n, crate::aimodel::SIZE);
+        assert!(tiles.len() >= 2, "expected native tiles, got {tiles:?}");
+        let calls = AtomicUsize::new(0);
+        let mut rgb = vec![original; n * n];
+        let fake = |input: &[u8], keep: &[bool]| -> Result<Vec<u8>, String> {
+            assert_eq!(input.len(), 512 * 512 * 3);
+            assert_eq!(keep.len(), 512 * 512);
+            calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(vec![128u8; 512 * 512 * 3])
+        };
+        ai_fill_with(&mut rgb, n, &hole, &usable, &fake).unwrap();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1 + tiles.len());
+        for i in 0..n * n {
+            if hole[i] {
+                assert!((rgb[i][0] - 128.0).abs() <= 1.0 && (rgb[i][1] - 128.0).abs() <= 1.0, "pixel {i}: {:?}", rgb[i]);
+            } else {
+                assert_eq!(rgb[i], original);
+            }
+        }
+    }
+
+    #[test]
+    fn ai_fill_large_hole_adds_sharp_tile_detail() {
+        let n = 800;
+        let hole = rect_hole(n, 150, 650, 200, 600);
+        let usable: Vec<bool> = hole.iter().map(|&h| !h).collect();
+        let mut rgb = vec![[10.0f32, 20.0, 30.0]; n * n];
+        let pattern = |i: usize| -> u8 {
+            let (x, y) = (i % 512, i / 512);
+            if (x / 4 + y / 4) % 2 == 0 { 158 } else { 98 }
+        };
+        let fake = |_: &[u8], _: &[bool]| -> Result<Vec<u8>, String> {
+            let mut out = vec![0u8; 512 * 512 * 3];
+            for i in 0..512 * 512 {
+                let v = pattern(i);
+                out[i * 3..i * 3 + 3].copy_from_slice(&[v, v, v]);
+            }
+            Ok(out)
+        };
+        ai_fill_with(&mut rgb, n, &hole, &usable, &fake).unwrap();
+        // The native tile detail reaches the hole instead of the blurry enlarged crop-wide pattern.
+        let vals: Vec<f32> = (0..n * n).filter(|&i| hole[i]).map(|i| rgb[i][0]).collect();
+        let mean = vals.iter().sum::<f32>() / vals.len() as f32;
+        let var = vals.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / vals.len() as f32;
+        assert!(var.sqrt() > 18.0, "detail lost: mean {mean}, std {}", var.sqrt());
+        assert!((mean - 128.0).abs() < 8.0, "unexpected mean {mean}");
+        assert_eq!(rgb[0], [10.0, 20.0, 30.0]);
+    }
+
+    #[test]
+    fn ai_fill_small_hole_uses_one_pass() {
+        let n = 600;
+        let hole = rect_hole(n, 200, 340, 200, 340);
+        let usable: Vec<bool> = hole.iter().map(|&h| !h).collect();
+        let calls = AtomicUsize::new(0);
+        let mut rgb = vec![[10.0f32, 20.0, 30.0]; n * n];
+        let fake = |_: &[u8], _: &[bool]| -> Result<Vec<u8>, String> {
+            calls.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            Ok(vec![64u8; 512 * 512 * 3])
+        };
+        ai_fill_with(&mut rgb, n, &hole, &usable, &fake).unwrap();
+        assert_eq!(calls.load(std::sync::atomic::Ordering::Relaxed), 1);
+        assert!((rgb[250 * n + 250][1] - 64.0).abs() <= 1.0);
+        assert_eq!(rgb[0], [10.0, 20.0, 30.0]);
     }
 }

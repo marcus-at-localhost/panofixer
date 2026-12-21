@@ -22,6 +22,12 @@
 - **Retouch navigation:** The view is no longer locked while a paint tool is selected. Pick Move, hold
   Space and drag, or drag with the right mouse button to look around without painting marks. A running
   repair no longer locks the left button either.
+- **Retouch AI sharpness:** Large LaMa AI repairs no longer turn into a blurry band. The model still
+  fills a crop-wide pass for consistent color and structure, and now also runs native-resolution
+  tiles over the marked area: their fine detail (the tile result minus a blurred copy, blended across
+  overlaps) restores grass, concrete, and other texture at the panorama's own resolution. Small areas
+  work as before; large repairs take longer (about 25–45 s on the development PC) and use the model
+  already downloaded.
 
 ## [0.6.1] - 2026-12-21
 

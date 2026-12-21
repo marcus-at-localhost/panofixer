@@ -1,7 +1,7 @@
 # Status
 
-_Last updated: 2026-12-21, after re-evaluating the Retouch AI model (LaMa) and simplifying the Retouch
-card. Update this file after every completed task._
+_Last updated: 2026-12-21, after fixing blurry large LaMa AI repairs with native-resolution detail
+tiles. Update this file after every completed task._
 
 **Retouch (unreleased):** The Retouch card shows Move, Brush, Eraser, and Clone as visible tools. The
 view can always be dragged while painting: Move, Space+drag, or right-drag; after a repair or Mark the
@@ -12,7 +12,7 @@ the other edit history. Look down, Mark the nadir, the nadir radius, Clear, the 
 model state are all visible in the card. Applying a patch rebuilds the panorama pyramid. RAW profile
 selection comes before Retouch because repairs depend on the development they were sampled from.
 
-Verification: 108 unit tests passed (4 ignored manual/benchmark checks), `cargo build --release`
+Verification: 113 unit tests passed (4 ignored manual/benchmark checks), `cargo build --release`
 succeeds, and all 17 desktop self-test checks passed. The desktop check stages a brush selection,
 verifies that Space+drag and right-drag turn the view while Brush is active without adding marks,
 verifies the erase stroke and its undo, applies Texture, checks Clone and undo, and verifies the saved
@@ -28,6 +28,23 @@ High-zoom grass detail can still be better with Texture, and fixed-size AI fills
 pavement repairs, so Texture stays the default and AI stays optional. Moebius (1.27 GB, multi-step)
 was not adopted: the 440 MB INT8 export took 48–49 s per crop after 113 s setup and showed severe
 color artifacts on GPU; ONNX Runtime CPU took about 499 s.
+
+**AI sharpness fix:** The reported blur on a large selection (person plus cast shadow) came from the
+fixed 512 × 512 model input. A crop around the whole marked area was scaled down to 512 and its
+result enlarged back over up to several megapixels, losing all fine detail. Large AI crops now keep
+the crop-wide 512 pass as a smooth, consistent base and add native-resolution 512 px tiles that
+contribute their high-frequency detail (tile result minus a Gaussian blur with σ = 3 px) into the
+hole, blended with a 64 px edge fade across at least 128 px overlaps. Tiles are placed with 48 px
+margin context, at most 9 positions, and the crop-wide pass plus tiles run together in a pool of 5
+inferences on the already-installed model (no new download). On the attached before/after example
+with the same selection, grass and concrete kept native texture instead of a smooth band; the
+result was close to a higher-resolution dynamic LaMa export tested offline. A dynamic-capable LaMa
+ONNX export (206 MB, SHA-256 checked) gave clean 1024 px results in 8 s under ONNX Runtime, but tract
+0.23 cannot analyse its dynamic Range nodes; pre-specialized static 1024 graphs ran in 46 s in tract
+(768 px: 27 s), slower than the concurrent tile hybrid without a clear quality gain. Measured on
+this PC: one small-area fill about 11–15 s; four native tiles plus the crop-wide pass about 26 s
+including first load; a larger reference-photo selection about 43 s including load. Texture remains
+the default; AI stays optional.
 
 The architecture review found two distinct image-quality gaps. Flow can improve overlap agreement
 while bending visible edges. RAW tone and color are applied to the dual-fisheye frame before the
@@ -47,10 +64,10 @@ are unchanged. The gap to the camera JPEG remains open for a future decision.
 - **Version:** 0.6.1 is the latest release. Retouch is available on local `main` and listed under Unreleased.
 - **Code state:** Retouch handles local repairs after a panorama is created. RAW development and stitch alignment use the 0.6.0 rendering behavior.
 - **Verification (2026-12-21, Windows x64 GNU toolchain):**
-  - `cargo test`: 112 tests, 108 passed, 0 failed, 4 ignored (`grade_8k_benchmark`, `real_nadir_fill`, `real_marks_fill`, `flat_fill_compare` manual checks).
+  - `cargo test`: 117 tests, 113 passed, 0 failed, 4 ignored (`grade_8k_benchmark`, `real_nadir_fill`, `real_marks_fill`, `flat_fill_compare` manual checks).
   - `cargo build --release`: succeeds; `dist/pano360.exe` rebuilt from the current source.
   - `--screenshot` and `--self-test`: both pass on the generated demo panorama; all 17 self-test steps green (new: retouch move with brush).
-  - `mechanics.json`: 135 values, 0 estimated; runtime behavior is not measured against them automatically.
+  - `mechanics.json`: 143 values, 5 estimated; runtime behavior is not measured against them automatically.
 
 ## Working functionality
 
@@ -71,7 +88,8 @@ The items below are implemented and covered by tests and/or the self-test.
   tags) or 360° copy; "Sharpest" = one panorama pixel per photo pixel.
 - **Retouch (unreleased):** visible Move/Brush/Eraser/Clone tools, Space+drag and right-drag
   navigation while painting, editable sphere selection, nadir circle, content-aware Texture fill,
-  optional LaMa AI fill (208 MB, on demand), clone brush, one undo step per fix, re-encoding save.
+  optional LaMa AI fill (208 MB on demand; crop-wide pass plus native-resolution detail tiles for
+  large areas), clone brush, one undo step per fix, re-encoding save.
 - **Color:** presets, Enhance, Adjust sliders with bypass/reset, hold-to-compare, Look (`.cube` LUT)
   and grade export as 33³ `.cube`. Identity grade keeps the lossless save path.
 - **Undo/redo:** 100 steps, one per drag or typed value, includes tags, starting view, geometry edits,
@@ -99,10 +117,11 @@ Feature detail is in [README.md](../README.md), [MECHANICS.md](MECHANICS.md),
 ## Known limitations
 
 - **Retouch:** Texture fill can repeat detail on large areas with distinct structure (stones, walls,
-  lines) or broken lines. LaMa AI needs a one-time 208 MB download, takes about 12–15 s per removal
-  after a first load, and works on a 512-pixel crop, so long repairs can look soft at high zoom. One
-  fix covers at most 65° from its center. Fixes are baked pixels: a RAW profile change requires
-  undoing them first.
+  lines) or broken lines. LaMa AI needs a one-time 208 MB download, takes about 12–15 s for a small
+  area and about 25–45 s for a large one after a first load, and fills large areas with native
+  512-pixel tiles (at most nine positions, so extremely large selections still rely on the crop-wide
+  fill where no tile fits). One fix covers at most 65° from its center. Fixes are baked pixels: a RAW
+  profile change requires undoing them first.
 - **Inputs:** JPEG panoramas, ONE X2 INSP photos (6080 × 3040), ONE X2 DNGs (3040 × 6080) and X5 DNGs
   (11904 × 5952) when RawTherapee is set up. Other RAW cameras and modes, square ONE X2 photos, X5
   INSP photos and videos (`.insv`) are refused.

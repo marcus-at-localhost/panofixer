@@ -648,9 +648,9 @@ impl App {
                         }
                     });
                 });
-                theme::hint(ui, "Better at continuing lines, edges and structures. About 15 s per removal.");
+                theme::hint(ui, "Better at continuing lines, edges and structures. About 15 s for small areas; large repairs take longer and stay sharp.");
             } else {
-                theme::hint(ui, "Better at continuing lines, edges and structures. About 15 s per removal. One-time download; photos stay on this PC.");
+                theme::hint(ui, "Better at continuing lines, edges and structures. About 15 s for small areas; large repairs take longer and stay sharp. One-time download; photos stay on this PC.");
             }
             ui.label(RichText::new(crate::aimodel::MODEL_CREDIT).size(10.5).color(WEAK));
         } else {

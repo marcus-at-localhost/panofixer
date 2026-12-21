@@ -52,8 +52,8 @@ never change the person's settings.
 | `src/main.rs` | Argument parsing, CLI modes (`--develop`, `--stitch`, `--raw-engine`), window setup, exclusive output creation (`create_new`). |
 | `src/app.rs` | `App` state, `update`, input and shortcuts, top/status bars, side panel cards (file, view, 360° metadata, starting view, recenter & level, color, export, Street View, settings), save/export orchestration, undo/redo history, self-test scripts. |
 | `src/app/retouch_ui.rs` | Retouch card, brush input and marks overlay in the 360° view, background fixes and rebuilds, retouch self-test phases. |
-| `src/retouch.rs` | Retouch engine: brush stamps on the sphere, rectilinear work picture, content-aware fill (multi-scale patch matching + voting), AI fill crop/resample, clone, blending fixes into the equirectangular pixels, marks map. |
-| `src/aimodel.rs` | Optional Retouch AI fill: LaMa ONNX model (208 MB, fixed 512 × 512 input), pinned download URL, SHA-256 check, pure-Rust tract inference. |
+| `src/retouch.rs` | Retouch engine: brush stamps on the sphere, rectilinear work picture, content-aware fill (multi-scale patch matching + voting), AI fill (crop-wide pass plus native-resolution detail tiles for large holes), clone, blending fixes into the equirectangular pixels, marks map. |
+| `src/aimodel.rs` | Optional Retouch AI fill: LaMa ONNX model (208 MB, fixed 512 × 512 input), pinned download URL, SHA-256 check, pure-Rust tract inference (one prepared model shared by concurrent fills). |
 | `src/app/raw_ui.rs` | RAW development card (Balanced, profile switching, compare), engine setup dialog, RAW progress UI. |
 | `src/auto.rs` | Event queue, frame counting, screenshot capture and report writing for `--screenshot` and `--self-test`. |
 | `src/render.rs` | Direction/camera math, equirectangular sampling with image pyramid, perspective lens rendering, full-sphere re-projection (Turn column shift; Tilt/Roll sphere re-projection). |
@@ -115,6 +115,9 @@ and the grade). The Retouch card exposes Move, Brush, Eraser, and Clone; while a
 Space+drag or right/middle-drag moves the view, and the tool returns to Move after a repair or Mark
 the nadir. Remove runs Texture (built in) or AI (`aimodel`: optional LaMa 208 MB ONNX model downloaded
 from a pinned URL, SHA-256 verified, run through tract); both produce `Patch`es on the same selection.
+For crop sides over 512 px, AI fill runs a crop-wide pass as a smooth base and native-resolution
+512 px tiles in a bounded pool, adding each tile's high-pass detail (result minus Gaussian blur)
+into the hole across overlapping tiles.
 
 **Color.** `Grade` is part of the edit snapshot and undo history. `effective_grade` inserts the
 Balanced table first (RAW only) and the view/export/save paths all use the same prepared tables.

@@ -240,6 +240,19 @@ captures its source pixels and mask. The latest repair can replace its top patch
 method. Matching history snapshots are amended in place to preserve subsequent color and geometry
 steps. Cached variants can be applied without rerunning inference.
 
+**High-resolution AI detail:** A single 512 × 512 pass is sharp only while the hole fits that scale;
+enlarging the 512 px result over a large crop caused visible blur on person-plus-shadow selections.
+For crop sides over 512 px, AI fill keeps the crop-wide pass as the smooth, consistent base and runs
+native-resolution 512 px tiles over the hole (48 px margin context, at least 128 px overlap, at most
+nine tile positions), adding each tile's high-frequency detail (tile result minus a Gaussian blur,
+σ = 3 px, 64 px edge fade) onto that base. The base and tiles run together in a pool of up to five
+inferences on the shared loaded model. A dynamic-shape LaMa export was tested offline: it gave clean
+1024 px results in 8 s under ONNX Runtime, but tract 0.23 cannot analyse its dynamic Range nodes, and
+a pre-specialized static 1024 graph took 46 s in tract (768 px: 27 s). The native-tile hybrid stays
+pure-Rust with the existing pinned 208 MB model and reached comparable sharpness on the test image.
+**Why:** It fixes the blur without a new model download or a much slower high-resolution graph, and
+blending only high-frequency detail avoids visible tile color seams.
+
 ## D23 – Retouch navigation is never locked by a paint tool
 
 **Decision:** The Retouch card exposes Move, Brush, Eraser, and Clone directly. While a paint tool is

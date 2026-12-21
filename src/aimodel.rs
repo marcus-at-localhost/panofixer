@@ -1,8 +1,9 @@
 //! Optional AI fill for Retouch: the LaMa inpainting model (about 208 MB, fixed 512 x 512 input),
 //! downloaded on demand from a pinned address, checked against its SHA-256 checksum, and run on
-//! the CPU with a pure-Rust inference engine (no extra runtime to install). Nothing is downloaded
-//! until the person asks for it; the model stays in Pano360's private data folder and can be
-//! removed again.
+//! the CPU with a pure-Rust inference engine (no extra runtime to install). The prepared model is
+//! shared, so several fills (a crop-wide pass and native-resolution tiles) can run together.
+//! Nothing is downloaded until the person asks for it; the model stays in Pano360's private data
+//! folder and can be removed again.
 
 use crate::rawengine;
 use sha2::{Digest, Sha256};
@@ -109,8 +110,13 @@ pub fn remove() -> Result<(), String> {
 
 type Plan = Arc<TypedRunnableModel>;
 
-/// The prepared model (loaded once per session on first use).
+/// The prepared model (loaded once per session on first use). Concurrent fill calls share it.
 static LOADED: Mutex<Option<Plan>> = Mutex::new(None);
+
+/// Load and optimize the model once before several fills run at the same time.
+pub fn prepare() -> Result<(), String> {
+    load().map(|_| ())
+}
 
 fn load() -> Result<Plan, String> {
     if let Some(p) = LOADED.lock().unwrap().as_ref() {

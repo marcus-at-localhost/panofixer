@@ -128,7 +128,10 @@ Full description: docs/RAW.md.
 | Vote weighting | e^(−d / 2σ²), σ² = 25 % quantile of match distances (10 % on the last full-size pass) | `retouch::VOTE_SHARP*` |
 | Clone | copies the sphere rotated by the smallest rotation from the first stroke point to the Alt+click source | `retouch::rotation_between` |
 | Retouch view while painting | Move tool, Space+drag, or right/middle-drag; the tool returns to Move after a repair or Mark the nadir | `App::retouch_card`, `App::viewer` |
-| LaMa AI model | 208 044 816 bytes, 512 × 512 input, pinned SHA-256; about 12–15 s per fill after about 7 s first load (measured on this PC, pure-Rust engine) | `aimodel::MODEL_*`, `aimodel::SIZE` |
+| LaMa AI model | 208 044 816 bytes, 512 × 512 input, pinned SHA-256; about 5–7 s first load; small areas use one fill, about 12–15 s (measured on this PC, pure-Rust engine) | `aimodel::MODEL_*`, `aimodel::SIZE` |
+| AI crop-wide pass | crop side = hole bounding box × 2, clamped to 64 px..work picture, resampled to 512 × 512; for crop sides over 512 px it is the smooth base of the result | `retouch::AI_CONTEXT`, `retouch::ai_crop`, `retouch::ai_fill_with` |
+| AI native detail pass | for crop sides over 512 px: 512 px tiles at native work-picture resolution cover the hole bounding box plus 48 px margin, overlap neighbors by at least 128 px, use at most 9 tile positions and 5 concurrent inferences. Each tile adds its high-frequency detail (tile result minus Gaussian blur, σ = 3 px, edge-weighted with a 64 px linear fade) onto the crop-wide fill. Hole pixels beyond the tile budget keep the crop-wide fill | `retouch::AI_TILE_*`, `retouch::AI_MAX_*`, `retouch::AI_DETAIL_SIGMA`, `retouch::ai_fill_with` |
+| AI fill time, large areas | crop-wide pass plus native tiles run together: about 25–45 s including first load for a 4–6 tile selection (measured on this PC) | `docs/STATUS.md` |
 | History | each repair is one undo step, including its alternate result. A pending mask has its own stroke undo | `Snapshot::retouch` |
 
 ## Saving – two modes

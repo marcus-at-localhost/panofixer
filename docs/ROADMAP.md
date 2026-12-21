@@ -26,7 +26,9 @@ Check in the person's target 360° viewer or publishing site whether
 - Check Texture and LaMa AI fills on the person's own tripod, selfie-stick, and shadow shots; tune
   context size, patch size, and voting from what they show.
 - Validate the LaMa AI option (208 MB, on-demand download) on more real photos at inspection zoom;
-  keep Texture as the fast default and compare both results on the same selection.
+  large areas now use native-resolution tiles whose high-pass detail is added to the crop-wide fill
+  (see STATUS.md). Check tile seams, the 9-tile budget, and run time on long shadow selections; keep
+  Texture as the fast default and compare both results on the same selection.
 - Reduce visible repeats on large Texture fills (penalize reusing the same source area).
 
 ## 3. Color tools
