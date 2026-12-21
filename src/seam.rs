@@ -26,7 +26,7 @@ use std::f32::consts::TAU;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// Changes whenever the estimator or the warp changes (part of cache identities and provenance).
-pub const ALGORITHM: &str = "seam-flow-1";
+pub const ALGORITHM: &str = "seam-flow-2";
 
 /// Matching rows are this many strip pixels apart.
 const STEP: usize = 8;
@@ -599,20 +599,30 @@ fn local_quality(s: &Strip, ga: &Gray, gb: &Gray, y: f32, f: Flow, slope: f32) -
 /// clear gain, or softer seam. A diagnostic for reports.
 pub static REJECTIONS: [AtomicUsize; 3] = [AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0)];
 
-/// Judge every knot on its own displacement and attenuate smoothly around the rejected ones;
-/// returns the number rejected.
+// Each failed pass removes at least one nonzero knot. Revisit only intervals
+// whose endpoints changed, including the interval across the ring boundary.
 fn guard(knots: &mut [Flow], s: &Strip, ga: &Gray, gb: &Gray, slope: f32) -> usize {
+    let count = |v: &[Flow]| v.iter().filter(|k| k.x.hypot(k.y) >= 0.18).count();
+    let initial = count(knots);
+    let mut dirty = vec![true; knots.len()];
+    let mut taper = true;
+    while reject_bad(knots, s, ga, gb, slope, taper, &mut dirty) {
+        taper = false;
+    }
+    initial - count(knots)
+}
+
+fn reject_bad(knots: &mut [Flow], s: &Strip, ga: &Gray, gb: &Gray, slope: f32, taper: bool, dirty: &mut [bool]) -> bool {
     let len = knots.len();
     let verdict: Vec<bool> = (0..len)
         .into_par_iter()
         .map(|k| {
             let f = knots[k];
-            if f.x.hypot(f.y) < 0.18 {
-                return false;
-            }
+            if !dirty[k] { return false; }
             // Between this knot's matching row and the next one.
             let y = (k * STEP) as f32 + STEP as f32 / 2.0;
             let g = Flow { x: 0.5 * (f.x + knots[(k + 1) % len].x), y: 0.5 * (f.y + knots[(k + 1) % len].y), q: 0.0 };
+            if g.x.abs() + g.y.abs() < 0.18 { return false; }
             match (local_quality(s, ga, gb, y, Flow::default(), slope), local_quality(s, ga, gb, y, g, slope)) {
                 (Some((a0, s0)), Some((a1, s1))) => {
                     let why = if a1 < NEED_MIN { 0 } else if a1 < a0 + NEED_GAIN { 1 } else { 2 };
@@ -628,22 +638,28 @@ fn guard(knots: &mut [Flow], s: &Strip, ga: &Gray, gb: &Gray, slope: f32) -> usi
             }
         })
         .collect();
-    let rejected = verdict.iter().filter(|&&r| r).count();
-    if rejected == 0 {
-        return 0;
+    if !verdict.iter().any(|&v| v) {
+        return false;
     }
-    // A rejected knot is removed and its neighbors keep half (one knot away) and full (two away)
-    // of their validated displacement: less of a correction that helps is still no harm, so
-    // they are not judged again.
-    let wrap = |x: i32| x.rem_euclid(len as i32) as usize;
-    let att: Vec<f32> = (0..len as i32)
-        .map(|i| (-2..=2).filter(|&k| verdict[wrap(i + k)]).map(|k| ease(k.abs() as f32 / 2.0)).fold(1.0, f32::min))
-        .collect();
-    for (k, a) in knots.iter_mut().zip(att) {
+    let mut scale = vec![1.0f32; len];
+    for (i, &bad) in verdict.iter().enumerate() {
+        if !bad { continue; }
+        let k = if knots[i].x == 0.0 && knots[i].y == 0.0 { (i + 1) % len } else { i };
+        scale[k] = 0.0;
+        if taper {
+            for j in [(k + len - 1) % len, (k + 1) % len] {
+                scale[j] = scale[j].min(0.5);
+            }
+        }
+    }
+    for i in 0..len {
+        dirty[i] = scale[i] != 1.0 || scale[(i + 1) % len] != 1.0;
+    }
+    for (k, a) in knots.iter_mut().zip(scale) {
         k.x *= a;
         k.y *= a;
     }
-    rejected
+    true
 }
 
 // ---- Entry point --------------------------------------------------------------------------------
@@ -674,7 +690,7 @@ pub fn estimate(src: &Decoded, geo: &Geometry, layout: &Layout, cancel: &AtomicB
         return Ok((None, fallback("too little detail along the seam", t)));
     }
     // Validate on the high-passed strips (brightness with the local average removed): every
-    // knot once, on its own displacement.
+    // interval again after any changes.
     let slope = geo.blend_slope();
     let (ha, hb) = (strip.a.high(), strip.b.high());
     let had = knots.iter().filter(|k| k.x.hypot(k.y) >= 0.18).count();
@@ -683,7 +699,9 @@ pub fn estimate(src: &Decoded, geo: &Geometry, layout: &Layout, cancel: &AtomicB
     let coverage = moved as f32 / knots.len() as f32;
     if moved == 0 {
         let why = if had > 0 { "the correction did not hold up locally" } else { "no reliable seam matches" };
-        return Ok((None, fallback(why, t)));
+        let mut report = fallback(why, t);
+        report.proposed = had as f32 / knots.len() as f32;
+        return Ok((None, report));
     }
     // Per ring position, radians.
     let len = knots.len();
@@ -700,6 +718,12 @@ pub fn estimate(src: &Decoded, geo: &Geometry, layout: &Layout, cancel: &AtomicB
     // What the correction changes where the lenses are blended, on a coarse grid of output pixels.
     let before = disagreement(src, geo, layout, None);
     let after = disagreement(src, geo, layout, Some(&field));
+    if !after.is_finite() || !before.is_finite() || after >= before {
+        let mut report = fallback("alignment did not improve overall lens agreement", t);
+        report.disagreement = Some((before, after));
+        report.proposed = had as f32 / len as f32;
+        return Ok((None, report));
+    }
     Ok((Some(field), Report { requested: Alignment::Flow, result: "flow", algorithm: ALGORITHM, reason: None, coverage, seconds: t.elapsed().as_secs_f32(), disagreement: Some((before, after)), proposed: had as f32 / knots.len() as f32 }))
 }
 
@@ -873,6 +897,18 @@ mod tests {
     /// A texture with `fine` detail (3–8 px), the second lens shifted by `dx` and 20 % darker.
     fn shifted(dx: f32, fine: f32, seed: f32) -> Strip {
         textured_with(256, dx, 0.0, 0.8, false, seed, fine)
+    }
+
+    #[test]
+    fn guard_rechecks_tapered_neighbors_across_the_wrap() {
+        let s = shifted(3.0, 3.0, 0.0);
+        let (a, b) = (s.a.high(), s.b.high());
+        let mut knots = vec![Flow { x: 3.0, y: 0.0, q: 1.0 }; 32];
+        knots[0].x = -9.0;
+        guard(&mut knots, &s, &a, &b, 18.0);
+        assert!(knots.iter().any(|k| k.x > 0.0));
+        assert_eq!(knots[0].x, 0.0);
+        assert!(!reject_bad(&mut knots, &s, &a, &b, 18.0, false, &mut [true; 32]));
     }
 
     #[test]

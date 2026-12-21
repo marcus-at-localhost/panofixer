@@ -455,9 +455,11 @@ fn is_supported(p: &Path) -> bool {
     is_jpeg(p) || rawjob::is_dng(p) || x5::is_insp(p)
 }
 
-fn list_jpegs(dir: &Path) -> Vec<PathBuf> {
-    let mut v: Vec<PathBuf> = std::fs::read_dir(dir)
-        .map(|rd| rd.filter_map(|e| e.ok().map(|e| e.path())).filter(|p| p.is_file() && is_jpeg(p)).collect())
+fn list_photos(path: &Path) -> Vec<PathBuf> {
+    let dir = path.parent().unwrap_or(Path::new(""));
+    let matches: fn(&Path) -> bool = if x5::is_insp(path) { x5::is_insp } else if rawjob::is_dng(path) { rawjob::is_dng } else { is_jpeg };
+    let mut v: Vec<PathBuf> = std::fs::read_dir(if dir.as_os_str().is_empty() { Path::new(".") } else { dir })
+        .map(|rd| rd.filter_map(|e| e.ok().map(|e| dir.join(e.file_name()))).filter(|p| matches(p) && p.is_file()).collect())
         .unwrap_or_default();
     v.sort_by_key(|p| file_name(p).to_lowercase());
     v
@@ -1029,15 +1031,18 @@ impl App {
         self.job_label = format!("Opening {}…", file_name(&path));
         if let Some(dir) = path.parent() {
             self.settings.last_dir = Some(dir.to_path_buf());
-            if !self.list.iter().any(|p| p == &path) {
-                self.list = list_jpegs(dir);
-            }
         }
         std::thread::spawn(move || {
             let _ = tx.send(load(path));
             c.request_repaint();
         });
         self.job = Some(Job::Load(rx));
+    }
+
+    fn update_browse_list(&mut self, path: &Path) {
+        if !self.list.iter().any(|p| p == path) {
+            self.list = list_photos(path);
+        }
     }
 
     fn step(&mut self, ctx: &egui::Context, delta: i64) {
@@ -1267,6 +1272,7 @@ impl App {
                         }
                         self.velocity = Vec2::ZERO;
                         self.new_document();
+                        self.update_browse_list(&doc.path);
                         self.doc = Some(doc);
                         self.doc_serial += 1;
                         self.load_error = None;
@@ -4456,6 +4462,19 @@ impl eframe::App for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn browse_by_source_format() {
+        let dir = std::env::temp_dir().join(format!("pano-browse-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let paths = ["a.INSP", "B.insp", "c.DnG", "d.jpeg", "e.JPG", "f.txt"].map(|name| dir.join(name));
+        for p in &paths { std::fs::File::create_new(p).unwrap(); }
+        assert_eq!(list_photos(&paths[1]), paths[..2]);
+        assert_eq!(list_photos(&paths[2]), paths[2..3]);
+        assert_eq!(list_photos(&paths[3]), paths[3..5]);
+        for p in paths { std::fs::remove_file(p).unwrap(); }
+        std::fs::remove_dir(dir).unwrap();
+    }
 
     fn temp_copy(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join("pano360-unit");

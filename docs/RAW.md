@@ -216,14 +216,14 @@ change it; an open document is never re-rendered on its own. The setting does no
 2. Coarse-to-fine patch matching on high-passed brightness with ambiguity rejection and a forward/backward check,
    robust neighborhood consensus around the ring, periodic smoothing, a bounded step between neighbors and a
    displacement limit of 1.5°.
-3. Safeguard: every proposed warp is checked once, on its own displacement, over the rows around its
+3. Safeguard: each interpolated displacement is checked at the midpoint between knots, over the rows around its
    position and on samples beside the matching patches against the unmodified geometry. It must
    raise the correlation of the two lenses by at least 0.05 (independent of an exposure difference
    between them), leave a correlation of at least 0.05 and must not lower the energy of the blended
-   edges by more than 10 %. A rejected knot is removed and its neighbors keep half and full of their
-   validated displacement (less of a correction that helps is no harm), so a knot is never judged a
-   second time on an attenuated value. If nothing reliable remains, the base geometry is used and the
-   reason is reported. The thresholds were calibrated on 5,246 proposed knots of 13 real ONE X2
+   edges by more than 10 %. The first pass halves neighboring displacements around rejected knots.
+   Every changed interval is checked again until stable. If nothing reliable remains or the
+   mean lens disagreement across the sampled blend fails to decrease, the base geometry is used
+   and the reason is reported. The report retains the rejected candidate's scores when available. The thresholds were calibrated on 5,246 proposed knots of 13 real ONE X2
    photos: the lenses' agreement rises from 0.07 to 0.24 with the proposed warps and stays at 0.015
    with the same warps in the opposite direction, 36 % of the proposals show no gain and are
    dropped, and the absolute agreement after a correct warp is far below what test patterns reach,
@@ -235,11 +235,11 @@ The field is always estimated from the freshly developed or decoded base, never 
 JPEG. The requested alignment and the algorithm revision are part of the identity of a kept development, so a cached
 profile is only reused for the same alignment. The quick preview keeps the base geometry (the card says that the seam
 updates in the full render). The File card shows the actual result: optical flow with the share of the seam it covers,
-or standard with the reason it was skipped. EXIF Software names the algorithm (`seam-flow-1`) only when flow was
+or standard with the reason it was skipped. EXIF Software names the algorithm (`seam-flow-2`) only when flow was
 used. `--develop` and `--stitch` report the requested and actual alignment, the share of the seam proposed and
 covered, why knots were rejected and how much the two lenses' disagreement in the blended zone changed.
 
-Measured on 13 real ONE X2 photos (test PC): estimation 0.1–0.2 s; the matcher proposes a correction on 10–87 % of
+Earlier seam-flow-1 measurements on 13 real ONE X2 photos (test PC): estimation 0.1–0.2 s; the matcher proposes a correction on 10–87 % of
 the seam and the safeguard keeps 6–60 % of it; the mean difference of the two lenses in the blended zone drops by
 0–16 % (for example 16.5 → 13.9 levels, 12.2 → 10.4, 18.6 → 17.2) and never rose on these photos. Two photos with
 little detail along the seam fall back. Without the safeguard the same proposals drop the difference by up to 27 %,

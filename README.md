@@ -11,6 +11,10 @@ and tiny planets, and publishes panoramas with a GPS position to Google Street V
 
 ![Pano360 showing the built-in city panorama in the 360° view, with the Recenter & level and Color sections and the Settings button in the top bar](docs/pano360.png)
 
+Command-line exports with `--develop` and `--stitch` require new filenames for both the JPEG and its
+`.jpg.json` report. Use a fresh report path with `--stitch ... --check` as well. A folder check
+returns a failure status when no INSP files are found, a file is refused or the scan fails.
+
 ## Fix your first panorama
 
 1. Save the unsigned `pano360.exe` in a permanent folder and run it. No installer is needed.
@@ -73,7 +77,7 @@ and tiny planets, and publishes panoramas with a GPS position to Google Street V
   another photo or saving starts a new history.
 - **Copy & paste** works in every input with the Windows clipboard: text fields have Cut / Copy / Paste / Select all
   on right-click, number fields have Copy value / Paste value (accepts "12,5°" or "4000 px").
-- Browse the other JPEGs in the folder (Page Up / Page Down), drag & drop, unsaved-changes prompt, optional `.bak`
+- Browse the same file type in the folder (JPEG, DNG or INSP) with Page Up / Page Down, drag & drop, unsaved-changes prompt, optional `.bak`
   backup before the first overwrite. Saving writes a temporary file and then replaces the original.
 
 </details>

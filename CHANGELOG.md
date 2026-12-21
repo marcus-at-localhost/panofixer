@@ -46,6 +46,13 @@
 
 ### Fixed
 
+- Command-line development, stitching and inspection refuse to overwrite existing photos or reports.
+  Empty folders, scan failures and report write failures now return an error.
+- Page Up and Page Down now browse other INSP or DNG files when you open one.
+  JPEG browsing stays within JPEGs. Opening several files together keeps that selection.
+- Optical flow rechecks neighboring corrections after a rejection and falls back to standard stitching
+  if the overall sampled agreement between the lenses fails to improve.
+
 - The last British spellings in the interface, messages and documentation (for example "leveled", "grayscale",
   "canceled") now use American English.
 

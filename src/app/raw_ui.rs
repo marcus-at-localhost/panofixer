@@ -87,7 +87,6 @@ impl App {
         }
         if let Some(dir) = path.parent() {
             self.settings.last_dir = Some(dir.to_path_buf());
-            self.list = list_jpegs(dir);
         }
         let (tx, rx) = channel();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -109,7 +108,6 @@ impl App {
     fn start_develop(&mut self, ctx: &egui::Context, path: PathBuf, engine: Engine) {
         if let Some(dir) = path.parent() {
             self.settings.last_dir = Some(dir.to_path_buf());
-            self.list = list_jpegs(dir);
         }
         let (tx, rx) = channel();
         let cancel = Arc::new(AtomicBool::new(false));
@@ -180,6 +178,7 @@ impl App {
         self.velocity = Vec2::ZERO;
         // Opening a DNG always starts with Natural and Balanced off.
         self.new_document();
+        self.update_browse_list(&doc.path);
         self.doc = Some(doc);
         self.doc_serial += 1;
         self.load_error = None;
