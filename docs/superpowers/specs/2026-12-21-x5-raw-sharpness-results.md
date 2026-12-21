@@ -5,7 +5,8 @@ Spec: [2026-12-21-x5-raw-sharpness.md](2026-12-21-x5-raw-sharpness.md).
 
 All generated images, crops, sidecars and measurement files stayed outside Git under
 `app/target/x5-sharpness/` (ignored by Git). No photo source was modified. The optional
-sharpening prototype is not yet part of this baseline record.
+sharpening prototype was tested in Task 2 and removed again after neither candidate passed
+acceptance; the retained tree contains no sharpening option or prototype source file.
 
 ## Task 1 — Full-resolution baseline
 
@@ -237,3 +238,117 @@ candidate passes acceptance.
 
 Caveat: global JPEG comparisons cannot assign the remaining differences to optics,
 demosaicing, stitching or camera sharpening; the diagnosis stays provisional.
+
+## Task 2 — Opt-in output sharpening test
+
+### Prototype implementation and checks
+
+An experimental maintenance-only `--sharpen 0..100` option was implemented per plan:
+`src/raw_sharpen.rs` applied a luminance pass on interleaved RGB after Balanced and before JPEG
+encoding, with a separable `[1, 2, 1] / 4` blur, horizontal wraparound, row clamping, residual
+suppression below 2, delta bounded to ±8 and to channel range, and per-row cancellation. The
+CLI parser rejected duplicate, missing, malformed and out-of-range values; positive values were
+refused for non-X5 layouts before engine startup or output reservation. EXIF Software appended
+` · output sharpening <n>%` only for an applied positive amount; quick preview and default
+Software stayed unchanged.
+
+Before candidate renders: `cargo test` reported 106 passed, 0 failed, 1 ignored (the four
+`raw_sharpen` unit tests and `sharpen_option_is_strict` added to the previous 101 passing tests).
+`cargo build --release` succeeded. With frame 074 Soft and identical inputs, omitted `--sharpen`
+and `--sharpen 0` produced byte-identical JPEGs (SHA-256
+`8937469A248DA2EE18E476537B1120CB91F5149F089DCD36BE07B05294D8936D`) and identical EXIF
+Software. `--sharpen 101` exited 2 with no JPEG and no sidecar; supported ONE X2 DNG 243 with
+`--sharpen 20` exited 1 with `--sharpen is available only for Insta360 X5 DNG photos` and no
+JPEG or sidecar. The existing `--self-test` passed all 15 steps.
+
+### Candidate renders
+
+Each of the six baseline views was rendered again with fresh output paths under
+`target/x5-sharpness/s20/` and `target/x5-sharpness/s40/` using the same engine, profiles,
+Classic stitch, standard alignment, Balanced 0 and native 11904 × 5952 output, adding
+`--sharpen 20` or `--sharpen 40`. All 12 runs exited 0 with `ok: true`; sidecars recorded
+`sharpen_amount` 20 or 40 and the matching EXIF Software suffix. Stage timings from the sidecars
+(seconds; total is the sum of reported stages):
+
+| Run | 20 % develop / stitch / sharpen / encode / total | 40 % develop / stitch / sharpen / encode / total |
+| --- | --- | --- |
+| 074 Soft | 10.11 / 1.14 / 0.69 / 1.78 / 13.77 | 9.50 / 1.18 / 0.55 / 1.29 / 12.56 |
+| 074 Natural | 11.69 / 1.15 / 0.76 / 1.87 / 15.52 | 11.01 / 1.51 / 0.90 / 2.10 / 15.57 |
+| 083 Soft | 11.21 / 1.26 / 0.83 / 1.80 / 15.15 | 12.32 / 1.40 / 0.80 / 1.96 / 16.56 |
+| 083 Natural | 12.50 / 1.26 / 0.74 / 1.78 / 16.36 | 13.33 / 1.50 / 0.69 / 1.57 / 17.15 |
+| 140 Soft | 10.59 / 1.20 / 0.77 / 1.87 / 14.48 | 12.05 / 1.33 / 0.95 / 1.97 / 16.35 |
+| 140 Natural | 11.81 / 1.24 / 0.79 / 1.83 / 15.72 | 11.99 / 1.36 / 0.83 / 1.88 / 16.11 |
+
+The sharpening pass itself took 0.55–0.95 s. Peak working set measured by polling the process on
+frame 074 Soft was 822.6 MB baseline, 823.0 MB at 20 %, and 822.8 MB at 40 %; all six 40 % runs
+stayed between 822.6 and 822.9 MB. The O(width) scratch rows add no measurable peak memory.
+
+### Edge width comparison (output pixels)
+
+Values are Soft baseline / 20 % / 40 %, then Natural baseline / 20 % / 40 %, then the camera
+JPEG reference. Same frozen scan lines, plateaus and interpolation as Task 1; full numbers
+including contrast and overshoot are in `target/x5-sharpness/candidate_measurements.json`.
+
+| Frame / edge | Soft base / 20 / 40 | Natural base / 20 / 40 | Camera |
+| --- | --- | --- | --- |
+| 074 statue raised-arm silhouette | 3.11 / 3.11 / 2.93 | 2.97 / 2.85 / 2.84 | 3.32 |
+| 074 statue beard/face silhouette | 2.80 / 2.73 / 2.58 | 3.05 / 2.92 / 2.89 | 3.76 |
+| 074 statue hand silhouette | 2.93 / 2.90 / 2.94 | 2.90 / 2.95 / 2.85 | 3.86 |
+| 074 statue finger top edge | 4.33 / 4.40 / 4.43 | 4.63 / 4.32 / 4.51 | 4.58 |
+| 074 statue beard/collar internal edge | 5.41 / 5.38 / 5.14 | 5.51 / 5.43 / 5.31 | 5.27 |
+| 074 statue jacket left silhouette | 3.44 / 3.36 / 3.26 | 3.39 / 3.39 / 3.32 | 3.51 |
+| 074 utility pole left edge | 3.68 / 3.74 / 3.46 | 3.64 / 3.56 / 3.32 | 3.50 |
+| 074 right pavilion roof edge | 2.48 / 2.24 / 1.96 | 2.36 / 2.05 / 2.08 | 2.18 |
+| 074 building wall edge (blend) | 5.97 / 5.52 / 5.30 | 5.27 / 5.47 / 5.07 | 6.07 |
+| 083 left person jacket silhouette | 8.47 / 8.45 / 8.44 | 8.45 / 8.36 / 8.40 | 5.50 |
+| 083 right person hair/skin edge | 4.95 / 4.88 / 4.86 | 4.74 / 4.68 / 4.58 | 4.16 |
+| 083 distant tree top silhouette 1 | 12.33 / 12.23 / 12.23 | 12.23 / 12.20 / 12.11 | 12.59 |
+| 083 distant tree top silhouette 2 | 14.40 / 14.38 / 14.15 | 13.94 / 14.05 / 13.90 | 14.54 |
+| 140 person jaw/chin edge | 4.19 / 4.01 / 3.89 | 4.03 / 3.90 / 3.83 | 3.77 |
+| 140 person sleeve/hand edge | 7.32 / 7.32 / 7.16 | 6.97 / 7.01 / 6.95 | 5.65 |
+| 140 stone pillar cap top edge | 5.33 / 5.26 / 5.20 | 5.15 / 5.03 / 4.98 | 6.18 |
+| 140 stone pillar cap left edge | 5.35 / 5.42 / 5.41 | 5.37 / 5.27 / 5.15 | 5.12 |
+
+The pass narrows some edges by 0.1–0.4 px (074 pavilion roof, 074 blend wall, 140 jaw/chin) and
+leaves the wide lens-0 person edges essentially unchanged: 083 left jacket remains 8.44 px versus
+5.50 px in the camera JPEG, and 140 sleeve/hand remains 7.16 px versus 5.65 px. It does not close
+the reference gap.
+
+### Visual review and local texture
+
+Aligned 100 % panels and 2–4 × nearest zooms were reviewed for frame 074 statue beard/hand/jacket,
+pole, pavilion roof and blend wall; frame 083 right person face, left jacket edge, grass and lake
+tree line; and frame 140 person face, sleeve/hand and stone cap. Panels are in
+`target/x5-sharpness/review/`.
+
+- **No visible artifacts:** neither 20 % nor 40 % introduced visible halos, added noise, color
+  fringes or seam artifacts in the reviewed crops. Sky patch noise statistics were unchanged at
+  both settings (high-pass RMS: 074 0.289 Soft / 0.148 Natural; 083 0.185 / 0.149; 140 0.212 /
+  0.212; mean and standard deviation identical to baseline). The residual suppression below 2
+  and the ±8 bound keep the pass conservative.
+- **No visible repeatable detail gain:** the changes are barely perceptible even in 2–4 × nearest
+  zooms. 40 % shows slightly more micro-contrast than 20 % in the 083 grass/face and 074 beard,
+  but the overall gain is not a visible improvement in repeatable detail across both lens
+  interiors of frame 074 and frames 083/140. Measured high-pass RMS changes on Soft / Natural
+  were: 074 beard 0.978 → 1.028 → 1.066 / 1.082 → 1.135 → 1.181; 074 hand 1.038 → 1.077 →
+  1.115 / 1.107 → 1.155 → 1.208; 074 jacket 0.582 → 0.601 → 0.614 / 0.628 → 0.651 → 0.669; 083
+  face 2.137 → 2.289 → 2.440 / 2.398 → 2.579 → 2.749; 083 grass 2.577 → 2.774 → 2.958 / 2.878 →
+  3.108 → 3.325; 140 face 0.910 → 0.934 → 0.956 / 0.976 → 1.011 → 1.043; 140 hand 0.533 →
+  0.534 → 0.536 / 0.558 → 0.559 → 0.562; 140 stone 1.336 → 1.401 → 1.457 / 1.460 → 1.535 →
+  1.603. Mean absolute pixel change over these regions was 0.004–0.48 levels at 20 % and
+  0.011–0.71 levels at 40 % (largest single-channel change 13 levels at one 083 face edge).
+- **Gap remains:** the camera JPEG still has clearly stronger beard/finger/jacket texture on 074,
+  grass/face detail on 083 and stone/person detail on 140 than either Pano360 profile at 20 % or
+  40 %. The camera JPEG also keeps its brighter/cyan sky and higher edge contrast.
+
+### Decision for Task 2
+
+Neither 20 % nor 40 % satisfies the acceptance requirement of visibly improving repeatable detail
+in both lens interiors on frame 074 and at least one of frames 083/140. Both settings are
+rejected: the prototype code (`src/raw_sharpen.rs`, the `--sharpen` parser and CLI wiring, the
+`rawjob::Options` field and Software suffix, and the explicit X5/desktop `Options` adjustments)
+was removed, leaving the default CLI and desktop rendering unchanged. No README, MECHANICS,
+mechanics.json or CHANGELOG entry was kept because no option or default remains. The study report
+and results remain local outside Git in `target/x5-sharpness/`. A future desktop control or
+sharpen default would require a separate decision and a different approach than this conservative
+luminance unsharp mask.

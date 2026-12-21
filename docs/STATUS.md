@@ -1,14 +1,15 @@
 # Status
 
-_Last updated: 2026-12-21, after recording the X5 RAW sharpness baseline. Update this file after
-every completed task.
+_Last updated: 2026-12-21, after completing the X5 RAW sharpness study. Update this file after
+every completed task._
 
 Project instructions now require English for prompts, handoffs, documentation, and similar deliverables.
 
-The [X5 RAW sharpness study](superpowers/specs/2026-12-21-x5-raw-sharpness-results.md) has its
-full-resolution Soft/Natural baseline renders and edge measurements recorded for frames 074, 083
-and 140. Wider lens-interior edges recur on frames 083 and 140 and texture is visibly weaker on
-074 and the other frames; the opt-in 20 % / 40 % sharpening test from Task 2 is pending.
+The [X5 RAW sharpness study](superpowers/specs/2026-12-21-x5-raw-sharpness-results.md) recorded
+full-resolution Soft/Natural baselines and edge measurements for frames 074, 083 and 140. The
+opt-in 20 % and 40 % output-sharpening candidates did not visibly improve repeatable detail and
+were rejected; the prototype (`--sharpen`) was removed and the default CLI and desktop rendering
+are unchanged. The gap to the camera JPEG remains open for a future decision.
 
 ## Snapshot
 
@@ -18,7 +19,7 @@ and 140. Wider lens-interior edges recur on frames 083 and 140 and texture is vi
 - **Verification (2026-12-21, Windows x64 GNU toolchain):**
   - `cargo test`: 102 tests, 101 passed, 0 failed, 1 ignored (`grade_8k_benchmark`, a manual benchmark).
   - `cargo build --release`: succeeds; `dist/pano360.exe` rebuilt from the current source.
-  - `--screenshot` and `--self-test`: both pass on the generated demo panorama; all self-test steps green.
+  - `--screenshot` and `--self-test`: both pass on the generated demo panorama; all 15 self-test steps green.
   - `mechanics.json`: 110 values, 0 estimated; runtime behavior is not measured against them automatically.
 
 ## Working functionality
