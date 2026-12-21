@@ -621,6 +621,15 @@
    "group": "raw",
    "value": "ColorMatrix1 usable, CalibrationIlluminant1, ProfileHueSatMapDims hue 1-360 / sat 2-64 / val 1-64, matching length, hue shift within 180 deg, scales 0-4",
    "source": "src/x5.rs Header::embedded_profile"
-  }
- ]
-}
+  },
+    {"name":"Seam alignment","value":"off by default; Settings: Stitching; applies to the next supported ONE X2 or X5 DNG or INSP opened","group":"raw","source":"src/app.rs Settings::seam_flow"},
+    {"name":"Seam alignment method","value":"seam-flow-1","group":"raw","source":"src/seam.rs ALGORITHM"},
+    {"name":"Seam alignment strip","value":"352 columns across the seam (about 10.4 degrees at 6080 ring positions), matching rows every 8 positions","group":"raw","source":"src/seam.rs STRIP_W, STEP, RING_TARGET"},
+    {"name":"Seam alignment displacement limit","value":"1.5","group":"raw","unit":"deg","source":"src/seam.rs MAX_DEG"},
+    {"name":"Seam alignment band","value":"6","group":"raw","unit":"deg","source":"src/seam.rs BAND_DEG"},
+    {"name":"Seam alignment fade","value":"4.3","group":"raw","unit":"deg","source":"src/seam.rs TAPER_DEG"},
+    {"name":"Seam alignment safeguard gain","value":"0.05","group":"raw","unit":"correlation","source":"src/seam.rs NEED_GAIN"},
+    {"name":"Seam alignment safeguard minimum","value":"0.2","group":"raw","unit":"correlation","source":"src/seam.rs NEED_MIN"},
+    {"name":"Seam alignment rounds","value":"6","group":"raw","unit":"checks","source":"src/seam.rs estimate"},
+    {"name":"Seam alignment fallback probes","value":"8","group":"raw","unit":"accepted probes","source":"src/seam.rs estimate"}
+]}

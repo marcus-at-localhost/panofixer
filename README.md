@@ -134,6 +134,13 @@ default, and **Settings → X5 stitching → Shared model** switches to the expe
 most test scenes, worse in one). Settings (gear icon) also shows the engine and lets you switch back or remove it.
 Details: [docs/RAW.md](docs/RAW.md).
 
+**Improve seams with optical flow** (Settings → Stitching, off by default) helps when fine lines, branches or hands
+look doubled or broken where the two lenses meet: Pano360 measures how the two lenses' pictures are offset along the
+whole seam and moves both halfway before stitching. It works for ONE X2 and X5 photos with either geometry, adds a
+few seconds, and applies to the next photo you open (open the photo again to change it). A local check drops the
+correction wherever it does not clearly help, and the File card shows what was used and on how much of the seam.
+Colors and all other edits are not affected.
+
 ## Publish to Google Street View
 
 Photos with GPS can be published to Google Maps from the **Street View** section of the side panel. It lists what

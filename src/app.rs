@@ -42,6 +42,8 @@ struct Settings {
     export_dir: Option<PathBuf>,
     /// X5 RAW stitch geometry (ONE X2 files always use the shared one).
     x5_stitch: x5::StitchChoice,
+    /// Improve seams with optical flow (experimental) for the next DNG or INSP opened.
+    seam_flow: bool,
 }
 
 impl Default for Settings {
@@ -59,6 +61,7 @@ impl Default for Settings {
             export_quality: 92,
             export_dir: None,
             x5_stitch: x5::StitchChoice::Classic,
+            seam_flow: false,
         }
     }
 }

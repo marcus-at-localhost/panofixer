@@ -4,6 +4,15 @@
 
 ### Added
 
+- **Improve seams with optical flow** (Settings → Stitching, off by default, experimental): when fine lines, branches
+  or hands look doubled or broken where the two lenses meet, Pano360 measures how the two lenses' pictures are offset
+  along the whole seam and moves both halfway before stitching. It works for ONE X2 and X5 photos with either
+  geometry, needs no RAW engine, and applies to the next photo you open. A local check applies a correction only
+  where it clearly improves the seam; the File card shows the result and the share of the seam it covers. The quick
+  preview keeps the base geometry. Command line: `--alignment standard|flow` with the result, reason, coverage and
+  time in the report.
+- Settings has a **Stitching** section that is available without a RAW engine: the X5 geometry and the seam
+  alignment.
 - **Balanced color rendering for developed DNGs**: a new **RAW development** card (visible even with Color folded)
   offers *Color rendering: Original / Balanced* for Natural developments. Balanced applies a measured hue correction for
   the camera (separate tables for the X5 and the ONE X2, `balanced-x5-v1` and `balanced-x2-v1`) instantly at the

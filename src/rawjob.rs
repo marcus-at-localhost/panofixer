@@ -20,6 +20,7 @@ use crate::gpano::{self, GPano};
 use crate::jpeg::{Jpeg, Segment};
 use crate::quality::{self, EncodeChoice, SourceInfo};
 use crate::rawengine::{self, Engine};
+use crate::seam::{self, Alignment};
 use crate::x5::{self, Decoded, Dng, Format, Geometry, Layout, Pixels, Source, StitchChoice};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -225,6 +226,8 @@ pub struct Provenance {
     pub leveled: bool,
     /// Balanced baked into the pixels (command line only): "balanced-x5-v1 50%".
     pub balanced: Option<String>,
+    /// Seam alignment requested and what it did.
+    pub alignment: seam::Report,
     /// Seconds per stage: read, develop, stitch, encode.
     pub timings: Vec<(&'static str, f32)>,
 }
@@ -237,7 +240,9 @@ impl Provenance {
     /// EXIF Software text, with the Balanced table and amount if one was applied.
     pub fn software_with(&self, balanced: Option<&str>) -> String {
         let b = balanced.map(|b| format!(" · {b}")).unwrap_or_default();
-        format!("Pano360 {} · {} · {} · stitch {}{b}", env!("CARGO_PKG_VERSION"), self.engine, self.profile, self.stitch)
+        // Only effective flow is named; otherwise the text stays as before.
+        let f = if self.alignment.flow_used() { format!(" + {}", seam::ALGORITHM) } else { String::new() };
+        format!("Pano360 {} · {} · {} · stitch {}{f}{b}", env!("CARGO_PKG_VERSION"), self.engine, self.profile, self.stitch)
     }
 
     /// The Balanced table for this development, or why there is none.
@@ -333,6 +338,8 @@ pub struct Options {
     pub width: Option<usize>,
     pub preview: bool,
     pub balanced: Option<(balanced::Table, f32)>,
+    /// Seam alignment (snapshotted when the photo is opened).
+    pub alignment: Alignment,
 }
 
 /// Develop `dng` on a background thread. Messages arrive on `tx`; `repaint` is called after each.
@@ -376,6 +383,12 @@ pub fn run(path: &Path, engine: &Engine, profile: &Profile, opts: Options, cance
         source_kind: layout.format,
         stitch_choice: opts.stitch,
         leveled: geo.leveled(),
+        alignment: seam::Report {
+            requested: opts.alignment,
+            result: "standard",
+            algorithm: if opts.alignment == Alignment::Flow { seam::ALGORITHM } else { "" },
+            ..Default::default()
+        },
         ..Default::default()
     };
     // Balanced to bake in (command line): only for a validated combination.
@@ -399,8 +412,12 @@ pub fn run(path: &Path, engine: &Engine, profile: &Profile, opts: Options, cance
     if opts.preview {
         send(Msg::Stage("Preparing a quick preview…".into(), None));
         let (prgb, pw, ph) = x5::preview_source(&dng, &bytes, layout.preview_bin());
-        let pano = x5::stitch(&Source { rgb: &prgb, w: pw, h: ph }, 1.0, &geo, layout, PREVIEW_W, cancel, &|_| {}).ok_or("Cancelled.")?;
-        let preview_info = Provenance { balanced: None, ..info.clone() };
+        // Base geometry only: the seam updates in the full render.
+        let pano = x5::stitch(&Source { rgb: &prgb, w: pw, h: ph }, 1.0, &geo, None, layout, PREVIEW_W, cancel, &|_| {}).ok_or("Cancelled.")?;
+        let mut preview_info = Provenance { balanced: None, ..info.clone() };
+        if opts.alignment == Alignment::Flow {
+            preview_info.alignment.result = "pending";
+        }
         let jpeg = output_jpeg(&pano, PREVIEW_W, PREVIEW_W / 2, 90, &exif_src, &preview_info)?;
         send(Msg::Preview(Developed {
             rgb: pano,
@@ -431,12 +448,13 @@ pub fn run(path: &Path, engine: &Engine, profile: &Profile, opts: Options, cance
     }
     let decoded = Decoded { pixels: Pixels::Rgb16(rgb16), w, h };
     cancelled(cancel)?;
+    let field = align(&decoded, &geo, layout, opts.alignment, &mut info, cancel, send)?;
 
     // 4. Stitch at full resolution.
     let t = Instant::now();
     send(Msg::Stage("Stitching the two lenses…".into(), Some(0.0)));
     let out_w = opts.width.unwrap_or(layout.out_w).clamp(512, layout.out_w) / 2 * 2;
-    let mut pano = decoded.stitch(&geo, layout, out_w, cancel, &|f| send(Msg::Stage("Stitching the two lenses…".into(), Some(f)))).ok_or("Cancelled.")?;
+    let mut pano = decoded.stitch(&geo, field.as_ref(), layout, out_w, cancel, &|f| send(Msg::Stage("Stitching the two lenses…".into(), Some(f)))).ok_or("Cancelled.")?;
     drop(decoded);
     info.timings.push(("stitch", t.elapsed().as_secs_f32()));
     cancelled(cancel)?;
@@ -453,6 +471,22 @@ pub fn run(path: &Path, engine: &Engine, profile: &Profile, opts: Options, cance
     info.timings.push(("encode", t.elapsed().as_secs_f32()));
     drop(job);
     Ok(Developed { rgb: pano, w: out_w, h: out_w / 2, jpeg, full: true, info, embedded: dng.embedded.clone(), source, exif: exif_src })
+}
+
+/// The optional seam alignment stage, on the freshly decoded source, before the final stitch.
+/// Records the outcome in `info`; only cancellation is an error.
+#[allow(clippy::too_many_arguments)]
+pub fn align(src: &Decoded, geo: &Geometry, layout: &Layout, want: Alignment, info: &mut Provenance, cancel: &AtomicBool, send: &(dyn Fn(Msg) + Sync)) -> Result<Option<seam::Field>, String> {
+    if want == Alignment::Standard {
+        info.alignment = seam::Report::standard();
+        return Ok(None);
+    }
+    send(Msg::Stage("Aligning seams…".into(), None));
+    let (field, report) = seam::estimate(src, geo, layout, cancel)?;
+    cancelled(cancel)?;
+    info.timings.push(("align", report.seconds));
+    info.alignment = report;
+    Ok(field)
 }
 
 /// Run RawTherapee; returns the 16-bit TIFF it wrote.

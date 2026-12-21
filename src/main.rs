@@ -15,6 +15,7 @@ mod quality;
 mod rawengine;
 mod rawjob;
 mod render;
+mod seam;
 mod streetview;
 mod svmark;
 mod theme;
@@ -30,14 +31,14 @@ fn icon() -> egui::IconData {
 }
 
 /// `--develop <photo.dng> <out.jpg> [--engine <rawtherapee-cli.exe>] [--profile natural|embedded|soft|vivid]
-/// [--balanced 0..100] [--stitch classic|shared] [--width N] [--cancel-after S]`: develop and stitch without the
+/// [--balanced 0..100] [--stitch classic|shared] [--alignment standard|flow] [--width N] [--cancel-after S]`: develop and stitch without the
 /// window (for testing and unattended use). The DNG is checked the same way as when it is dropped into the
 /// window. `--balanced` bakes the camera's Balanced table into the result (Natural only, default 0). Writes
 /// `<out.jpg>.json` with the timings or the error.
 fn develop_cli(args: &[std::ffi::OsString]) -> i32 {
     use std::sync::atomic::AtomicBool;
     let (Some(dng), Some(out)) = (args.first().map(PathBuf::from), args.get(1).map(PathBuf::from)) else {
-        eprintln!("usage: pano360 --develop <photo.dng> <out.jpg> [--engine <rawtherapee-cli.exe>] [--profile natural|embedded|soft|vivid] [--balanced 0..100] [--stitch classic|shared] [--width N]");
+        eprintln!("usage: pano360 --develop <photo.dng> <out.jpg> [--engine <rawtherapee-cli.exe>] [--profile natural|embedded|soft|vivid] [--balanced 0..100] [--stitch classic|shared] [--alignment standard|flow] [--width N]");
         return 2;
     };
     let fail = |e: String| {
@@ -53,6 +54,17 @@ fn develop_cli(args: &[std::ffi::OsString]) -> i32 {
             eprintln!("--stitch must be classic or shared");
             return 2;
         }
+    };
+    // `--alignment standard|flow` (default standard, independent of the window's setting).
+    let alignment = match args.iter().position(|a| a == "--alignment") {
+        None => seam::Alignment::Standard,
+        Some(i) => match args.get(i + 1).and_then(|v| v.to_str()).and_then(seam::Alignment::parse) {
+            Some(a) => a,
+            None => {
+                eprintln!("--alignment must be standard or flow");
+                return 2;
+            }
+        },
     };
     let names = || rawjob::PROFILES.iter().map(|p| p.id).collect::<Vec<_>>().join(", ");
     let profile = match arg("--profile") {
@@ -105,7 +117,7 @@ fn develop_cli(args: &[std::ffi::OsString]) -> i32 {
                 c.store(true, std::sync::atomic::Ordering::Relaxed);
             });
         }
-        rawjob::spawn(dng.clone(), e, profile, rawjob::Options { stitch, width, preview: true, balanced: table }, cancel, tx, || {});
+        rawjob::spawn(dng.clone(), e, profile, rawjob::Options { stitch, width, preview: true, balanced: table, alignment }, cancel, tx, || {});
         let mut last = String::new();
         loop {
             match rx.recv() {
@@ -126,6 +138,8 @@ fn develop_cli(args: &[std::ffi::OsString]) -> i32 {
                 "ok": written.is_ok(), "error": written.err(), "output": out, "width": d.w, "height": d.h,
                 "engine": d.info.engine, "profile": d.info.profile, "profile_id": d.info.profile_id, "stitch": d.info.stitch, "camera": d.info.camera, "leveled": d.info.leveled,
                 "balanced": d.info.balanced, "balanced_table": table.map(|(t, _)| t.id()), "balanced_revision": table.map(|(t, _)| t.revision()), "balanced_amount": table.map(|(_, a)| a).unwrap_or(0.0),
+                "alignment": d.info.alignment.requested.id(), "alignment_result": d.info.alignment.result, "alignment_algorithm": seam::ALGORITHM,
+                "alignment_reason": d.info.alignment.reason, "alignment_coverage": d.info.alignment.coverage, "alignment_seconds": d.info.alignment.seconds,
                 "embedded_profile": d.embedded.as_ref().err().map(|e| e.as_str()).unwrap_or("usable"), "software": d.info.software(),
                 "seconds": d.info.timings.iter().map(|(k, v)| (k.to_string(), *v)).collect::<std::collections::BTreeMap<_, _>>(),
             })

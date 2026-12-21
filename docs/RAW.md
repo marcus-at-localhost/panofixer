@@ -104,7 +104,8 @@ with illuminant 21 (D65). ONE X2 files have no map, so Embedded is not offered t
 | Preview | 2 × 2 color quads (ONE X2 unbinned, X5 binned 2 × 2: about 1500 px per lens), black per CFA position, scaled by the white level, color matrix ÷ as-shot white balance (X5: the study's daylight matrix with blue × 0.92; ONE X2: from ColorMatrix1), scale to the 98th percentile, tone `1.12·L/(0.73+L)`, stitched to 2048 wide with the final geometry | `x5::preview_source` |
 | Develop | `rawtherapee-cli -o out.tif -t -b16 -Y -p <profile>.pp3 -c photo.dng` into a private work folder | `rawjob::develop` |
 | Read | 16-bit RGB TIFF; size, strip bounds and dimensions checked against the sensor before use | `rawjob::read_tiff16` |
-| Stitch | full resolution from the 16-bit data, both lenses, all cores; one rounding to 8 bits at the end | `x5::stitch` |
+| Align (optional) | only when **Improve seams with optical flow** is on: the two lenses' pictures are compared along the whole seam on the fresh 16-bit data (or the decoded INSP) and a displacement field is estimated; cancelled or not supported leaves the base geometry | `seam::estimate`, `rawjob::align` |
+| Stitch | full resolution from the 16-bit data, both lenses, all cores, the alignment field moving both lenses' sampling directions when one was accepted; one rounding to 8 bits at the end | `x5::stitch` |
 | Output | JPEG quality 95, 4:4:4, GPano full-sphere XMP, EXIF (camera, date with offset, GPS, `Software` = Pano360 + engine + profile + stitch geometry, plus the Balanced table and amount when saved with it) | `rawjob::output_jpeg`, `exif::build_exif_for` |
 
 `assets/raw/x5-natural.pp3` is a byte-identical copy of the study's `rtnatural.pp3` (profile set `x5-rt-1`) and is
@@ -190,15 +191,48 @@ Ported from the study's `x5.py`:
 
 ### Choosing the X5 geometry
 
-**Settings → X5 stitching** (persisted with the window settings) or `--stitch classic|shared` on the command line.
+**Settings → Stitching → X5 geometry** (persisted with the window settings) or `--stitch classic|shared` on the
 Classic stays the default until the shared model is validated visually, especially on scene 087. Files without the
 compact record always use Classic; files without the extended record use the shared model. The geometry ID is part
 of the provenance (`Software` EXIF tag, File card, `--develop` report). No results are cached, so there is no cache
 to invalidate.
 
-Neither geometry is the camera maker's stitcher and neither is claimed to match it. There is no scene-dependent
-alignment, so nearby objects can show double edges at the seam, and good seam agreement does not prove straight lines
-elsewhere.
+Neither geometry is the camera maker's stitcher and neither is claimed to match it. The geometry alone has no
+scene-dependent alignment, so nearby objects can show double edges at the seam (see the optional alignment below),
+and good seam agreement does not prove straight lines elsewhere.
+
+### Seam alignment with optical flow (optional, `seam.rs`)
+
+Off by default; Settings → Stitching → **Improve seams with optical flow (experimental)** turns it on for the next
+supported DNG or INSP you open, for the ONE X2 and the X5 with either geometry. Opening the file again is enough to
+change it; an open document is never re-rendered on its own. The setting does not need a RAW engine.
+
+1. The circular overlap is unrolled into a narrow strip in the geometry's seam frame (row = angle around the seam,
+   column = angle across it; about 6080 ring positions, 352 columns) and each lens is projected into its own
+   brightness strip straight from the decoded source, with a validity mask.
+2. Coarse-to-fine patch matching on high-passed brightness with ambiguity rejection and a forward/backward check,
+   robust neighborhood consensus around the ring, periodic smoothing, a bounded step between neighbors and a
+   displacement limit of 1.5°.
+3. Safeguard: every proposed warp is checked on samples beside the matching patches against the unmodified geometry.
+   It must clearly raise the correlation of the two lenses (independent of an exposure difference between them) and
+   must not soften the blended seam. Doubtful knots are attenuated and rechecked; what is still doubtful after five
+   rounds is dropped. If nothing reliable remains, the base geometry is used and the reason is reported.
+4. The accepted field moves the two lenses' sampling directions half each, tapered to nothing 6° from the seam; the
+   blend weights keep the original direction. Each lens is still sampled once and the result rounded once.
+
+The field is always estimated from the freshly developed or decoded base, never from Balanced, a grade or a cached
+JPEG. The requested alignment and the algorithm revision are part of the identity of a kept development, so a cached
+profile is only reused for the same alignment. The quick preview keeps the base geometry (the card says that the seam
+updates in the full render). The File card shows the actual result: optical flow with the share of the seam it covers,
+or standard with the reason it was skipped. EXIF Software names the algorithm (`seam-flow-1`) only when flow was
+used.
+
+Tests: known shifts with their sign, zero motion, exposure differences, flat, repetitive and missing regions,
+wraparound at 0°/360°, the displacement limit, the safeguard (a correct warp is kept; wrong, doubled and unneeded
+warps are rejected), determinism and cancellation. The stitching tests render a world-space scene through the lens
+projection for both storages (16-bit stacked DNG, 8-bit side-by-side INSP), turn lens 1 by ±0.3° and check that the
+estimate finds about 5 pixels and that the stitched seam agrees clearly better, that an aligned source is not
+harmed, that a layout without the capability never runs the estimator and that uniform lenses fall back.
 
 ## Engine management
 
@@ -231,13 +265,15 @@ removed at the next start. Cancel stops RawTherapee immediately.
 
 ```
 pano360.exe --develop photo.dng out.jpg [--engine rawtherapee-cli.exe] [--profile natural|embedded|soft|vivid]
-            [--balanced 0..100] [--stitch classic|shared] [--width N] [--cancel-after S]
+            [--balanced 0..100] [--stitch classic|shared] [--alignment standard|flow] [--width N] [--cancel-after S]
 pano360.exe --raw-engine status | install | use <rawtherapee-cli.exe> | rollback | off | clean
 ```
 
 `--develop` checks the DNG like the window does, then writes `out.jpg.json` with camera, engine, profile, stitch
 geometry, leveling, the embedded-profile check, the Balanced table, revision and amount, EXIF Software and stage
-timings. An unknown profile or a `--balanced` value outside 0–100 exits with code 2 and the valid choices; a profile
+timings. `--alignment` (default `standard`, whatever the window's setting) adds the requested alignment, the actual
+result (`standard`, `flow` or `fallback`), the algorithm revision, the reason, the share of the seam covered and the
+separate estimation time; any other value exits with code 2. An unknown profile or a `--balanced` value outside 0–100 exits with code 2 and the valid choices; a profile
 that is not offered for the file (for example Embedded or Soft on a ONE X2) or a nonzero `--balanced` without a
 validated table (another profile or engine version) is refused before anything runs. `--balanced` bakes Balanced
 into the output (default 0). The self-test runs an extra RAW step when `PANO360_SELFTEST_DNG` points to a
@@ -250,7 +286,8 @@ return to Natural, and a save with Balanced 80 % applied exactly once and record
 
 Tests: `cargo test` covers both layouts, unsupported layouts, corrupt calibration and headers, the preview's CFA
 handling for both patterns, output sizes, preview/full-scale parity and the study's fixture rays (both lenses inside
-the blend band, only the contributing lens elsewhere, within 0.1 source pixel).
+the blend band, only the contributing lens elsewhere, within 0.1 source pixel), and the optional seam alignment (see
+above).
 
 ## Measured results (test PC, RawTherapee 5.13)
 

@@ -19,6 +19,7 @@
 
 use crate::exif::PhotoInfo;
 use crate::render::Mat3;
+use crate::seam::Field;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -1036,7 +1037,6 @@ impl Geometry {
         }
     }
 
-    #[allow(dead_code)] // seam alignment
     /// World → seam frame: z is lens 0's side of the seam (z = 0 is the middle of the overlap).
     /// Classic uses its first lens rotation, Shared the leveling (each already includes it).
     pub fn seam_frame(&self) -> Mat3 {
@@ -1046,7 +1046,6 @@ impl Geometry {
         }
     }
 
-    #[allow(dead_code)] // seam alignment
     /// Blend slope across the seam (weight of lens 0 = 0.5 + slope · z in the seam frame).
     pub fn blend_slope(&self) -> f32 {
         match self {
@@ -1058,7 +1057,6 @@ impl Geometry {
     /// Stored-frame point of `lens` for world direction `ray` if it lies inside that lens's own
     /// rectangle, regardless of the blend weight (both lenses can be queried in the overlap).
     #[inline]
-    #[allow(dead_code)] // seam alignment
     pub fn lens_point(&self, layout: &Layout, lens: usize, ray: [f32; 3]) -> Option<[f32; 2]> {
         let (_, cam) = self.weight0(ray);
         let p = self.point(lens, ray, cam);
@@ -1166,10 +1164,10 @@ pub struct Decoded {
 
 impl Decoded {
     /// Stitch into an `out_w` × `out_w/2` panorama (see `stitch`).
-    pub fn stitch(&self, geo: &Geometry, layout: &Layout, out_w: usize, cancel: &AtomicBool, progress: &(dyn Fn(f32) + Sync)) -> Option<Vec<u8>> {
+    pub fn stitch(&self, geo: &Geometry, align: Option<&Field>, layout: &Layout, out_w: usize, cancel: &AtomicBool, progress: &(dyn Fn(f32) + Sync)) -> Option<Vec<u8>> {
         match &self.pixels {
-            Pixels::Rgb16(v) => stitch(&Source { rgb: v, w: self.w, h: self.h }, 257.0, geo, layout, out_w, cancel, progress),
-            Pixels::Rgb8(v) => stitch(&Source { rgb: v, w: self.w, h: self.h }, 1.0, geo, layout, out_w, cancel, progress),
+            Pixels::Rgb16(v) => stitch(&Source { rgb: v, w: self.w, h: self.h }, 257.0, geo, align, layout, out_w, cancel, progress),
+            Pixels::Rgb8(v) => stitch(&Source { rgb: v, w: self.w, h: self.h }, 1.0, geo, align, layout, out_w, cancel, progress),
         }
     }
 }
@@ -1222,11 +1220,15 @@ pub fn sample_lenses(geo: &Geometry, layout: &Layout, ray: [f32; 3]) -> [(f32, [
 }
 
 /// Stitch the dual-fisheye `src` into an `out_w` × `out_w/2` panorama. Source values are
-/// divided by `unit` to give 0…255 (257 for 16-bit). Returns `None` when cancelled.
+/// divided by `unit` to give 0…255 (257 for 16-bit). `align` moves the lens sampling near the
+/// seam (weights unchanged); without it every pixel is sampled exactly as before. Returns `None`
+/// when cancelled.
+#[allow(clippy::too_many_arguments)]
 pub fn stitch<T: Copy + Into<f32> + Sync>(
     src: &Source<T>,
     unit: f32,
     geo: &Geometry,
+    align: Option<&Field>,
     layout: &Layout,
     out_w: usize,
     cancel: &AtomicBool,
@@ -1248,7 +1250,11 @@ pub fn stitch<T: Copy + Into<f32> + Sync>(
         for x in 0..out_w {
             let ray = pixel_ray(x as f32 + 0.5, y as f32 + 0.5, out_w);
             let mut c = [0.0f32; 3];
-            for (wgt, p) in sample_lenses(geo, layout, ray) {
+            let mut lenses = sample_lenses(geo, layout, ray);
+            if let Some(f) = align {
+                f.adjust(geo, layout, ray, &mut lenses);
+            }
+            for (wgt, p) in lenses {
                 if wgt <= 0.0 {
                     continue;
                 }
@@ -1583,7 +1589,7 @@ mod tests {
             [[2.11, -0.45, 0.29], [2.11, -0.45, 0.29]],
             true,
         ));
-        let out = stitch(&Source { rgb: &rgb, w, h }, 1.0, &geo, &X5, 512, &AtomicBool::new(false), &|_| {}).unwrap();
+        let out = stitch(&Source { rgb: &rgb, w, h }, 1.0, &geo, None, &X5, 512, &AtomicBool::new(false), &|_| {}).unwrap();
         let px = |x: usize, y: usize| [out[(y * 512 + x) * 3], out[(y * 512 + x) * 3 + 2]];
         // As in x5.py, the left edge (longitude 0) looks along lens 0 and the center along lens 1.
         assert_eq!(px(0, 128), [200, 0]);
@@ -1608,7 +1614,7 @@ mod tests {
                     rgb[i + 1] = (x * 255 / w) as u8;
                 }
             }
-            stitch(&Source { rgb: &rgb, w, h }, 1.0, &geo, &ONE_X2, 512, &AtomicBool::new(false), &|_| {}).unwrap()
+            stitch(&Source { rgb: &rgb, w, h }, 1.0, &geo, None, &ONE_X2, 512, &AtomicBool::new(false), &|_| {}).unwrap()
         };
         let (a, b) = (render(4), render(8));
         assert_eq!(a.len(), 512 * 256 * 3);
@@ -1957,8 +1963,8 @@ mod tests {
         // Whole panoramas from the two storages agree within one level.
         let (s16, s8) = x2_pair(4);
         let none = AtomicBool::new(false);
-        let a = s16.stitch(&dng, &ONE_X2, 1024, &none, &|_| {}).unwrap();
-        let b = s8.stitch(&insp, &ONE_X2_INSP, 1024, &none, &|_| {}).unwrap();
+        let a = s16.stitch(&dng, None, &ONE_X2, 1024, &none, &|_| {}).unwrap();
+        let b = s8.stitch(&insp, None, &ONE_X2_INSP, 1024, &none, &|_| {}).unwrap();
         let worst = a.iter().zip(&b).map(|(p, q)| (*p as i32 - *q as i32).abs()).max().unwrap();
         assert!(worst <= 1, "DNG and INSP storage differ by {worst} levels");
     }
@@ -1998,8 +2004,239 @@ mod tests {
         let (_, s8) = x2_pair(8);
         let insp = Geometry::for_capture(&ONE_X2_INSP, &trailer(&[X2_INSP_CAL]), StitchChoice::Shared).unwrap();
         let none = AtomicBool::new(false);
-        let a = s8.stitch(&geo, layout, 512, &none, &|_| {}).unwrap();
-        let b = s8.stitch(&insp, &ONE_X2_INSP, 512, &none, &|_| {}).unwrap();
+        let a = s8.stitch(&geo, None, layout, 512, &none, &|_| {}).unwrap();
+        let b = s8.stitch(&insp, None, &ONE_X2_INSP, 512, &none, &|_| {}).unwrap();
         assert_eq!(a, b);
+    }
+
+    // ---- Seam alignment on decoded sources --------------------------------------------------------
+
+    fn smooth01(v: f32) -> f32 {
+        let v = v.clamp(0.0, 1.0);
+        v * v * (3.0 - 2.0 * v)
+    }
+
+    /// A world-space scene with structure at several scales, the same everywhere on the sphere:
+    /// soft waves in longitude and latitude over 3D value noise on the viewing direction with
+    /// cells of 0.4° and 1.2° (about 6 and 20 panorama pixels, the grain of a real photo).
+    fn scene(ray: [f32; 3]) -> [f32; 3] {
+        let (lon, lat) = (ray[0].atan2(ray[2]), ray[1].asin());
+        let noise = |k: f32| -> f32 {
+            let h = |x: f32, y: f32, z: f32| ((x * 12.9898 + y * 78.233 + z * 37.719).sin() * 43758.5453).fract().abs();
+            let (x, y, z) = (ray[0] * k + 100.0, ray[1] * k + 100.0, ray[2] * k + 100.0);
+            let (x0, y0, z0) = (x.floor(), y.floor(), z.floor());
+            let (fx, fy, fz) = (smooth01(x - x0), smooth01(y - y0), smooth01(z - z0));
+            let (c00, c10, c01, c11) = (h(x0, y0, z0), h(x0 + 1.0, y0, z0), h(x0, y0 + 1.0, z0), h(x0 + 1.0, y0 + 1.0, z0));
+            let (d00, d10, d01, d11) = (h(x0, y0, z0 + 1.0), h(x0 + 1.0, y0, z0 + 1.0), h(x0, y0 + 1.0, z0 + 1.0), h(x0 + 1.0, y0 + 1.0, z0 + 1.0));
+            let l = |a: f32, b: f32, t: f32| a + (b - a) * t;
+            l(l(l(c00, c10, fx), l(c01, c11, fx), fy), l(l(d00, d10, fx), l(d01, d11, fx), fy), fz)
+        };
+        let waves = 0.14 * (9.0 * lon + 1.3 * (4.0 * lat).sin()).sin() + 0.14 * (7.0 * lat + 2.1 * (5.0 * lon).sin()).sin();
+        let t = (0.5 + waves + 0.6 * (noise(150.0) - 0.5) + 0.2 * (noise(50.0) - 0.5)).clamp(0.0, 1.0);
+        [255.0 * t, 255.0 * (0.55 + 0.4 * t), 255.0 * (1.0 - t)]
+    }
+
+    /// World direction that lens `i` of the shared geometry sees at canonical pixel `p` (the
+    /// stacked frame `project` returns, lens `i` in the `i`-th square), when the lens image is first
+    /// turned by `roll` degrees about the center of its square: the inverse of `project`.
+    fn shared_ray(s: &Shared, side: f64, i: usize, p: [f64; 2], roll: f32) -> [f32; 3] {
+        use std::f64::consts::PI;
+        let [r, cx, cy, off] = s.lens[i];
+        let (mx, my) = (side / 2.0, i as f64 * side + side / 2.0);
+        let (dx, dy) = (p[0] - mx, p[1] - my);
+        let (sn, c) = (-roll as f64).to_radians().sin_cos();
+        let (ox, oy) = (mx + c * dx - sn * dy - cx, my + sn * dx + c * dy - cy);
+        let rho = (ox * ox + oy * oy).sqrt();
+        let ang = oy.atan2(ox);
+        // Azimuth: lens 1's angle includes the derivative term, which depends on it.
+        let mut u = if i == 0 { ang - off } else { PI + off - ang };
+        for _ in 0..4 {
+            let d = s.h[1][0] + s.h[1][1] * u.cos() + s.h[1][2] * u.sin();
+            u = if i == 0 { ang - off } else { PI + off - ang - d * s.angle_unit };
+        }
+        let dr = s.h[0][0] + s.h[0][1] * u.cos() + s.h[0][2] * u.sin();
+        // rho / r = q · A + B · min(q, 1)³ with q the angle from the axis in quarter turns.
+        let (a, b) = (s.radial_base + s.radial_step * s.h[0][0], s.radial_step * (dr - s.h[0][0]));
+        let mut q = rho / r / a;
+        if (rho / r - b) / a > 1.0 {
+            q = (rho / r - b) / a;
+        } else {
+            for _ in 0..8 {
+                q = (rho / r - b * q * q * q) / a;
+            }
+        }
+        let t = if i == 0 { q * PI / 2.0 } else { PI - q * PI / 2.0 };
+        let v = [(t.sin() * u.cos()) as f32, (t.sin() * u.sin()) as f32, t.cos() as f32];
+        crate::render::apply(&crate::render::transpose(&s.level), v)
+    }
+
+    /// Both lenses' stored images of `scene` for `layout` (RGB16 as a DNG stores them, RGB8 as an
+    /// INSP): only the band around the seam ring, where the estimator looks. Lens 1's image is
+    /// turned by `roll` degrees about its center, which moves it along the seam everywhere.
+    /// `flat` gives each lens one uniform color instead.
+    fn scene_source(layout: &'static Layout, geo: &Geometry, roll: f32, flat: bool) -> Decoded {
+        let Geometry::Shared(s) = geo else { panic!("the test source needs the shared geometry") };
+        let side = layout.lens_side() as usize;
+        let mut lens: Vec<Vec<[u8; 3]>> = (0..2).map(|_| vec![[0u8; 3]; side * side]).collect();
+        for l in 0..2 {
+            let (cx, cy) = (s.lens[l][1], s.lens[l][2]);
+            let (rx, ry) = (0.0, l as f64 * side as f64);
+            let (rw, rh) = (side as f64, side as f64);
+            // Radial range of 84°…96° from the axis (the seam is at 90°).
+            let mut range = [f64::MAX, 0.0f64];
+            for deg in [84.0f64, 96.0] {
+                for k in 0..8 {
+                    let (u, t) = (k as f64 * std::f64::consts::FRAC_PI_4, if l == 0 { deg } else { 180.0 - deg }.to_radians());
+                    let p = s.project(l, [t.sin() * u.cos(), t.sin() * u.sin(), t.cos()]);
+                    let r = ((p[0] - cx).powi(2) + (p[1] - cy).powi(2)).sqrt();
+                    range[0] = range[0].min(r);
+                    range[1] = range[1].max(r);
+                }
+            }
+            let (x0, x1) = (((cx - range[1] - 2.0).max(rx)) as usize, ((cx + range[1] + 2.0).min(rx + rw)) as usize);
+            let (y0, y1) = (((cy - range[1] - 2.0).max(ry)) as usize, ((cy + range[1] + 2.0).min(ry + rh)) as usize);
+            for py in y0..y1 {
+                for px in x0..x1 {
+                    let d = ((px as f64 + 0.5 - cx).powi(2) + (py as f64 + 0.5 - cy).powi(2)).sqrt();
+                    if d < range[0] || d > range[1] {
+                        continue;
+                    }
+                    let ray = shared_ray(s, side as f64, l, [px as f64 + 0.5, py as f64 + 0.5], if l == 1 { roll } else { 0.0 });
+                    let c = if flat { [170, 125 + 20 * l as u8, 90] } else { scene(ray).map(|v| v as u8) };
+                    lens[l][(py - l * side) * side + px] = c;
+                }
+            }
+        }
+        // Stored frame of the layout.
+        let (sw, sh) = (layout.sensor.0, layout.sensor.1);
+        let at = |l: usize, x: usize, y: usize| match layout.arrangement {
+            Arrangement::Stacked => (l * side + y) * sw + x,
+            Arrangement::SideBySide => y * sw + l * side + x,
+        };
+        if layout.format == Format::Dng {
+            let mut v = vec![0u16; sw * sh * 3];
+            for l in 0..2 {
+                for y in 0..side {
+                    for x in 0..side {
+                        for c in 0..3 {
+                            v[at(l, x, y) * 3 + c] = lens[l][y * side + x][c] as u16 * 257;
+                        }
+                    }
+                }
+            }
+            Decoded { pixels: Pixels::Rgb16(v), w: sw, h: sh }
+        } else {
+            let mut v = vec![0u8; sw * sh * 3];
+            for l in 0..2 {
+                for y in 0..side {
+                    for x in 0..side {
+                        for c in 0..3 {
+                            v[at(l, x, y) * 3 + c] = lens[l][y * side + x][c];
+                        }
+                    }
+                }
+            }
+            Decoded { pixels: Pixels::Rgb8(v), w: sw, h: sh }
+        }
+    }
+
+    /// How much the two lenses disagree where both contribute to the output (mean absolute
+    /// difference of their colors, 0…255), without or with an alignment field.
+    fn seam_disagreement(src: &Decoded, geo: &Geometry, layout: &Layout, field: Option<&crate::seam::Field>) -> f32 {
+        let w = 512;
+        let (mut sum, mut n) = (0.0f32, 0usize);
+        let unit = match src.pixels {
+            Pixels::Rgb16(_) => 257.0,
+            Pixels::Rgb8(_) => 1.0,
+        };
+        let rgb = match &src.pixels {
+            Pixels::Rgb16(v) => v.iter().map(|p| *p as f32).collect::<Vec<f32>>(),
+            Pixels::Rgb8(v) => v.iter().map(|p| *p as f32).collect::<Vec<f32>>(),
+        };
+        let px = |p: [f32; 2]| -> [f32; 3] {
+            let (x, y) = (p[0].clamp(0.0, src.w as f32 - 1.0), p[1].clamp(0.0, src.h as f32 - 1.0));
+            let (x0, y0) = (x.floor() as usize, y.floor() as usize);
+            let (x1, y1) = ((x0 + 1).min(src.w - 1), (y0 + 1).min(src.h - 1));
+            let (fx, fy) = (x - x0 as f32, y - y0 as f32);
+            let at = |xx: usize, yy: usize| -> [f32; 3] {
+                let i = (yy * src.w + xx) * 3;
+                [rgb[i] / unit, rgb[i + 1] / unit, rgb[i + 2] / unit]
+            };
+            let mut o = [0.0f32; 3];
+            for (xx, yy, wgt) in [(x0, y0, (1.0 - fx) * (1.0 - fy)), (x1, y0, fx * (1.0 - fy)), (x0, y1, (1.0 - fx) * fy), (x1, y1, fx * fy)] {
+                for c in 0..3 {
+                    o[c] += at(xx, yy)[c] * wgt;
+                }
+            }
+            o
+        };
+        for y in 0..w / 2 {
+            for x in 0..w {
+                let ray = pixel_ray(x as f32 + 0.5, y as f32 + 0.5, w);
+                let mut l = sample_lenses(geo, layout, ray);
+                if let Some(f) = field {
+                    f.adjust(geo, layout, ray, &mut l);
+                }
+                if l[0].0 > 0.05 && l[1].0 > 0.05 {
+                    let (a, b) = (px(l[0].1), px(l[1].1));
+                    sum += (0..3).map(|c| (a[c] - b[c]).abs()).sum::<f32>() / 3.0;
+                    n += 1;
+                }
+            }
+        }
+        assert!(n > 1000, "only {n} blended output pixels");
+        sum / n as f32
+    }
+
+    #[test]
+    fn flow_alignment_corrects_a_known_misalignment_in_both_storages() {
+        let dng = Geometry::for_capture(&ONE_X2, &trailer(&[X2_CAL]), StitchChoice::Classic).unwrap();
+        let insp = Geometry::for_capture(&ONE_X2_INSP, &trailer(&[X2_INSP_CAL, X2_INSP_CAL]), StitchChoice::Shared).unwrap();
+        let none = AtomicBool::new(false);
+        let mut results = Vec::new();
+        // Lens 1 turned by ±0.3° (about 5 panorama pixels at the seam): the estimate must find it
+        // and the correction must bring the two lenses clearly closer in the stitched output.
+        for (layout, geo) in [(&ONE_X2, &dng), (&ONE_X2_INSP, &insp)] {
+            for roll in [0.3f32, -0.3] {
+                let src = scene_source(layout, geo, roll, false);
+                let base = seam_disagreement(&src, geo, layout, None);
+                let (field, report) = crate::seam::estimate(&src, geo, layout, &none).unwrap();
+                assert_eq!(report.result, "flow", "{} {roll}°: {}", layout.key, report.status());
+                assert!(report.coverage > 0.3, "{} {roll}°: {}", layout.key, report.status());
+                let with = seam_disagreement(&src, geo, layout, field.as_ref());
+                assert!(with < base * 0.8, "{} {roll}°: disagreement {base} → {with}", layout.key);
+                results.push((layout.key, roll, with / base, report.coverage));
+            }
+            // The same scene without a misalignment: whatever the estimate does must not harm it.
+            let src = scene_source(layout, geo, 0.0, false);
+            let base = seam_disagreement(&src, geo, layout, None);
+            let (field, report) = crate::seam::estimate(&src, geo, layout, &none).unwrap();
+            let with = seam_disagreement(&src, geo, layout, field.as_ref());
+            assert!(with <= base * 1.05, "{} aligned: {base} → {with} ({})", layout.key, report.status());
+        }
+        // 16-bit (DNG) and 8-bit (INSP) storage of the same scene agree.
+        let (a, b) = (&results[0], &results[2]);
+        assert!((a.2 - b.2).abs() < 0.05 && (a.3 - b.3).abs() < 0.1, "{results:?}");
+    }
+
+    #[test]
+    fn flow_alignment_is_refused_where_it_is_not_available_or_useless() {
+        // A layout without the capability (the synthetic third layout) never runs the estimator.
+        let json: &'static str = Box::leak(ONE_X2_OPTICS.shared.replace("dual-x2-1", "test-noflow-1").into_boxed_str());
+        let optics: &'static Optics = Box::leak(Box::new(Optics { shared: json, ..ONE_X2_OPTICS }));
+        let layout: &'static Layout = Box::leak(Box::new(Layout { key: "test-noflow", optics, caps: Caps { flow: false, ..ONE_X2.caps }, ..ONE_X2 }));
+        let geo = Geometry::for_capture(layout, &trailer(&[X2_CAL]), StitchChoice::Classic).unwrap();
+        let src = scene_source(layout, &geo, 0.3, false);
+        let none = AtomicBool::new(false);
+        let (field, report) = crate::seam::estimate(&src, &geo, layout, &none).unwrap();
+        assert!(field.is_none());
+        assert_eq!((report.result, report.reason.as_deref()), ("fallback", Some("not available for this camera layout")));
+        // Uniform lenses: nothing to match, so the base geometry is kept.
+        let src = scene_source(&ONE_X2, &geo, 0.0, true);
+        let dng = Geometry::for_capture(&ONE_X2, &trailer(&[X2_CAL]), StitchChoice::Classic).unwrap();
+        let (field, report) = crate::seam::estimate(&src, &dng, &ONE_X2, &none).unwrap();
+        assert!(field.is_none());
+        assert_eq!((report.result, report.reason.as_deref()), ("fallback", Some("too little detail along the seam")));
+        assert!(!report.status().is_empty());
     }
 }

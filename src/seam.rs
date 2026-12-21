@@ -1,0 +1,889 @@
+//! Optional seam alignment by sparse optical flow along the join of the two lenses.
+//!
+//! Works on any resolved geometry and either decoded source (developed RGB16 or decoded RGB8):
+//!
+//! 1. Unroll the circular overlap in the geometry's seam frame into a narrow strip: row = angle
+//!    `a` around the seam, column = angle `b` across it (camera ray
+//!    `[cos b · cos a, cos b · sin a, −sin b]`, `b = 0` is the middle of the blend). Each lens is
+//!    projected into its own brightness strip once, straight from the decoded source, with a
+//!    separate validity mask.
+//! 2. Coarse-to-fine bidirectional patch matching on high-pass brightness, with ambiguity and
+//!    forward/backward checks, robust neighborhood consensus around the ring, periodic smoothing,
+//!    a bounded step between neighbors and a displacement limit.
+//! 3. Local safeguard: every proposed warp is validated on samples between and beside the
+//!    matching patches against the unmodified geometry. It must clearly raise the agreement of
+//!    the two lenses (and not soften the seam); worse or doubtful regions are attenuated smoothly
+//!    and the result is checked again.
+//! 4. The accepted field moves the two lenses' sampling directions half each, in opposite
+//!    directions, tapered to nothing 6° from the seam. Weights keep the original direction. The
+//!    source is still sampled once per lens and rounded once.
+
+use crate::render::{self, Mat3};
+use crate::x5::{Decoded, Geometry, Layout, Pixels};
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+use std::f32::consts::TAU;
+use std::sync::atomic::{AtomicBool, Ordering};
+
+/// Changes whenever the estimator or the warp changes (part of cache identities and provenance).
+pub const ALGORITHM: &str = "seam-flow-1";
+
+/// Matching rows are this many strip pixels apart.
+const STEP: usize = 8;
+/// Strip width in columns (176 each side of the seam: about 10.4° at the working pitch).
+const STRIP_W: usize = 352;
+/// Half-width of the corrected band and the taper, degrees.
+const BAND_DEG: f32 = 6.0;
+const TAPER_DEG: f32 = 4.3;
+/// Largest accepted displacement, degrees (keeps the warp free of folds).
+const MAX_DEG: f32 = 1.5;
+/// Working ring length: about 6000 positions (finer outputs are filtered 2 × 2).
+const RING_TARGET: usize = 6080;
+
+/// Requested seam alignment.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Alignment {
+    #[default]
+    Standard,
+    Flow,
+}
+
+impl Alignment {
+    pub fn parse(s: &str) -> Option<Alignment> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "standard" => Some(Alignment::Standard),
+            "flow" => Some(Alignment::Flow),
+            _ => None,
+        }
+    }
+    pub fn id(self) -> &'static str {
+        match self {
+            Alignment::Standard => "standard",
+            Alignment::Flow => "flow",
+        }
+    }
+}
+
+/// What the alignment stage did for one panorama.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Report {
+    pub requested: Alignment,
+    /// "standard", "flow", "fallback", or "pending" for the quick preview.
+    pub result: &'static str,
+    /// Estimator revision when flow was requested (part of cache identities).
+    pub algorithm: &'static str,
+    /// Why flow was skipped or fell back.
+    pub reason: Option<String>,
+    /// Share of the seam circle with an accepted correction (0…1).
+    pub coverage: f32,
+    /// Estimation time in seconds.
+    pub seconds: f32,
+}
+
+impl Report {
+    pub fn standard() -> Report {
+        Report { requested: Alignment::Standard, result: "standard", ..Default::default() }
+    }
+    /// Effective flow was used.
+    pub fn flow_used(&self) -> bool {
+        self.result == "flow"
+    }
+    /// One line for the interface.
+    pub fn status(&self) -> String {
+        match self.result {
+            "pending" => "optical flow – the seam updates in the full render".into(),
+            "flow" => format!("optical flow ({}, {:.0} % of the seam)", ALGORITHM, self.coverage * 100.0),
+            "fallback" => format!("standard (optical flow skipped: {})", self.reason.as_deref().unwrap_or("no reliable matches")),
+            _ => "standard".into(),
+        }
+    }
+}
+
+/// An accepted displacement field around the seam circle.
+#[derive(Clone, Debug)]
+pub struct Field {
+    /// World → seam frame.
+    frame: Mat3,
+    /// Seam frame → world.
+    back: Mat3,
+    /// Per ring position: displacement across and along the seam, radians.
+    d: Vec<[f32; 2]>,
+}
+
+fn ease(v: f32) -> f32 {
+    let v = v.clamp(0.0, 1.0);
+    v * v * (3.0 - 2.0 * v)
+}
+
+/// Weight of the warp at cross-seam angle `b` (radians): 1 near the seam, 0 from 6° on.
+#[inline]
+fn taper(b: f32) -> f32 {
+    ease((BAND_DEG - b.abs().to_degrees()) / TAPER_DEG)
+}
+
+#[inline]
+fn seam_ray(a: f32, b: f32) -> [f32; 3] {
+    let (sb, cb) = b.sin_cos();
+    let (sa, ca) = a.sin_cos();
+    [cb * ca, cb * sa, -sb]
+}
+
+impl Field {
+    /// Replace the lens points of `lenses` (from `sample_lenses` for `ray`) by the aligned ones.
+    /// Weights stay as they are; a lens whose moved point leaves its rectangle keeps the original
+    /// point. Outside the band nothing changes.
+    #[inline]
+    pub fn adjust(&self, geo: &Geometry, layout: &Layout, ray: [f32; 3], lenses: &mut [(f32, [f32; 2]); 2]) {
+        let c = render::apply(&self.frame, ray);
+        let b = (-c[2]).clamp(-1.0, 1.0).asin();
+        let t = taper(b);
+        if t <= 0.0 {
+            return;
+        }
+        let n = self.d.len();
+        let a = c[1].atan2(c[0]).rem_euclid(TAU);
+        let pos = a / TAU * n as f32 - 0.5;
+        let i0 = pos.floor();
+        let f = pos - i0;
+        let i = (i0 as i64).rem_euclid(n as i64) as usize;
+        let (p, q) = (self.d[i], self.d[(i + 1) % n]);
+        let dx = p[0] + (q[0] - p[0]) * f;
+        let dy = p[1] + (q[1] - p[1]) * f;
+        if dx == 0.0 && dy == 0.0 {
+            return;
+        }
+        let half = 0.5 * t;
+        for (lens, l) in lenses.iter_mut().enumerate() {
+            if l.0 <= 0.0 {
+                continue;
+            }
+            let o = half * if lens == 0 { -1.0 } else { 1.0 };
+            let moved = render::apply(&self.back, seam_ray(a + o * dy, b + o * dx));
+            if let Some(pt) = geo.lens_point(layout, lens, moved) {
+                l.1 = pt;
+            }
+        }
+    }
+
+    /// Largest displacement, radians.
+    #[cfg(test)]
+    fn max(&self) -> f32 {
+        self.d.iter().map(|v| v[0].hypot(v[1])).fold(0.0, f32::max)
+    }
+}
+
+// ---- Working strip ------------------------------------------------------------------------------
+
+/// Brightness strip of one lens: `n` rows around the seam, `w` columns across it.
+#[derive(Clone)]
+struct Gray {
+    w: usize,
+    h: usize,
+    p: Vec<f32>,
+}
+
+impl Gray {
+    fn new(w: usize, h: usize) -> Gray {
+        Gray { w, h, p: vec![0.0; w * h] }
+    }
+    #[inline]
+    fn idx(&self, x: i32, y: i32) -> usize {
+        y.rem_euclid(self.h as i32) as usize * self.w + x as usize
+    }
+    fn half(&self) -> Gray {
+        let mut t = Gray::new(self.w / 2, self.h / 2);
+        for y in 0..t.h {
+            for x in 0..t.w {
+                let i = 2 * (y * self.w + x);
+                t.p[y * t.w + x] = (self.p[i] + self.p[i + 1] + self.p[i + self.w] + self.p[i + self.w + 1]) * 0.25;
+            }
+        }
+        t
+    }
+    /// Subtract a local average (tolerates the exposure difference between the lenses).
+    fn high(&self) -> Gray {
+        let mut t = Gray::new(self.w, self.h);
+        for y in 0..self.h {
+            let a = self.idx(0, y as i32 - 3);
+            let b = self.idx(0, y as i32 + 3);
+            for x in 3..self.w - 3 {
+                let i = y * self.w + x;
+                t.p[i] = self.p[i] - (self.p[i - 3] + self.p[i + 3] + self.p[a + x] + self.p[b + x]) * 0.25;
+            }
+        }
+        t
+    }
+    /// Bilinear sample (rows wrap, columns clamp).
+    #[inline]
+    fn at(&self, x: f32, y: f32) -> f32 {
+        let x = x.clamp(0.0, (self.w - 1) as f32 - 1e-3);
+        let (x0, y0) = (x.floor(), y.floor());
+        let (fx, fy) = (x - x0, y - y0);
+        let (i, j) = (self.idx(x0 as i32, y0 as i32), self.idx(x0 as i32, y0 as i32 + 1));
+        let r0 = self.p[i] + (self.p[i + 1] - self.p[i]) * fx;
+        let r1 = self.p[j] + (self.p[j + 1] - self.p[j]) * fx;
+        r0 + (r1 - r0) * fy
+    }
+}
+
+/// Both lenses' strips and validity masks.
+struct Strip {
+    a: Gray,
+    b: Gray,
+    /// 1 where both lenses see the strip pixel.
+    valid: Vec<u8>,
+    n: usize,
+    /// Radians per strip pixel.
+    pitch: f32,
+}
+
+#[inline]
+fn bilinear<T: Copy + Into<f32>>(rgb: &[T], w: usize, h: usize, x: f32, y: f32) -> Option<[f32; 3]> {
+    let (x0, y0) = (x.floor(), y.floor());
+    if x0 < 0.0 || y0 < 0.0 || x0 as usize + 1 >= w || y0 as usize + 1 >= h {
+        return None;
+    }
+    let (fx, fy) = (x - x0, y - y0);
+    let (x0, y0) = (x0 as usize, y0 as usize);
+    let mut o = [0.0f32; 3];
+    for (dy, wy) in [(0, 1.0 - fy), (1, fy)] {
+        for (dx, wx) in [(0, 1.0 - fx), (1, fx)] {
+            let i = ((y0 + dy) * w + x0 + dx) * 3;
+            for c in 0..3 {
+                o[c] += rgb[i + c].into() * wx * wy;
+            }
+        }
+    }
+    Some(o)
+}
+
+fn make_strip(src: &Decoded, geo: &Geometry, layout: &Layout, frame: &Mat3, cancel: &AtomicBool) -> Option<Strip> {
+    // Working pitch: about RING_TARGET positions around the seam; finer layouts are filtered 2 × 2.
+    let sub = (layout.out_w as f32 / RING_TARGET as f32).round().max(1.0) as usize;
+    let n = (layout.out_w / sub) / STEP * STEP;
+    let pitch = TAU / n as f32;
+    let back = render::transpose(frame);
+    let (sx, sy) = (src.w as f32 / layout.sensor.0 as f32, src.h as f32 / layout.sensor.1 as f32);
+    let sample = |lens: usize, a: f32, b: f32| -> Option<f32> {
+        let ray = render::apply(&back, seam_ray(a, b));
+        let p = geo.lens_point(layout, lens, ray)?;
+        let (x, y) = ((p[0] + 0.5) * sx - 0.5, (p[1] + 0.5) * sy - 0.5);
+        let (c, unit) = match &src.pixels {
+            Pixels::Rgb16(v) => (bilinear(v, src.w, src.h, x, y)?, 257.0),
+            Pixels::Rgb8(v) => (bilinear(v, src.w, src.h, x, y)?, 1.0),
+        };
+        Some((0.25 * c[0] + 0.625 * c[1] + 0.125 * c[2]) / unit)
+    };
+    let rows: Vec<Option<Vec<(f32, f32, u8)>>> = (0..n)
+        .into_par_iter()
+        .map(|i| {
+            if i % 64 == 0 && cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            Some(
+                (0..STRIP_W)
+                    .map(|j| {
+                        let (mut la, mut lb, mut ok) = (0.0, 0.0, true);
+                        for s in 0..sub * sub {
+                            let (di, dj) = ((s / sub) as f32, (s % sub) as f32);
+                            let a = ((i * sub) as f32 + di + 0.5) * pitch / sub as f32;
+                            let b = ((j * sub) as f32 + dj + 0.5 - (STRIP_W * sub) as f32 / 2.0) * pitch / sub as f32;
+                            match (sample(0, a, b), sample(1, a, b)) {
+                                (Some(x), Some(y)) => {
+                                    la += x;
+                                    lb += y;
+                                }
+                                _ => ok = false,
+                            }
+                        }
+                        let k = (sub * sub) as f32;
+                        (la / k, lb / k, ok as u8)
+                    })
+                    .collect(),
+            )
+        })
+        .collect();
+    let mut a = Gray::new(STRIP_W, n);
+    let mut b = Gray::new(STRIP_W, n);
+    let mut valid = vec![0u8; STRIP_W * n];
+    for (i, row) in rows.into_iter().enumerate() {
+        for (j, (x, y, v)) in row?.into_iter().enumerate() {
+            a.p[i * STRIP_W + j] = x;
+            b.p[i * STRIP_W + j] = y;
+            valid[i * STRIP_W + j] = v;
+        }
+    }
+    Some(Strip { a, b, valid, n, pitch })
+}
+
+// ---- Matching (port of the study's estimator) ---------------------------------------------------
+
+#[derive(Clone, Copy, Debug, Default)]
+struct Flow {
+    x: f32,
+    y: f32,
+    q: f32,
+}
+
+impl Flow {
+    fn dist2(self, o: Flow) -> f32 {
+        (self.x - o.x).powi(2) + (self.y - o.y).powi(2)
+    }
+}
+
+fn score<const R: i32>(a: &Gray, b: &Gray, x: i32, y: i32, u: i32, v: i32) -> f32 {
+    let (mut ab, mut aa, mut bb) = (0.0, 0.0, 0.0);
+    let len = (R * 2 + 1) as usize;
+    for k in -R..=R {
+        let i = a.idx(x - R, y + k);
+        let j = b.idx(x + u - R, y + k + v);
+        let (p, q) = (&a.p[i..i + len], &b.p[j..j + len]);
+        for l in 0..len {
+            ab += p[l] * q[l];
+            aa += p[l] * p[l];
+            bb += q[l] * q[l];
+        }
+    }
+    let eps = (2 * R + 1).pow(2) as f32 * 0.8;
+    ab / ((aa + eps) * (bb + eps)).sqrt()
+}
+
+/// Coarse block correspondence at half resolution, then fine subpixel refinement.
+fn find(a: &Gray, b: &Gray, c: &Gray, d: &Gray, x: i32, y: i32) -> Option<Flow> {
+    let mut best = (0.40, 0, 0);
+    let mut scores = [0f32; 25 * 13];
+    for v in -6i32..=6 {
+        for u in -12i32..=12 {
+            let s = score::<4>(c, d, x / 2, y / 2, u, v);
+            scores[((v + 6) * 25 + u + 12) as usize] = s;
+            if s > best.0 {
+                best = (s, u, v);
+            }
+        }
+    }
+    let (s, i, j) = best;
+    if s < 0.44 || i.abs() == 12 || j.abs() == 6 {
+        return None;
+    }
+    // Ambiguity: the best score must stand out from every clearly different candidate.
+    let mut next = 0f32;
+    for v in -6i32..=6 {
+        for u in -12i32..=12 {
+            if (u - i).abs().max((v - j).abs()) > 2 {
+                next = next.max(scores[((v + 6) * 25 + u + 12) as usize]);
+            }
+        }
+    }
+    if s - next < 0.028 {
+        return None;
+    }
+    let mut best = (0.0, 0, 0);
+    for v in j * 2 - 2..=j * 2 + 2 {
+        for u in i * 2 - 2..=i * 2 + 2 {
+            let s = score::<7>(a, b, x, y, u, v);
+            if s > best.0 {
+                best = (s, u, v);
+            }
+        }
+    }
+    let (p, u, v) = best;
+    if p < 0.46 {
+        return None;
+    }
+    let interp = |l: f32, r: f32| ((r - l) / (2.0 * (2.0 * p - l - r).max(0.0001))).clamp(-0.5, 0.5);
+    let dx = interp(score::<7>(a, b, x, y, u - 1, v), score::<7>(a, b, x, y, u + 1, v));
+    let dy = interp(score::<7>(a, b, x, y, u, v - 1), score::<7>(a, b, x, y, u, v + 1));
+    Some(Flow { x: u as f32 + dx, y: v as f32 + dy, q: ease((p - 0.42) / 0.31) * ease((s - next - 0.02) / 0.18) })
+}
+
+/// Forward/backward consistent match.
+fn checked(a: &Gray, b: &Gray, c: &Gray, d: &Gray, x: i32, y: i32) -> Option<Flow> {
+    let f = find(a, b, c, d, x, y)?;
+    let (u, v) = (x + f.x.round() as i32, y + f.y.round() as i32);
+    let r = find(b, a, d, c, u, v)?;
+    let err = ((f.x + r.x).powi(2) + (f.y + r.y).powi(2)).sqrt();
+    if err >= 1.8 {
+        return None;
+    }
+    Some(Flow { x: (f.x - r.x) * 0.5, y: (f.y - r.y) * 0.5, q: (f.q * r.q).sqrt() * ease((1.8 - err) / 1.2) })
+}
+
+/// Whether every pixel the matching around (x, y) can touch is seen by both lenses.
+fn probe_valid(s: &Strip, x: i32, y: i32) -> bool {
+    // Fine search ±26 and patch ±7 across; ±14 and ±7 along (plus the backward check).
+    (-36..=36).all(|dy| {
+        let row = (y + dy).rem_euclid(s.n as i32) as usize * STRIP_W;
+        (x - 44..=x + 44).all(|xx| xx >= 0 && (xx as usize) < STRIP_W && s.valid[row + xx as usize] == 1)
+    })
+}
+
+/// Knots every STEP rows (displacements in strip pixels) and the number of accepted probes.
+fn estimate_knots(s: &Strip, cancel: &AtomicBool) -> Option<(Vec<Flow>, usize)> {
+    let (a0, b0) = (&s.a, &s.b);
+    let (c, d) = (a0.half().high(), b0.half().high());
+    let (a, b) = (a0.high(), b0.high());
+    let len = s.n / STEP;
+    let m = STRIP_W as i32;
+    let probes: Vec<Option<Vec<Flow>>> = (0..len)
+        .into_par_iter()
+        .map(|k| {
+            if k % 32 == 0 && cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            let mut r = Vec::new();
+            for t in [-16, 0, 16] {
+                let (x, y) = (m / 2 + t, (k * STEP) as i32);
+                if !probe_valid(s, x, y) {
+                    continue;
+                }
+                if let Some(mut f) = checked(&a, &b, &c, &d, x, y) {
+                    let delta = t as f32 + f.x * 0.5;
+                    f.q *= 1.0 / (1.0 + (delta / 14.0).powi(2));
+                    if f.q > 0.04 {
+                        r.push(f);
+                    }
+                }
+            }
+            Some(r)
+        })
+        .collect();
+    let probes: Vec<Vec<Flow>> = probes.into_iter().collect::<Option<_>>()?;
+    let accepted = probes.iter().map(|p| p.len()).sum();
+    // Robust local consensus around the ring; weak, ambiguous and blank regions get no correction.
+    let wrap = |x: i32| x.rem_euclid(len as i32) as usize;
+    let mut knots = Vec::with_capacity(len);
+    for i in 0..len as i32 {
+        let mut pool = Vec::new();
+        for k in -3..=3 {
+            for p in &probes[wrap(i + k)] {
+                let mut f = *p;
+                f.q *= 1.0 / (1.0 + (k as f32 / 1.6).powi(2));
+                pool.push(f);
+            }
+        }
+        let mut anchor = Flow::default();
+        let total = pool.iter().map(|f| f.q).sum::<f32>();
+        for p in &pool {
+            let w = pool.iter().map(|f| f.q / (1.0 + p.dist2(*f) / 6.0)).sum::<f32>();
+            if w > anchor.q {
+                anchor = Flow { q: w, ..*p };
+            }
+        }
+        let (mut zx, mut zy, mut zq) = (0.0, 0.0, 0.0);
+        for p in &pool {
+            let w = p.q * ease(1.0 - anchor.dist2(*p) / 25.0);
+            zx += p.x * w;
+            zy += p.y * w;
+            zq += w;
+        }
+        if zq > 0.0 {
+            zx /= zq;
+            zy /= zq;
+        }
+        let q = ease((zq - 0.6) / 1.9) * ease((zq / total.max(0.01) - 0.25) / 0.39);
+        knots.push(Flow { x: zx * q, y: zy * q, q });
+    }
+    Some((smooth(knots, s), accepted))
+}
+
+/// Periodic smoothing, a bounded step between neighbors and the displacement limit.
+fn smooth(mut knots: Vec<Flow>, s: &Strip) -> Vec<Flow> {
+    let len = knots.len();
+    let wrap = |x: i32| x.rem_euclid(len as i32) as usize;
+    for _ in 0..3 {
+        knots = (0..len as i32)
+            .map(|i| {
+                let (a, b, c) = (knots[wrap(i - 1)], knots[wrap(i)], knots[wrap(i + 1)]);
+                Flow { x: 0.25 * (a.x + 2.0 * b.x + c.x), y: 0.25 * (a.y + 2.0 * b.y + c.y), q: 0.25 * (a.q + 2.0 * b.q + c.q) }
+            })
+            .collect()
+    }
+    let limit = MAX_DEG.to_radians() / s.pitch;
+    for k in knots.iter_mut() {
+        let m = k.x.hypot(k.y);
+        if m > limit {
+            k.x *= limit / m;
+            k.y *= limit / m;
+        }
+    }
+    for _ in 0..12 {
+        let prev = knots.clone();
+        for i in 0..len {
+            let mut z = prev[i];
+            for j in [(i + len - 1) % len, (i + 1) % len] {
+                let d = z.dist2(prev[j]).sqrt();
+                if d > 2.5 {
+                    let k = (d - 2.5) / d;
+                    z.x += k * (prev[j].x - z.x);
+                    z.y += k * (prev[j].y - z.y);
+                }
+            }
+            knots[i] = z;
+        }
+    }
+    knots
+}
+
+// ---- Local safeguard ----------------------------------------------------------------------------
+
+/// Column centers of the safeguard samples (each ±4): beside the patches the matching around
+/// the seam center reads in either lens (−49…49) and where the warp is still in full effect.
+const CHECK_X: [f32; 6] = [-50.0, -38.0, -26.0, 26.0, 38.0, 50.0];
+/// A warp must raise the lenses' edge agreement by this much over the unmodified geometry …
+const NEED_GAIN: f32 = 0.05;
+/// … and reach at least this agreement (1 = identical detail). Uncertain motion is not applied.
+const NEED_MIN: f32 = 0.2;
+
+/// Agreement and sharpness of the blended seam around strip row `y` with the warp `f` (strip
+/// pixels), on samples between the matching rows: the normalized correlation of high-passed
+/// brightness between the two lenses (−1…1; independent of an exposure difference) beside the
+/// matching patches, and the gradient energy of the blend where both lenses contribute (a
+/// doubled edge has about half the energy of a single one). Both readings sample between pixels
+/// the same way, with or without a warp.
+fn local_quality(s: &Strip, ga: &Gray, gb: &Gray, y: f32, f: Flow, slope: f32) -> Option<(f32, f32)> {
+    let mid = STRIP_W as f32 / 2.0;
+    let (mut sa, mut sb, mut saa, mut sbb, mut sab) = (0.0f32, 0.0, 0.0, 0.0, 0.0);
+    let mut sharp = 0.0f32;
+    let mut n = 0.0f32;
+    for cx in CHECK_X.into_iter().chain([-10.0f32, 0.0, 10.0]) {
+        for dy in -4..=3 {
+            for dx in -4..=4 {
+                let x = mid + cx + dx as f32;
+                let yy = y + dy as f32;
+                let row = (yy.round() as i32).rem_euclid(s.n as i32) as usize * STRIP_W;
+                if s.valid[row + x as usize] == 0 {
+                    return None;
+                }
+                let b = (x + 0.5 - mid) * s.pitch;
+                let h = 0.5 * taper(b);
+                let (ax, ay) = (x + 0.5 - h * f.x, yy + 0.5 - h * f.y);
+                let (bx, by) = (x + 0.5 + h * f.x, yy + 0.5 + h * f.y);
+                if cx.abs() > 20.0 {
+                    let (p, q) = (ga.at(ax, ay), gb.at(bx, by));
+                    sa += p;
+                    sb += q;
+                    saa += p * p;
+                    sbb += q * q;
+                    sab += p * q;
+                    n += 1.0;
+                } else if (0.15..0.85).contains(&(0.5 - slope * b.sin())) {
+                    let grad = |g: &Gray, x: f32, y: f32| [g.at(x + 1.0, y) - g.at(x - 1.0, y), g.at(x, y + 1.0) - g.at(x, y - 1.0)];
+                    let (u, v) = (grad(ga, ax, ay), grad(gb, bx, by));
+                    let w = 0.5 - slope * b.sin();
+                    let e = |a: f32, c: f32| (w * a + (1.0 - w) * c).powi(2);
+                    sharp += e(u[0], v[0]) + e(u[1], v[1]);
+                }
+            }
+        }
+    }
+    if n == 0.0 || sharp == 0.0 {
+        return None;
+    }
+    let (ma, mb) = (sa / n, sb / n);
+    let cov = sab / n - ma * mb;
+    let var = (saa / n - ma * ma) * (sbb / n - mb * mb);
+    let agree = if var > 1e-6 { cov / var.sqrt() } else { 0.0 };
+    Some((agree, sharp))
+}
+
+/// Reject knots whose warp does not clearly improve the seam (or makes it worse). A rejected
+/// knot is attenuated to zero and its neighbors to half and full strength (the result is checked
+/// again by the caller); with `zero` the knot itself is dropped outright. Returns the number
+/// rejected.
+fn guard(knots: &mut [Flow], s: &Strip, ga: &Gray, gb: &Gray, slope: f32, zero: bool) -> usize {
+    let len = knots.len();
+    let verdict: Vec<bool> = (0..len)
+        .into_par_iter()
+        .map(|k| {
+            let f = knots[k];
+            if f.x.hypot(f.y) < 0.18 {
+                return false;
+            }
+            // Between this knot's matching row and the next one.
+            let y = (k * STEP) as f32 + STEP as f32 / 2.0;
+            let g = Flow { x: 0.5 * (f.x + knots[(k + 1) % len].x), y: 0.5 * (f.y + knots[(k + 1) % len].y), q: 0.0 };
+            match (local_quality(s, ga, gb, y, Flow::default(), slope), local_quality(s, ga, gb, y, g, slope)) {
+                (Some((a0, s0)), Some((a1, s1))) => a1 < (a0 + NEED_GAIN).max(NEED_MIN) || s1 < s0 * 0.9,
+                // Not seen by both lenses: no correction there.
+                _ => true,
+            }
+        })
+        .collect();
+    let rejected = verdict.iter().filter(|&&r| r).count();
+    if rejected == 0 {
+        return 0;
+    }
+    // The rejected knot is removed, its neighbors keep half (one knot away) and full (two away)
+    // of their displacement.
+    let wrap = |x: i32| x.rem_euclid(len as i32) as usize;
+    let att: Vec<f32> = (0..len as i32)
+        .map(|i| (-2..=2).filter(|&k| verdict[wrap(i + k)]).map(|k| ease(k.abs() as f32 / 2.0)).fold(1.0, f32::min))
+        .collect();
+    for ((k, a), &v) in knots.iter_mut().zip(att).zip(&verdict) {
+        let a = if zero && v { 0.0 } else { a };
+        k.x *= a;
+        k.y *= a;
+    }
+    rejected
+}
+
+// ---- Entry point --------------------------------------------------------------------------------
+
+/// Estimate the alignment for a decoded source. `Ok(None)` with a fallback report when there is
+/// not enough reliable support; `Err` only when cancelled.
+pub fn estimate(src: &Decoded, geo: &Geometry, layout: &Layout, cancel: &AtomicBool) -> Result<(Option<Field>, Report), String> {
+    let t = std::time::Instant::now();
+    let cancelled = || "Cancelled.".to_string();
+    let fallback = |reason: &str, t: std::time::Instant| Report {
+        requested: Alignment::Flow,
+        result: "fallback",
+        algorithm: ALGORITHM,
+        reason: Some(reason.into()),
+        coverage: 0.0,
+        seconds: t.elapsed().as_secs_f32(),
+    };
+    if !layout.caps.flow {
+        return Ok((None, fallback("not available for this camera layout", t)));
+    }
+    let frame = geo.seam_frame();
+    let strip = make_strip(src, geo, layout, &frame, cancel).ok_or_else(cancelled)?;
+    let (mut knots, accepted) = estimate_knots(&strip, cancel).ok_or_else(cancelled)?;
+    if accepted < 8 {
+        return Ok((None, fallback("too little detail along the seam", t)));
+    }
+    // Validate on the high-passed strips (brightness with the local average removed) and recheck
+    // after attenuation.
+    let slope = geo.blend_slope();
+    let (ha, hb) = (strip.a.high(), strip.b.high());
+    let had = knots.iter().filter(|k| k.x.hypot(k.y) >= 0.18).count();
+    // Up to five rounds of attenuation and rechecking; what is still doubtful is then dropped.
+    for round in 0..6 {
+        if cancel.load(Ordering::Relaxed) {
+            return Err(cancelled());
+        }
+        let r = guard(&mut knots, &strip, &ha, &hb, slope, round == 5);
+        if r == 0 {
+            break;
+        }
+    }
+    let moved = knots.iter().filter(|k| k.x.hypot(k.y) >= 0.18).count();
+    let coverage = moved as f32 / knots.len() as f32;
+    if moved == 0 {
+        let why = if had > 0 { "the correction did not hold up locally" } else { "no reliable seam matches" };
+        return Ok((None, fallback(why, t)));
+    }
+    // Per ring position, radians.
+    let len = knots.len();
+    let d: Vec<[f32; 2]> = (0..strip.n)
+        .map(|i| {
+            let k = i / STEP;
+            let (a, b) = (knots[k], knots[(k + 1) % len]);
+            let f = (i % STEP) as f32 / STEP as f32;
+            let (x, y) = (a.x + f * (b.x - a.x), a.y + f * (b.y - a.y));
+            if x.abs() + y.abs() < 0.18 { [0.0, 0.0] } else { [x * strip.pitch, y * strip.pitch] }
+        })
+        .collect();
+    let field = Field { frame, back: render::transpose(&frame), d };
+    Ok((Some(field), Report { requested: Alignment::Flow, result: "flow", algorithm: ALGORITHM, reason: None, coverage, seconds: t.elapsed().as_secs_f32() }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two strips of the same random texture, the second shifted by (dx, dy) pixels, at the
+    /// angular pitch of a real 6080-pixel ring (detail at 3 and 7 px).
+    fn textured(n: usize, dx: f32, dy: f32, gain: f32, flat: bool) -> Strip {
+        textured_with(n, dx, dy, gain, flat, 0.0, 3.0)
+    }
+
+    /// `textured` with a texture seed and the size of its finer detail in pixels.
+    fn textured_with(n: usize, dx: f32, dy: f32, gain: f32, flat: bool, seed: f32, fine: f32) -> Strip {
+        let tex = |x: f32, y: f32| -> f32 {
+            if flat {
+                return 120.0;
+            }
+            let h = |x: f32, y: f32| ((x * 12.9898 + y * 78.233 + seed * 0.3717).sin() * 43758.547).fract().abs();
+            let (x0, y0) = (x.floor(), y.floor());
+            let (fx, fy) = (x - x0, y - y0);
+            // Smooth value noise at two scales.
+            let v = |s: f32| {
+                let (x, y) = (x / s, y / s);
+                let (x0, y0) = (x.floor(), y.floor());
+                let (fx, fy) = (ease(x - x0), ease(y - y0));
+                let a = h(x0, y0) + (h(x0 + 1.0, y0) - h(x0, y0)) * fx;
+                let b = h(x0, y0 + 1.0) + (h(x0 + 1.0, y0 + 1.0) - h(x0, y0 + 1.0)) * fx;
+                a + (b - a) * fy
+            };
+            let _ = (fx, fy);
+            60.0 + 120.0 * (0.6 * v(fine) + 0.4 * v(fine * 7.0 / 3.0))
+        };
+        let mut a = Gray::new(STRIP_W, n);
+        let mut b = Gray::new(STRIP_W, n);
+        for y in 0..n {
+            for x in 0..STRIP_W {
+                let (fx, fy) = (x as f32, y as f32);
+                a.p[y * STRIP_W + x] = tex(fx, fy);
+                b.p[y * STRIP_W + x] = tex(fx - dx, fy - dy) * gain;
+            }
+        }
+        Strip { a, b, valid: vec![1; STRIP_W * n], n, pitch: TAU / RING_TARGET as f32 }
+    }
+
+    fn knots_of(s: &Strip) -> (Vec<Flow>, usize) {
+        estimate_knots(s, &AtomicBool::new(false)).unwrap()
+    }
+
+    fn median(v: &[Flow], f: impl Fn(&Flow) -> f32) -> f32 {
+        let mut x: Vec<f32> = v.iter().map(f).collect();
+        x.sort_by(|a, b| a.total_cmp(b));
+        x[x.len() / 2]
+    }
+
+    #[test]
+    fn known_shifts_are_found_with_sign() {
+        for (dx, dy) in [(3.0f32, 0.0f32), (-4.0, 0.0), (0.0, 2.5), (-2.0, -3.0)] {
+            let (k, n) = knots_of(&textured(1024, dx, dy, 1.0, false));
+            assert!(n > 50, "{dx},{dy}: {n} probes");
+            let (mx, my) = (median(&k, |f| f.x), median(&k, |f| f.y));
+            assert!((mx - dx).abs() < 0.5 && (my - dy).abs() < 0.5, "{dx},{dy} → {mx},{my}");
+        }
+    }
+
+    #[test]
+    fn zero_motion_and_exposure_difference_give_no_shift() {
+        for gain in [1.0f32, 0.7] {
+            let (k, _) = knots_of(&textured(512, 0.0, 0.0, gain, false));
+            assert!(k.iter().all(|f| f.x.hypot(f.y) < 0.3), "gain {gain}");
+        }
+    }
+
+    #[test]
+    fn flat_and_invalid_regions_get_no_correction() {
+        let (k, n) = knots_of(&textured(512, 3.0, 0.0, 1.0, true));
+        assert_eq!(n, 0);
+        assert!(k.iter().all(|f| f.x == 0.0 && f.y == 0.0));
+        let mut s = textured(512, 3.0, 0.0, 1.0, false);
+        s.valid.iter_mut().for_each(|v| *v = 0);
+        let (_, n) = knots_of(&s);
+        assert_eq!(n, 0, "no probes where a lens is missing");
+    }
+
+    #[test]
+    fn repetitive_texture_is_ambiguous() {
+        let mut s = textured(512, 0.0, 0.0, 1.0, true);
+        for y in 0..s.n {
+            for x in 0..STRIP_W {
+                let v = 120.0 + 80.0 * (x as f32 * TAU / 4.0).sin();
+                s.a.p[y * STRIP_W + x] = v;
+                s.b.p[y * STRIP_W + x] = 120.0 + 80.0 * ((x as f32 - 4.0) * TAU / 4.0).sin();
+            }
+        }
+        let (k, _) = knots_of(&s);
+        assert!(k.iter().all(|f| f.x.hypot(f.y) < 0.5), "periodic stripes must not produce a confident shift");
+    }
+
+    #[test]
+    fn wraparound_and_bounded_steps() {
+        // Shift only near row 0 (the 0°/360° join): the field must be continuous across it.
+        let n = 1024;
+        let mut s = textured(n, 0.0, 0.0, 1.0, false);
+        let moved = textured(n, 4.0, 0.0, 1.0, false);
+        for y in (0..80).chain(n - 80..n) {
+            for x in 0..STRIP_W {
+                s.b.p[y * STRIP_W + x] = moved.b.p[y * STRIP_W + x];
+            }
+        }
+        let (k, _) = knots_of(&s);
+        let len = k.len();
+        assert!(k[0].x > 1.5 && k[len - 1].x > 1.5, "{} {}", k[0].x, k[len - 1].x);
+        for i in 0..len {
+            let j = (i + 1) % len;
+            assert!(k[i].dist2(k[j]).sqrt() <= 2.5 + 1e-3, "step {i}");
+        }
+        assert!(k[len / 2].x.abs() < 0.3);
+    }
+
+    #[test]
+    fn displacement_limit_holds() {
+        let mut k = vec![Flow { x: 400.0, y: 0.0, q: 1.0 }; 16];
+        let s = textured(128, 0.0, 0.0, 1.0, true);
+        k = smooth(k, &s);
+        let limit = MAX_DEG.to_radians() / s.pitch;
+        assert!(k.iter().all(|f| f.x <= limit + 1e-3));
+    }
+
+    /// Run the safeguard on a strip with every knot set to `warp`: rejections and the knots after.
+    fn run_guard(s: &Strip, warp: Flow) -> (usize, Vec<Flow>) {
+        let (ha, hb) = (s.a.high(), s.b.high());
+        let mut k = vec![warp; 32];
+        let n = guard(&mut k, s, &ha, &hb, 18.0, false);
+        (n, k)
+    }
+
+    /// A texture with `fine` detail (3–8 px), the second lens shifted by `dx` and 20 % darker.
+    fn shifted(dx: f32, fine: f32, seed: f32) -> Strip {
+        textured_with(256, dx, 0.0, 0.8, false, seed, fine)
+    }
+
+    #[test]
+    fn guard_keeps_a_warp_that_aligns_the_lenses() {
+        for fine in [3.0f32, 5.0, 8.0] {
+            for seed in [0.0f32, 1.0, 2.0] {
+                let (n, k) = run_guard(&shifted(3.0, fine, seed), Flow { x: 3.0, y: 0.0, q: 1.0 });
+                assert_eq!(n, 0, "detail {fine}, seed {seed}");
+                assert!(k.iter().all(|f| f.x == 3.0));
+            }
+        }
+    }
+
+    #[test]
+    fn guard_rejects_a_warp_in_the_wrong_direction() {
+        // The opposite warp doubles the misalignment: no gain, so it is not applied.
+        for fine in [3.0f32, 5.0, 8.0] {
+            for seed in [0.0f32, 1.0, 2.0] {
+                let (n, k) = run_guard(&shifted(3.0, fine, seed), Flow { x: -3.0, y: 0.0, q: 1.0 });
+                assert!(n >= 24, "detail {fine}, seed {seed}: {n} of 32 rejected");
+                assert!(k.iter().all(|f| f.x.abs() < 3.0));
+            }
+        }
+    }
+
+    #[test]
+    fn guard_rejects_motion_where_none_is_needed_and_doubled_warps() {
+        // Both lenses already agree: a warp only breaks that and is rejected.
+        for warp in [1.0f32, 3.0, -3.0, 6.0] {
+            let (n, k) = run_guard(&shifted(0.0, 3.0, 0.0), Flow { x: warp, y: 0.0, q: 1.0 });
+            assert!(n >= 24, "warp {warp}: {n} of 32 rejected");
+            assert!(k.iter().all(|f| f.x.abs() < warp.abs()));
+        }
+        // Twice the true shift leaves the lenses as far apart as without a warp.
+        let (n, k) = run_guard(&shifted(3.0, 3.0, 0.0), Flow { x: 6.0, y: 0.0, q: 1.0 });
+        assert!(n >= 24, "{n} of 32 rejected");
+        assert!(k.iter().all(|f| f.x.abs() < 6.0));
+    }
+
+    #[test]
+    fn estimation_is_deterministic() {
+        let s = textured(512, 2.0, 1.0, 0.9, false);
+        let (a, _) = knots_of(&s);
+        let (b, _) = knots_of(&s);
+        assert!(a.iter().zip(&b).all(|(p, q)| p.x == q.x && p.y == q.y));
+    }
+
+    #[test]
+    fn cancellation_stops_estimation() {
+        let s = textured(512, 2.0, 0.0, 1.0, false);
+        let c = AtomicBool::new(true);
+        assert!(estimate_knots(&s, &c).is_none());
+    }
+
+    #[test]
+    fn taper_and_field_limits() {
+        assert_eq!(taper(0.0), 1.0);
+        assert_eq!(taper(6.0f32.to_radians()), 0.0);
+        assert!(taper(3.0f32.to_radians()) > 0.0 && taper(3.0f32.to_radians()) < 1.0);
+        let f = Field { frame: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], back: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], d: vec![[0.01, 0.0]; 64] };
+        assert!((f.max() - 0.01).abs() < 1e-6);
+    }
+}

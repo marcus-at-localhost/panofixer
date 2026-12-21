@@ -5,6 +5,7 @@
 use super::*;
 use crate::rawengine::{Engine, Manifest, Progress};
 use crate::rawjob::Profile;
+use crate::seam;
 use rayon::prelude::*;
 use std::sync::mpsc::Sender;
 
@@ -83,7 +84,8 @@ impl App {
         let (tx, rx) = channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let c = ctx.clone();
-        let opts = rawjob::Options { stitch: self.settings.x5_stitch, width: None, preview: true, balanced: None };
+        let alignment = if self.settings.seam_flow { seam::Alignment::Flow } else { seam::Alignment::Standard };
+        let opts = rawjob::Options { stitch: self.settings.x5_stitch, width: None, preview: true, balanced: None, alignment };
         rawjob::spawn(path.clone(), engine, rawjob::default_profile(), opts, cancel.clone(), tx, move || c.request_repaint());
         self.load_error = None;
         self.develop = Some(DevelopJob {
@@ -504,8 +506,9 @@ impl App {
                 ui.label(RichText::new(format!("Default profile: {} ({}) for both cameras", profile.name, profile.revision)).size(12.5).color(TEXT));
                 theme::hint(ui, "Every DNG opens with Natural. Change the profile or try Balanced per photo in the RAW development card.");
             });
-            // X5 stitch geometry (ONE X2 files always use the shared model).
-            ui.label(RichText::new("X5 stitching").size(13.0).strong().color(TEXT));
+            // Stitching: the X5 geometry and the optional seam alignment (no engine needed).
+            ui.label(RichText::new("Stitching").size(13.0).strong().color(TEXT));
+            ui.label(RichText::new("X5 geometry").size(12.5).color(TEXT));
             ui.horizontal_wrapped(|ui| {
                 ui.radio_value(&mut self.settings.x5_stitch, x5::StitchChoice::Classic, "Classic (x5-72mp-1, default)")
                     .on_hover_text("The tested X5 geometry");
@@ -513,6 +516,9 @@ impl App {
                     .on_hover_text("Uses the lens calibration stored in each photo. Tighter seams on most test scenes, worse on some. Files without that calibration use Classic.");
             });
             theme::hint(ui, "Applies to the next X5 DNG you open. ONE X2 photos always use the shared model (dual-x2-1).");
+            ui.checkbox(&mut self.settings.seam_flow, "Improve seams with optical flow (experimental)")
+                .on_hover_text("Matches detail across the seam and moves both lenses half way. Off by default.");
+            theme::hint(ui, "Applies to the next supported DNG or INSP you open, ONE X2 and X5, with any geometry. May reduce double edges near the seam. Check fine lines and branches. Reopen the photo to change it.");
             if installing {
                 self.install_progress(ui);
             } else {
@@ -622,6 +628,10 @@ impl App {
         }
         let experimental = if i.stitch.starts_with("dual-x5") { ", experimental" } else { "" };
         theme::hint(ui, &format!("{} · stitched by Pano360 ({}{experimental}), not by the camera maker's software.", i.camera, i.stitch));
+        if i.alignment.requested == seam::Alignment::Flow || i.alignment.result == "flow" {
+            let color = if i.alignment.result == "fallback" { WARN } else { WEAK };
+            ui.label(RichText::new(format!("{} Seam alignment: {}", ic::FLOW_ARROW, i.alignment.status())).size(12.5).color(color));
+        }
         if !i.leveled {
             let why = if i.camera.contains("ONE X2") { "Kept as shot (the ONE X2's tilt data is not read yet)" } else { "No gravity data in the file" };
             ui.label(RichText::new(format!("{} {why}: the horizon may tilt – use Recenter & level.", ic::WARNING)).size(12.5).color(WARN));
@@ -790,6 +800,7 @@ impl PrevBase {
             && (self.w, self.h) == (doc.w, doc.h)
             && self.info.stitch == raw.info.stitch
             && self.info.source_kind == raw.info.source_kind
+            && (self.info.alignment.requested, self.info.alignment.algorithm) == (raw.info.alignment.requested, raw.info.alignment.algorithm)
             && self.info.layout.map(|l| (l.key, l.revision)) == raw.info.layout.map(|l| (l.key, l.revision))
             && self.packed.is_some()
             && engine.map(|e| e.version == self.info.engine_version).unwrap_or(true)
@@ -925,7 +936,7 @@ impl App {
             (Some(p), _) => Target::Restore(p),
             (None, Some(engine)) => {
                 let width = (doc.w as usize != layout.out_w).then_some(doc.w as usize);
-                Target::Develop { engine, profile: to, opts: rawjob::Options { stitch: raw.info.stitch_choice, width, preview: false, balanced: None } }
+                Target::Develop { engine, profile: to, opts: rawjob::Options { stitch: raw.info.stitch_choice, width, preview: false, balanced: None, alignment: raw.info.alignment.requested } }
             }
             (None, None) => {
                 self.toast(ctx, format!("{} No RAW engine is set up – see Settings.", ic::WARNING_CIRCLE), true);
