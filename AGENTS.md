@@ -42,6 +42,9 @@ other documents hold their own topic.
 - **Preserve unrelated metadata.** Only GPano tags (and Pano360's own Street View marker) are
   rewritten; EXIF, other XMP, ICC and image data stay untouched.
 - **American English only** for code, comments, UI text, documentation and commit messages.
+- **Prompts and written deliverables use English.** Write prompts, handoffs, documentation, and similar
+  deliverables in English even if the request or surrounding conversation is in German. Replies that
+  deliver this material may also be in English.
 - **Never name other software products, apps or brands** in UI text, documentation, changelog,
   comments or replies (no editors, viewers, competitors' tools or websites). Describe them
   generically ("video and photo editors", "the camera maker's software", "a metadata viewer").
