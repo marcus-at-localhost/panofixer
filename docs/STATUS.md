@@ -1,12 +1,12 @@
 # Status
 
-_Last updated: 2026-12-21, after committing the documentation handover. Update this file after every
+_Last updated: 2026-12-21, after the 0.6.0 seam comparison. Update this file after every
 completed task._
 
 ## Snapshot
 
 - **Version:** 0.6.0 (released 2026-12-21; `CHANGELOG.md` has an empty Unreleased section).
-- **Code state:** clean `main`; documentation handover committed on top of the 0.6.0 release, no
+- **Code state:** clean `main`; documentation updates committed on top of the 0.6.0 release, no
   behavior change.
 - **Verification (2026-12-21, Windows x64 GNU toolchain):**
   - `cargo test`: 102 tests, 101 passed, 0 failed, 1 ignored (`grade_8k_benchmark`, a manual benchmark).
@@ -74,8 +74,8 @@ Feature detail is in [README.md](../README.md), [MECHANICS.md](MECHANICS.md),
   when they cover 360° horizontally.
 - **XMP size:** a main XMP packet larger than 65,533 bytes (rare) cannot be rewritten; Extended XMP
   segments are kept unchanged.
-- **Optical-flow seam alignment:** experimental; the quick preview keeps the base geometry; known to
-  be worse on one study scene (see open questions). Applies only to the next photo opened after
+- **Optical-flow seam alignment:** experimental; the quick preview keeps the base geometry; can bend
+  straight edges despite improved average lens agreement (see open questions). Applies only to the next photo opened after
   enabling it.
 - **Publishing:** requires the person's own Google Cloud project; Google reviews new photos before
   they appear on the map. The executable is unsigned.
@@ -88,10 +88,12 @@ Feature detail is in [README.md](../README.md), [MECHANICS.md](MECHANICS.md),
    exists (heading = pose + looked-at longitude); without a pose this equals the image-center
    relative reading. What would settle it: saving a test panorama with a pose and a starting view and
    opening it in the person's viewer/sites, or asking which sites they publish to.
-2. **Optical-flow seam alignment on real photos (unverified).** Coverage, run time, visible
-   improvement and the known local regression (262.5° region of scene 102) have not been checked on
-   the person's real ONE X2 / X5 photos. What would settle it: stitching the same real photo with
-   `--alignment standard` and `--alignment flow`, comparing the report and seam crops.
+2. **Optical-flow alignment on straight edges.** With Natural and seam-flow-2, 20 real DNGs
+   produced 30 full-resolution Standard/Flow pairs. Median sampled lens disagreement fell 13.2%
+   for ONE X2, 13.7% for X5 Classic and 15.1% for X5 Shared (10 pairs each). The scene 102
+   Classic seam strip at 260-265 degrees matched Standard. Scene 417 still shows a bent post
+   and scene 140 Shared shows distortion in branches. Keep flow optional and test geometric
+   continuity on these examples before changing the default. No general visual guarantee.
 3. **Mechanics values are not runtime-measured.** `mechanics.json` lists sources from code, but no
    automated check compares runtime behavior with the sheet.
 
