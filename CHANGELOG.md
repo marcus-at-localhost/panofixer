@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.6.1] - 2026-12-21
+
 ### Documentation
 
 - Documented the X5 RAW sharpness comparison against full-resolution camera JPEGs. Neither
