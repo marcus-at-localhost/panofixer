@@ -27,7 +27,8 @@ crop. Earlier exploratory runs measured 2.4 s in ONNX Runtime CPU and 8.5 s in t
 High-zoom grass detail can still be better with Texture, and fixed-size AI fills visibly soften long
 pavement repairs, so Texture stays the default and AI stays optional. Moebius (1.27 GB, multi-step)
 was not adopted: the 440 MB INT8 export took 48–49 s per crop after 113 s setup and showed severe
-color artifacts on GPU; ONNX Runtime CPU took about 499 s.
+color artifacts on GPU. ONNX Runtime CPU took 439–499 s for the three reference masks. The CPU
+result still left a soft band over the repaired pavement.
 
 **AI sharpness fix:** The reported blur on a large selection (person plus cast shadow) came from the
 fixed 512 × 512 model input. A crop around the whole marked area was scaled down to 512 and its
@@ -45,6 +46,14 @@ ONNX export (206 MB, SHA-256 checked) gave clean 1024 px results in 8 s under ON
 this PC: one small-area fill about 11–15 s; four native tiles plus the crop-wide pass about 26 s
 including first load; a larger reference-photo selection about 43 s including load. Texture remains
 the default; AI stays optional.
+
+**Full-zoom follow-up:** With the same 074 person-and-shadow mask, tiled LaMa restored the pavement
+grain and carried the joint through part of the former shadow. Untiled LaMa left a smooth band,
+Texture copied grass into the area under the person, and the 30 MB Small AI worktree result kept
+less grain in the center. With the 101 pole-and-tripod mask, tiled LaMa reduced the blurred strip,
+while Texture produced more natural grass blades. Tiled LaMa took 33 s for 101 and 143 s for 074 in
+these runs, which overlapped a release compilation. The enhanced packaged executable passed all
+17 desktop checks.
 
 The architecture review found two distinct image-quality gaps. Flow can improve overlap agreement
 while bending visible edges. RAW tone and color are applied to the dual-fisheye frame before the
