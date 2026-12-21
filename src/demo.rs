@@ -5,6 +5,9 @@ use std::path::{Path, PathBuf};
 
 /// Sample location written into the demo panorama.
 pub const DEMO_GPS: (f64, f64) = (47.3769, 8.5417);
+/// The dark spot under the camera (rows below this share of the height: the last 12°).
+pub const DEMO_TRIPOD_T: f32 = 1.0 - 12.0 / 180.0;
+pub const DEMO_TRIPOD: [u8; 3] = [46, 50, 38];
 
 pub fn image(w: u32) -> image::RgbImage {
     let h = w / 2;
@@ -27,6 +30,10 @@ pub fn image(w: u32) -> image::RgbImage {
             let c = colors[col % 8];
             let window = ((0.5 - t) * h as f32) as u32 % 40 < 18 && (x % 40) < 20;
             return if window { image::Rgb([40, 44, 60]) } else { image::Rgb(c) };
+        }
+        if t > DEMO_TRIPOD_T {
+            // A dark tripod foot under the camera, for the retouch check.
+            return image::Rgb(DEMO_TRIPOD);
         }
         if t < 0.5 {
             image::Rgb([(90.0 + 110.0 * t) as u8, (150.0 + 160.0 * t) as u8, 235])

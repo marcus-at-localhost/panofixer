@@ -956,6 +956,10 @@ impl App {
         if self.switch.is_some() || self.busy() {
             return;
         }
+        if !self.retouch.is_empty() {
+            self.toast(ctx, format!("{} Retouch fixes belong to this development. Undo them (Ctrl+Z) before changing the RAW profile.", ic::WARNING_CIRCLE), true);
+            return;
+        }
         let Some(doc) = &self.doc else { return };
         let Some(raw) = doc.raw.as_ref().filter(|r| r.full) else { return };
         let from = raw.profile();

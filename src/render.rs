@@ -248,6 +248,27 @@ impl Pano {
         l
     }
 
+    /// Full-resolution pixels per radian of the sphere.
+    pub fn px_per_rad(&self) -> f32 {
+        self.placement.full_w / (2.0 * PI) * self.levels[0].w as f32 / self.placement.crop_w
+    }
+
+    /// Bilinear full-resolution color at a source direction (`None` outside partial panoramas).
+    pub fn sample_rgb(&self, d: [f32; 3]) -> Option<[f32; 3]> {
+        let (lon, lat) = dir_to_lonlat(d);
+        let p = &self.placement;
+        let lv = &self.levels[0];
+        let mut x = (lon / (2.0 * PI) + 0.5) * p.full_w - p.left;
+        let y = (0.5 - lat / PI) * p.full_h - p.top;
+        if p.wraps() {
+            x = x.rem_euclid(p.full_w);
+        }
+        if x < 0.0 || y < 0.0 || x >= p.crop_w || y >= p.crop_h {
+            return None;
+        }
+        Some(lv.bilinear(x * lv.w as f32 / p.crop_w, y * lv.h as f32 / p.crop_h, p.wraps()))
+    }
+
     #[inline]
     fn sample(&self, level: usize, d: [f32; 3], bilinear: bool) -> Option<Color32> {
         let (lon, lat) = dir_to_lonlat(d);

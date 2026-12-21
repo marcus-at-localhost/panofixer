@@ -54,6 +54,11 @@ pub struct Auto {
     pub raw_notes: Vec<String>,
     /// Expected pixels of the RAW save (Natural + Balanced applied once).
     pub raw_expected: Vec<u8>,
+    /// Pixels kept between phases (retouch check).
+    pub scratch: Vec<u8>,
+    /// Hold Alt (Alt+click).
+    pub alt: bool,
+    pub alt_sent: bool,
 }
 
 impl Auto {
@@ -78,6 +83,9 @@ impl Auto {
             raw_base: String::new(),
             raw_notes: Vec::new(),
             raw_expected: Vec::new(),
+            scratch: Vec::new(),
+            alt: false,
+            alt_sent: false,
         }
     }
 

@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+### Added
+
+- **Retouch: remove the tripod** (or a selfie stick, your hand, anything else). **Look straight down** shows the
+  nadir without lens distortion; paint over the object with **Mark** (or **Mark the nadir** for a circle around the
+  spot under the camera) and click **Remove marked area**: Pano360 rebuilds it from the surrounding texture with a
+  patch-based content-aware fill, offline and without a download. **Clone** copies another area (Alt+click the
+  source, then paint). Marks stay on the scene while you look around; each fix is one undo step; saving re-encodes
+  the image with the JPEG quality controls and keeps all metadata. The self-test removes the demo's tripod spot.
+
 ## [0.6.1] - 2026-12-21
 
 ### Documentation

@@ -627,18 +627,236 @@
    "value": "ColorMatrix1 usable, CalibrationIlluminant1, ProfileHueSatMapDims hue 1-360 / sat 2-64 / val 1-64, matching length, hue shift within 180 deg, scales 0-4",
    "source": "src/x5.rs Header::embedded_profile"
   },
-    {"name":"Seam alignment","value":"off by default; Settings: Stitching; applies to the next supported ONE X2 or X5 DNG or INSP opened","group":"raw","source":"src/app.rs Settings::seam_flow"},
-    {"name":"Seam alignment method","value":"seam-flow-2","group":"raw","source":"src/seam.rs ALGORITHM"},
-    {"name":"Seam alignment strip","value":"352 columns across the seam (about 10.4 degrees at 6080 ring positions), matching rows every 8 positions","group":"raw","source":"src/seam.rs STRIP_W, STEP, RING_TARGET"},
-    {"name":"Seam alignment displacement limit","value":"1.5","group":"raw","unit":"deg","source":"src/seam.rs MAX_DEG"},
-    {"name":"Seam alignment band","value":"6","group":"raw","unit":"deg","source":"src/seam.rs BAND_DEG"},
-    {"name":"Seam alignment fade","value":"4.3","group":"raw","unit":"deg","source":"src/seam.rs TAPER_DEG"},
-    {"name":"Seam alignment safeguard gain","value":"0.05","group":"raw","unit":"correlation","source":"src/seam.rs NEED_GAIN"},
-    {"name":"Seam alignment safeguard minimum","group":"raw","value":"0.05","unit":"correlation","source":"src/seam.rs NEED_MIN"},
-    {"name":"Seam alignment safeguard passes","group":"raw","value":"Recheck changed intervals until stable","source":"src/seam.rs guard"},
-    {"name":"Seam alignment fallback probes","value":"8","group":"raw","unit":"accepted probes","source":"src/seam.rs estimate"},
-    {"source":"src/x5.rs Insp::parse, identify","name":"ONE X2 photo accepted","group":"raw","value":"Insta360 ONE X2 6080 x 3040, EXIF orientation 1, 3 JPEG components, consistent compact calibration after the image data"},
-    {"source":"src/rawjob.rs run_insp, OUTPUT_QUALITY","name":"ONE X2 photo output","group":"raw","value":"6080 x 3040, JPEG quality 95, 4:4:4, GPano full sphere, EXIF of the photo, orientation 1"},
-    {"source":"src/app.rs App::save_as, App::start_save","name":"ONE X2 photo save name","group":"saving","value":"<name>-stitched.jpg next to the photo; the photo is never written"},
-    {"source":"src/x5.rs ONE_X2_INSP leveling","name":"ONE X2 photo horizon","group":"raw","value":"as shot (no leveling data read)"}
-]}
+  {
+   "name": "Seam alignment",
+   "value": "off by default; Settings: Stitching; applies to the next supported ONE X2 or X5 DNG or INSP opened",
+   "group": "raw",
+   "source": "src/app.rs Settings::seam_flow"
+  },
+  {
+   "name": "Seam alignment method",
+   "value": "seam-flow-2",
+   "group": "raw",
+   "source": "src/seam.rs ALGORITHM"
+  },
+  {
+   "name": "Seam alignment strip",
+   "value": "352 columns across the seam (about 10.4 degrees at 6080 ring positions), matching rows every 8 positions",
+   "group": "raw",
+   "source": "src/seam.rs STRIP_W, STEP, RING_TARGET"
+  },
+  {
+   "name": "Seam alignment displacement limit",
+   "value": "1.5",
+   "group": "raw",
+   "unit": "deg",
+   "source": "src/seam.rs MAX_DEG"
+  },
+  {
+   "name": "Seam alignment band",
+   "value": "6",
+   "group": "raw",
+   "unit": "deg",
+   "source": "src/seam.rs BAND_DEG"
+  },
+  {
+   "name": "Seam alignment fade",
+   "value": "4.3",
+   "group": "raw",
+   "unit": "deg",
+   "source": "src/seam.rs TAPER_DEG"
+  },
+  {
+   "name": "Seam alignment safeguard gain",
+   "value": "0.05",
+   "group": "raw",
+   "unit": "correlation",
+   "source": "src/seam.rs NEED_GAIN"
+  },
+  {
+   "name": "Seam alignment safeguard minimum",
+   "group": "raw",
+   "value": "0.05",
+   "unit": "correlation",
+   "source": "src/seam.rs NEED_MIN"
+  },
+  {
+   "name": "Seam alignment safeguard passes",
+   "group": "raw",
+   "value": "Recheck changed intervals until stable",
+   "source": "src/seam.rs guard"
+  },
+  {
+   "name": "Seam alignment fallback probes",
+   "value": "8",
+   "group": "raw",
+   "unit": "accepted probes",
+   "source": "src/seam.rs estimate"
+  },
+  {
+   "source": "src/x5.rs Insp::parse, identify",
+   "name": "ONE X2 photo accepted",
+   "group": "raw",
+   "value": "Insta360 ONE X2 6080 x 3040, EXIF orientation 1, 3 JPEG components, consistent compact calibration after the image data"
+  },
+  {
+   "source": "src/rawjob.rs run_insp, OUTPUT_QUALITY",
+   "name": "ONE X2 photo output",
+   "group": "raw",
+   "value": "6080 x 3040, JPEG quality 95, 4:4:4, GPano full sphere, EXIF of the photo, orientation 1"
+  },
+  {
+   "source": "src/app.rs App::save_as, App::start_save",
+   "name": "ONE X2 photo save name",
+   "group": "saving",
+   "value": "<name>-stitched.jpg next to the photo; the photo is never written"
+  },
+  {
+   "source": "src/x5.rs ONE_X2_INSP leveling",
+   "name": "ONE X2 photo horizon",
+   "group": "raw",
+   "value": "as shot (no leveling data read)"
+  },
+  {
+   "name": "retouch brush radius default",
+   "group": "retouch",
+   "value": 40,
+   "unit": "pt",
+   "source": "src/app/retouch_ui.rs BRUSH_DEFAULT"
+  },
+  {
+   "name": "retouch brush radius min",
+   "group": "retouch",
+   "value": 4,
+   "unit": "pt",
+   "source": "src/app/retouch_ui.rs BRUSH_MIN"
+  },
+  {
+   "name": "retouch brush radius max",
+   "group": "retouch",
+   "value": 250,
+   "unit": "pt",
+   "source": "src/app/retouch_ui.rs BRUSH_MAX"
+  },
+  {
+   "name": "retouch stamp spacing",
+   "group": "retouch",
+   "value": 0.3,
+   "unit": "x brush radius",
+   "source": "src/app/retouch_ui.rs STAMP_SPACING"
+  },
+  {
+   "name": "mark the nadir default",
+   "group": "retouch",
+   "value": 20,
+   "unit": "deg",
+   "source": "src/app/retouch_ui.rs NADIR_DEFAULT_DEG"
+  },
+  {
+   "name": "mark the nadir range",
+   "group": "retouch",
+   "value": "3-50 deg",
+   "source": "src/app/retouch_ui.rs NADIR_MIN_DEG/NADIR_MAX_DEG"
+  },
+  {
+   "name": "look straight down field of view",
+   "group": "retouch",
+   "value": 110,
+   "unit": "deg",
+   "source": "src/app/retouch_ui.rs LOOK_DOWN_FOV"
+  },
+  {
+   "name": "largest area per fix",
+   "group": "retouch",
+   "value": 65,
+   "unit": "deg angular radius",
+   "source": "src/retouch.rs MAX_AREA_DEG"
+  },
+  {
+   "name": "fill context factor",
+   "group": "retouch",
+   "value": 1.7,
+   "unit": "x marked radius",
+   "source": "src/retouch.rs CONTEXT_FACTOR"
+  },
+  {
+   "name": "fill context extra",
+   "group": "retouch",
+   "value": 3,
+   "unit": "deg",
+   "source": "src/retouch.rs CONTEXT_EXTRA_DEG"
+  },
+  {
+   "name": "fill context max",
+   "group": "retouch",
+   "value": 72,
+   "unit": "deg half angle",
+   "source": "src/retouch.rs CONTEXT_MAX_DEG"
+  },
+  {
+   "name": "fill work picture max",
+   "group": "retouch",
+   "value": 2048,
+   "unit": "px",
+   "source": "src/retouch.rs FILL_MAX_PX"
+  },
+  {
+   "name": "clone work picture max",
+   "group": "retouch",
+   "value": 3072,
+   "unit": "px",
+   "source": "src/retouch.rs CLONE_MAX_PX"
+  },
+  {
+   "name": "fill area growth",
+   "group": "retouch",
+   "value": 0.00333,
+   "unit": "of work picture (min 2 px)",
+   "source": "src/retouch.rs GROW_SHARE"
+  },
+  {
+   "name": "fix soft edge",
+   "group": "retouch",
+   "value": 0.004,
+   "unit": "of work picture (min 2 px)",
+   "source": "src/retouch.rs FEATHER_SHARE"
+  },
+  {
+   "name": "fill patch size",
+   "group": "retouch",
+   "value": 7,
+   "unit": "px",
+   "source": "src/retouch.rs PATCH_RADIUS"
+  },
+  {
+   "name": "fill vote quantile",
+   "group": "retouch",
+   "value": 0.25,
+   "source": "src/retouch.rs VOTE_SHARP"
+  },
+  {
+   "name": "fill vote quantile last pass",
+   "group": "retouch",
+   "value": 0.1,
+   "source": "src/retouch.rs VOTE_SHARP_FINAL"
+  },
+  {
+   "name": "fill iterations coarsest/middle/full",
+   "group": "retouch",
+   "value": "8/5/4",
+   "source": "src/retouch.rs inpaint"
+  },
+  {
+   "name": "retouch brush buttons",
+   "group": "controls",
+   "value": "left paints, right-drag looks, Alt+click clone source, Esc ends",
+   "source": "src/app/retouch_ui.rs App::retouch_view"
+  },
+  {
+   "name": "retouch save mode",
+   "group": "saving",
+   "value": "re-encode (same as original or custom quality)",
+   "source": "src/app.rs save"
+  }
+ ]
+}

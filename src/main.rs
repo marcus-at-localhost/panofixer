@@ -15,6 +15,7 @@ mod quality;
 mod rawengine;
 mod rawjob;
 mod render;
+mod retouch;
 mod seam;
 mod streetview;
 mod svmark;

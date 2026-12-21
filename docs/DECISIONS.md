@@ -217,3 +217,15 @@ or visual matching. Supported inputs are limited to JPEG panoramas, ONE X2 INSP 
 documented Insta360 DNG modes; videos (`.insv`) and other cameras are out of scope.
 **Why:** A focused tool is easier to keep correct; the lossless metadata and quality guarantees only
 hold for formats the app understands completely.
+
+## D22 – Retouch with a built-in content-aware fill, fixes baked into the source pixels
+
+**Decision:** Tripod/object removal works on a rectilinear work picture centered on the marks (the
+nadir then looks like a flat photo of the ground), fills it with Pano360's own multi-scale patch
+matching and voting (onion-peel start, scanline-order matching, sharp voting), and blends the result
+back on the sphere with a soft edge. Clone copies the sphere through a rotation. Fixes are stored as
+patches in the edit history and applied to the decoded pixels before Turn/Tilt/Roll and the grade.
+No AI model for now.
+**Why:** Works offline in the single executable without a large model download, is deterministic and
+testable, and keeps pixels outside the fixes untouched. An optional local AI fill can be added later
+behind the same patch interface.

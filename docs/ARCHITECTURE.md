@@ -51,6 +51,8 @@ never change the person's settings.
 | --- | --- |
 | `src/main.rs` | Argument parsing, CLI modes (`--develop`, `--stitch`, `--raw-engine`), window setup, exclusive output creation (`create_new`). |
 | `src/app.rs` | `App` state, `update`, input and shortcuts, top/status bars, side panel cards (file, view, 360° metadata, starting view, recenter & level, color, export, Street View, settings), save/export orchestration, undo/redo history, self-test scripts. |
+| `src/app/retouch_ui.rs` | Retouch card, brush input and marks overlay in the 360° view, background fixes and rebuilds, retouch self-test phases. |
+| `src/retouch.rs` | Retouch engine: brush stamps on the sphere, rectilinear work picture, content-aware fill (multi-scale patch matching + voting), clone, blending fixes into the equirectangular pixels, marks map. |
 | `src/app/raw_ui.rs` | RAW development card (Balanced, profile switching, compare), engine setup dialog, RAW progress UI. |
 | `src/auto.rs` | Event queue, frame counting, screenshot capture and report writing for `--screenshot` and `--self-test`. |
 | `src/render.rs` | Direction/camera math, equirectangular sampling with image pyramid, perspective lens rendering, full-sphere re-projection (Turn column shift; Tilt/Roll sphere re-projection). |
@@ -88,7 +90,7 @@ decision is binary:
 - No pixel edit (`has_pixel_edit` false; includes Turn/Tilt/Roll = 0 and an inactive/zero grade):
   compute the repaired GPano XMP, `Jpeg::set_xmp`, keep every other segment and the entropy data byte
   for byte. The save bar calls this lossless / "Save – metadata only".
-- Pixel edit present (Turn/Tilt/Roll or active grade): `render::reproject_full` for geometric edits,
+- Pixel edit present (Turn/Tilt/Roll, active grade or retouch fixes): `render::reproject_full` for geometric edits,
   grade applied on the original pixel grid, then `quality::encode` with either the original's
   compression parameters or the custom quality. `Jpeg::with_new_image_data` swaps in the new image
   while keeping metadata segments. The save bar shows the amber "re-encodes image" mode and the
@@ -102,6 +104,13 @@ After saving, the saved file is reopened and history restarts.
 `edit_matrix` builds the rotation used by the sphere re-projection. If `PoseHeadingDegrees` exists it
 is updated after a turn so compass heading stays consistent. Partial panoramas can be turned when
 they cover 360° horizontally; Tilt/Roll require a full 360 × 180° sphere.
+
+**Retouch.** `App::retouch` (a `retouch::Stack` of `Patch`es) is part of the edit snapshot and undo
+history. `Doc::base` keeps the decoded pixels; `Doc::pano` is `base` with the fixes in `Doc::applied`.
+A new fix runs `retouch::make_patch` on the current `Doc::pano` in the background and blends it in;
+after undo/redo `App::retouch_sync` rebuilds from `base`. Saving, exporting and fixes wait until
+`applied` matches the history. Saves then use `Doc::pano` as the source pixels (before Turn/Tilt/Roll
+and the grade).
 
 **Color.** `Grade` is part of the edit snapshot and undo history. `effective_grade` inserts the
 Balanced table first (RAW only) and the view/export/save paths all use the same prepared tables.

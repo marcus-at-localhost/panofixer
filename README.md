@@ -30,6 +30,7 @@ returns a failure status when no INSP files are found, a file is refused or the 
 | Repair tags or change the opening view | 360° metadata, Starting view | Lossless. The compressed image data stays byte-for-byte identical. |
 | Move the seam or level the horizon | Turn, Tilt, Roll | Re-encodes the panorama. Even **Same as original** involves JPEG compression. |
 | Change colors and light | Color: Enhance, Adjust, presets | Re-encodes the panorama on save, like Turn. Bypassed or all-zero groups keep the lossless path. |
+| Remove the tripod or other objects | Retouch: Mark + Remove marked area, or Clone | Re-encodes the panorama on save. Pixels outside the fixed areas keep their values before encoding. |
 | Make a regular picture from the scene | Choose a lens and frame, then press Ctrl+E | Exports a separate flat JPEG without 360° tags. |
 
 <details>
@@ -81,6 +82,29 @@ returns a failure status when no INSP files are found, a file is refused or the 
   backup before the first overwrite. Saving writes a temporary file and then replaces the original.
 
 </details>
+
+## Retouch: remove the tripod
+
+The **Retouch** section removes the tripod, a selfie stick, your hand or anything else from the panorama.
+
+![The Retouch section with the nadir marked in red, seen straight down, and the brush circle](docs/retouch.png)
+
+1. Click **Look straight down**. The spot under the camera (nadir) appears without lens distortion,
+   like a normal photo of the ground.
+2. Choose **Mark** and paint over the object with the left mouse button (right-drag still looks around,
+   the wheel zooms, **Brush** sets the size). **Mark the nadir** adds a circle around the spot straight
+   down (3–50°, default 20°). Ctrl+Z takes back the last stroke; **Clear** removes all marks.
+3. Click **Remove marked area**. Pano360 rebuilds the area from the texture around it (patch-based
+   content-aware fill, no AI and no download). A 12K panorama takes a few seconds.
+4. For details, choose **Clone**: Alt+click where to copy from, then paint. Each stroke is one fix and keeps
+   the same offset until you Alt+click again.
+
+Marks stay on the scene while you look around, in any lens. Each fix is one undo step (Ctrl+Z / Ctrl+Y).
+Fixes go into the panorama's own pixels, so the next fill can use them, and they work together with Turn,
+Tilt, Roll and Color. Saving encodes the image again with the JPEG quality controls. Areas up to 130° across
+can be fixed at once. Fill works best on ground with repeating texture (grass, gravel, floor). Large areas with
+distinct structure can show repeats; there, fix it in parts or use Clone. A RAW profile change requires
+undoing the fixes first.
 
 ## Color grading
 
@@ -210,6 +234,10 @@ opened the same way.
 | Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z) | Undo / Redo edits (tags, starting view, Turn/Tilt/Roll – up to 100 steps per photo) |
 | Ctrl+C / Ctrl+X / Ctrl+V / Ctrl+A | Copy, cut, paste, select all in any input field (also on right-click) |
 | Ctrl+E | Export (flat photo of the view, or 360° copy) |
+| Retouch: left mouse / right-drag | Paint marks or clone / look around while the brush is on |
+| Retouch: Alt+click | Clone: pick where to copy from |
+| Retouch: Ctrl+Z | Take back the last brush stroke (with marks pending), else undo the last fix |
+| Esc | End the retouch brush |
 | F11 | Full screen |
 
 ## Build
@@ -244,7 +272,9 @@ Automated checks (they open the window without focus, behind other windows, and 
   rating and comment kept. It also checks the Street View list for the demo photo (GPS, heading and date read;
   missing tags and unsaved changes block publishing) and writes a sample Street View ID into a copy of the demo
   (read back, image data and other tags unchanged, photo recognized as published). Finally it presses Ctrl+Z / Ctrl+Y
-  after two edits and checks each step. It then opens a generated ONE X2 360° photo, checks that it is
+  after two edits and checks each step. Retouch: it looks straight down, paints a brush stroke and marks the
+  nadir to remove the demo's dark tripod spot, clones with Alt+click, undoes the clone and saves a copy, checking
+  that the spot is gone and the rest is unchanged. It then opens a generated ONE X2 360° photo, checks that it is
   stitched without a RAW engine, saves it and checks the saved file and that the photo is unchanged.
   Results go to the JSON file.
 

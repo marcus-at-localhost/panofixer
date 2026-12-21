@@ -1,0 +1,1077 @@
+//! Retouch: remove the tripod, a hand or anything else from a panorama.
+//!
+//! Marks are brush stamps on the sphere in source image directions, so they stay on the scene
+//! while the view moves. A fix renders a flat (rectilinear) work picture around the marks – near
+//! the nadir the ground then looks like an ordinary photo – fills the marked pixels there and keeps
+//! the result as a [`Patch`]. Patches are blended back into the equirectangular pixels, in order,
+//! on the original pixel grid; the original pixels outside the patches never change.
+//!
+//! Two methods:
+//! - **Fill** (content-aware): multi-scale patch matching (randomized nearest-neighbor search with
+//!   propagation) plus weighted voting rebuilds the marked area from texture around it.
+//! - **Clone**: copies another part of the sphere (rotated so the brush offset is kept).
+
+use crate::render::{self, Level, Mat3, Pano, Placement};
+use rayon::prelude::*;
+use std::f32::consts::PI;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::Arc;
+
+/// Patch side of the content-aware fill: 7 × 7 pixels.
+pub const PATCH_RADIUS: i32 = 3;
+/// Longest side of the flat work picture for Fill and Clone.
+pub const FILL_MAX_PX: usize = 2048;
+pub const CLONE_MAX_PX: usize = 3072;
+/// Largest marked area (angular radius from its center) one fix can handle.
+pub const MAX_AREA_DEG: f32 = 65.0;
+/// Context around the marks the fill may copy from: work picture half angle =
+/// marked radius × CONTEXT_FACTOR + CONTEXT_EXTRA_DEG (at most CONTEXT_MAX_DEG).
+pub const CONTEXT_FACTOR: f32 = 1.7;
+pub const CONTEXT_EXTRA_DEG: f32 = 3.0;
+pub const CONTEXT_MAX_DEG: f32 = 72.0;
+/// The fill grows the marked area by this share of the work picture (at least 2 px) so the
+/// object's edge is replaced too, and blends over a soft edge of the same width.
+pub const GROW_SHARE: f32 = 1.0 / 300.0;
+pub const FEATHER_SHARE: f32 = 1.0 / 250.0;
+/// Voting weight scale: the match distance at this quantile counts e^-1/2 (lower = sharper, fewer
+/// sources mixed); the last pass at full size uses the sharper value.
+pub const VOTE_SHARP: f32 = 0.25;
+pub const VOTE_SHARP_FINAL: f32 = 0.1;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Stamp {
+    /// Unit direction in source image coordinates.
+    pub dir: [f32; 3],
+    /// Angular radius in radians.
+    pub r: f32,
+}
+
+pub type Stroke = Vec<Stamp>;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Method {
+    Fill,
+    Clone,
+}
+
+/// One finished fix: a flat picture with a soft-edged mask, placed on the sphere.
+pub struct Patch {
+    pub method: Method,
+    /// Local (right, up, forward) → source direction. Forward is the patch center.
+    pub frame: Mat3,
+    pub tan_half: f32,
+    pub n: usize,
+    pub rgb: Vec<u8>,
+    pub alpha: Vec<u8>,
+    /// Angular radius (radians) of the area the mask covers.
+    pub reach: f32,
+}
+
+/// The applied fixes, in order (part of the edit history; compared by identity).
+#[derive(Clone, Default)]
+pub struct Stack(pub Arc<Vec<Arc<Patch>>>);
+
+impl PartialEq for Stack {
+    fn eq(&self, o: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &o.0) || (self.0.len() == o.0.len() && self.0.iter().zip(o.0.iter()).all(|(a, b)| Arc::ptr_eq(a, b)))
+    }
+}
+
+impl Stack {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+    pub fn with(&self, p: Arc<Patch>) -> Stack {
+        let mut v: Vec<Arc<Patch>> = self.0.as_ref().clone();
+        v.push(p);
+        Stack(Arc::new(v))
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Sphere helpers
+
+fn norm(v: [f32; 3]) -> [f32; 3] {
+    let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt().max(1e-12);
+    [v[0] / n, v[1] / n, v[2] / n]
+}
+
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+
+/// Angle between two unit directions (radians).
+pub fn angle(a: [f32; 3], b: [f32; 3]) -> f32 {
+    dot(a, b).clamp(-1.0, 1.0).acos()
+}
+
+/// Frame whose forward axis is `f` (columns: right, up, forward).
+fn frame_for(f: [f32; 3]) -> Mat3 {
+    let f = norm(f);
+    let up_ref = if f[1].abs() < 0.95 { [0.0, 1.0, 0.0] } else { [0.0, 0.0, 1.0] };
+    let r = norm(cross(up_ref, f));
+    let u = cross(f, r);
+    [[r[0], u[0], f[0]], [r[1], u[1], f[1]], [r[2], u[2], f[2]]]
+}
+
+/// The smallest rotation taking unit direction `a` to `b`.
+pub fn rotation_between(a: [f32; 3], b: [f32; 3]) -> Mat3 {
+    let v = cross(a, b);
+    let c = dot(a, b);
+    if c < -0.9999 {
+        // Opposite: half turn around any axis perpendicular to a.
+        let axis = norm(cross(a, if a[0].abs() < 0.9 { [1.0, 0.0, 0.0] } else { [0.0, 1.0, 0.0] }));
+        let mut m = [[0.0; 3]; 3];
+        for i in 0..3 {
+            for j in 0..3 {
+                m[i][j] = 2.0 * axis[i] * axis[j] - if i == j { 1.0 } else { 0.0 };
+            }
+        }
+        return m;
+    }
+    let k = 1.0 / (1.0 + c);
+    let vx = [[0.0, -v[2], v[1]], [v[2], 0.0, -v[0]], [-v[1], v[0], 0.0]];
+    let vx2 = render::mul(&vx, &vx);
+    let mut m = [[0.0; 3]; 3];
+    for i in 0..3 {
+        for j in 0..3 {
+            m[i][j] = if i == j { 1.0 } else { 0.0 } + vx[i][j] + vx2[i][j] * k;
+        }
+    }
+    m
+}
+
+/// Center and angular radius of a set of marks.
+pub fn extent(strokes: &[Stroke]) -> Option<([f32; 3], f32)> {
+    let mut s = [0.0f32; 3];
+    let mut any = false;
+    for st in strokes.iter().flatten() {
+        let w = st.r * st.r;
+        for i in 0..3 {
+            s[i] += st.dir[i] * w;
+        }
+        any = true;
+    }
+    if !any {
+        return None;
+    }
+    let c = if s.iter().all(|v| v.abs() < 1e-9) { strokes.iter().flatten().next()?.dir } else { norm(s) };
+    let r = strokes.iter().flatten().map(|st| angle(c, st.dir) + st.r).fold(0.0f32, f32::max);
+    Some((c, r))
+}
+
+/// A flat (rectilinear) n × n grid around `frame`'s forward axis.
+struct Grid {
+    frame: Mat3,
+    tan_half: f32,
+    n: usize,
+}
+
+impl Grid {
+    fn dir(&self, x: usize, y: usize) -> [f32; 3] {
+        let u = ((x as f32 + 0.5) / self.n as f32 * 2.0 - 1.0) * self.tan_half;
+        let v = -((y as f32 + 0.5) / self.n as f32 * 2.0 - 1.0) * self.tan_half;
+        norm(render::apply(&self.frame, [u, v, 1.0]))
+    }
+
+    /// Grid pixel coordinates of a source direction (continuous, pixel centers at +0.5).
+    fn to_px(frame: &Mat3, tan_half: f32, n: usize, d: [f32; 3]) -> Option<(f32, f32)> {
+        let l = render::apply(&render::transpose(frame), d);
+        if l[2] <= 1e-4 {
+            return None;
+        }
+        let (u, v) = (l[0] / l[2], l[1] / l[2]);
+        Some(((u / tan_half + 1.0) * 0.5 * n as f32, (1.0 - v / tan_half) * 0.5 * n as f32))
+    }
+
+    /// Rasterize marks into a boolean mask.
+    fn mask(&self, strokes: &[Stroke]) -> Vec<bool> {
+        let n = self.n;
+        let mut m = vec![false; n * n];
+        let px_per_plane = n as f32 / (2.0 * self.tan_half);
+        let t = render::transpose(&self.frame);
+        for st in strokes.iter().flatten() {
+            let l = render::apply(&t, st.dir);
+            if l[2] <= 1e-3 {
+                continue;
+            }
+            let theta = l[2].clamp(-1.0, 1.0).acos();
+            let outer = (theta + st.r).min(1.5);
+            // Upper bound of the stamp's size on the plane (radial stretch of a rectilinear view).
+            let half = (outer.tan() - (theta - st.r).max(0.0).tan()).max(st.r / outer.cos().powi(2)) * px_per_plane + 2.0;
+            let Some((cx, cy)) = Grid::to_px(&self.frame, self.tan_half, n, st.dir) else { continue };
+            let x0 = ((cx - half).floor().max(0.0)) as usize;
+            let y0 = ((cy - half).floor().max(0.0)) as usize;
+            let x1 = ((cx + half).ceil().min(n as f32)) as usize;
+            let y1 = ((cy + half).ceil().min(n as f32)) as usize;
+            let cr = st.r.cos();
+            for y in y0..y1 {
+                for x in x0..x1 {
+                    let i = y * n + x;
+                    if !m[i] && dot(self.dir(x, y), st.dir) >= cr {
+                        m[i] = true;
+                    }
+                }
+            }
+        }
+        m
+    }
+}
+
+/// City-block distance (in pixels) to the nearest `true` pixel (two-pass chamfer).
+fn distance_to(mask: &[bool], w: usize, h: usize) -> Vec<f32> {
+    let inf = (w + h) as f32 * 2.0;
+    let mut d: Vec<f32> = mask.iter().map(|&m| if m { 0.0 } else { inf }).collect();
+    let (a, b) = (1.0f32, std::f32::consts::SQRT_2);
+    for y in 0..h {
+        for x in 0..w {
+            let i = y * w + x;
+            let mut v = d[i];
+            if x > 0 {
+                v = v.min(d[i - 1] + a);
+            }
+            if y > 0 {
+                v = v.min(d[i - w] + a);
+                if x > 0 {
+                    v = v.min(d[i - w - 1] + b);
+                }
+                if x + 1 < w {
+                    v = v.min(d[i - w + 1] + b);
+                }
+            }
+            d[i] = v;
+        }
+    }
+    for y in (0..h).rev() {
+        for x in (0..w).rev() {
+            let i = y * w + x;
+            let mut v = d[i];
+            if x + 1 < w {
+                v = v.min(d[i + 1] + a);
+            }
+            if y + 1 < h {
+                v = v.min(d[i + w] + a);
+                if x + 1 < w {
+                    v = v.min(d[i + w + 1] + b);
+                }
+                if x > 0 {
+                    v = v.min(d[i + w - 1] + b);
+                }
+            }
+            d[i] = v;
+        }
+    }
+    d
+}
+
+// ---------------------------------------------------------------------------------------------
+// Making a fix
+
+/// What a fix needs from the open panorama.
+pub struct Job {
+    pub method: Method,
+    pub strokes: Vec<Stroke>,
+    /// Clone only: target → source rotation.
+    pub clone_rot: Option<Mat3>,
+}
+
+/// Compute one fix from the current (already retouched) panorama.
+pub fn make_patch(pano: &Pano, job: &Job) -> Result<Patch, String> {
+    let (center, radius) = extent(&job.strokes).ok_or("Mark the area first.")?;
+    if radius.to_degrees() > MAX_AREA_DEG {
+        return Err(format!("The marked area is too large ({:.0}° across). Fix it in parts of up to {:.0}°.", radius.to_degrees() * 2.0, MAX_AREA_DEG * 2.0));
+    }
+    let frame = frame_for(center);
+    let half = match job.method {
+        Method::Fill => (radius * CONTEXT_FACTOR + CONTEXT_EXTRA_DEG.to_radians()).min(CONTEXT_MAX_DEG.to_radians()),
+        Method::Clone => radius + 1.0f32.to_radians(),
+    };
+    let tan_half = half.tan();
+    let max_px = if job.method == Method::Fill { FILL_MAX_PX } else { CLONE_MAX_PX };
+    // About one panorama pixel per work pixel in the middle.
+    let n = ((2.0 * tan_half * pano.px_per_rad()).ceil() as usize).clamp(64, max_px);
+    let grid = Grid { frame, tan_half, n };
+    let mut hole = grid.mask(&job.strokes);
+    if !hole.iter().any(|&h| h) {
+        return Err("The marked area is too small.".into());
+    }
+    let grow = ((n as f32 * GROW_SHARE).round() as usize).max(2);
+    let feather = ((n as f32 * FEATHER_SHARE).round() as usize).max(2) as f32;
+
+    let mut rgb = vec![[0.0f32; 3]; n * n];
+    let mut valid = vec![true; n * n];
+    match job.method {
+        Method::Fill => {
+            rgb.par_chunks_mut(n).zip(valid.par_chunks_mut(n)).enumerate().for_each(|(y, (row, vrow))| {
+                for x in 0..n {
+                    match pano.sample_rgb(grid.dir(x, y)) {
+                        Some(c) => row[x] = c,
+                        None => vrow[x] = false,
+                    }
+                }
+            });
+            let d = distance_to(&hole, n, n);
+            for (h, dv) in hole.iter_mut().zip(&d) {
+                *h = *dv <= grow as f32;
+            }
+            let usable: Vec<bool> = hole.iter().zip(&valid).map(|(&h, &v)| !h && v).collect();
+            inpaint(&mut rgb, n, n, &hole, &usable)?;
+        }
+        Method::Clone => {
+            let q = job.clone_rot.ok_or("Alt+click where to copy from first.")?;
+            rgb.par_chunks_mut(n).zip(valid.par_chunks_mut(n)).enumerate().for_each(|(y, (row, vrow))| {
+                for x in 0..n {
+                    match pano.sample_rgb(norm(render::apply(&q, grid.dir(x, y)))) {
+                        Some(c) => row[x] = c,
+                        None => vrow[x] = false,
+                    }
+                }
+            });
+        }
+    }
+    // Soft edge outside the (grown) mask.
+    let d = distance_to(&hole, n, n);
+    let mut alpha = vec![0u8; n * n];
+    let mut reach = 0.0f32;
+    for y in 0..n {
+        for x in 0..n {
+            let i = y * n + x;
+            let a = if !valid[i] { 0.0 } else { (1.0 - d[i] / (feather + 1.0)).clamp(0.0, 1.0) };
+            alpha[i] = (a * 255.0).round() as u8;
+            if alpha[i] > 0 {
+                reach = reach.max(angle(center, grid.dir(x, y)));
+            }
+        }
+    }
+    let rgb8: Vec<u8> = rgb.iter().flat_map(|c| [c[0].round().clamp(0.0, 255.0) as u8, c[1].round().clamp(0.0, 255.0) as u8, c[2].round().clamp(0.0, 255.0) as u8]).collect();
+    Ok(Patch { method: job.method, frame, tan_half, n, rgb: rgb8, alpha, reach: reach + 0.002 })
+}
+
+#[inline]
+fn bilerp_u8(buf: &[u8], n: usize, ch: usize, c: usize, fx: f32, fy: f32) -> f32 {
+    let fx = (fx - 0.5).clamp(0.0, (n - 1) as f32);
+    let fy = (fy - 0.5).clamp(0.0, (n - 1) as f32);
+    let (x0, y0) = (fx as usize, fy as usize);
+    let (x1, y1) = ((x0 + 1).min(n - 1), (y0 + 1).min(n - 1));
+    let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
+    let p = |x: usize, y: usize| buf[(y * n + x) * ch + c] as f32;
+    let top = p(x0, y0) + (p(x1, y0) - p(x0, y0)) * tx;
+    let bot = p(x0, y1) + (p(x1, y1) - p(x0, y1)) * tx;
+    top + (bot - top) * ty
+}
+
+/// Blend fixes into one pyramid level (normally level 0, the full-resolution pixels).
+pub fn apply(level: &mut Level, placement: &Placement, patches: &[Arc<Patch>]) {
+    let (w, h) = (level.w, level.h);
+    for p in patches {
+        let center = [p.frame[0][2], p.frame[1][2], p.frame[2][2]];
+        let (_, clat) = render::dir_to_lonlat(center);
+        let lat_hi = (clat + p.reach).min(PI / 2.0);
+        let lat_lo = (clat - p.reach).max(-PI / 2.0);
+        // Rows of this level that can be touched.
+        let row_of = |lat: f32| ((0.5 - lat / PI) * placement.full_h - placement.top) * h as f32 / placement.crop_h;
+        let y0 = row_of(lat_hi).floor().max(0.0) as usize;
+        let y1 = (row_of(lat_lo).ceil().max(0.0) as usize).min(h);
+        if y0 >= y1 {
+            continue;
+        }
+        let cos_reach = p.reach.cos();
+        let t = render::transpose(&p.frame);
+        level.rgb[y0 * w * 3..y1 * w * 3].par_chunks_mut(w * 3).enumerate().for_each(|(k, row)| {
+            let y = y0 + k;
+            let fy = (y as f32 + 0.5) * placement.crop_h / h as f32 + placement.top;
+            let lat = (0.5 - fy / placement.full_h) * PI;
+            for x in 0..w {
+                let fx = (x as f32 + 0.5) * placement.crop_w / w as f32 + placement.left;
+                let lon = (fx / placement.full_w - 0.5) * 2.0 * PI;
+                let d = render::lonlat_to_dir(lon, lat);
+                if dot(d, center) < cos_reach {
+                    continue;
+                }
+                let l = render::apply(&t, d);
+                if l[2] <= 1e-4 {
+                    continue;
+                }
+                let px = (l[0] / l[2] / p.tan_half + 1.0) * 0.5 * p.n as f32;
+                let py = (1.0 - l[1] / l[2] / p.tan_half) * 0.5 * p.n as f32;
+                if px < 0.0 || py < 0.0 || px > p.n as f32 || py > p.n as f32 {
+                    continue;
+                }
+                let a = bilerp_u8(&p.alpha, p.n, 1, 0, px, py) / 255.0;
+                if a <= 0.002 {
+                    continue;
+                }
+                for c in 0..3 {
+                    let v = bilerp_u8(&p.rgb, p.n, 3, c, px, py);
+                    let o = row[x * 3 + c] as f32;
+                    row[x * 3 + c] = (o + (v - o) * a).round().clamp(0.0, 255.0) as u8;
+                }
+            }
+        });
+    }
+}
+
+/// A new panorama with `patches` blended into `base`'s full-resolution pixels.
+pub fn rebuild(base: &Pano, patches: &[Arc<Patch>]) -> Pano {
+    let src = &base.levels[0];
+    let mut l0 = Level { w: src.w, h: src.h, rgb: src.rgb.clone() };
+    apply(&mut l0, &base.placement, patches);
+    Pano::new(l0, base.placement)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Marks overlay: a low-resolution equirectangular map of the marked area (source coordinates).
+
+pub const MARK_MAP_W: usize = 2048;
+
+pub struct MarkMap {
+    pub w: usize,
+    pub h: usize,
+    pub px: Vec<u8>,
+}
+
+impl Default for MarkMap {
+    fn default() -> Self {
+        MarkMap { w: MARK_MAP_W, h: MARK_MAP_W / 2, px: vec![0; MARK_MAP_W * MARK_MAP_W / 2] }
+    }
+}
+
+impl MarkMap {
+    pub fn clear(&mut self) {
+        self.px.iter_mut().for_each(|v| *v = 0);
+    }
+
+    pub fn stamp(&mut self, s: &Stamp) {
+        let (w, h) = (self.w, self.h);
+        let (_, lat) = render::dir_to_lonlat(s.dir);
+        let row = |lat: f32| (0.5 - lat / PI) * h as f32;
+        let y0 = row((lat + s.r).min(PI / 2.0)).floor().max(0.0) as usize;
+        let y1 = (row((lat - s.r).max(-PI / 2.0)).ceil() as usize).min(h);
+        let cr = s.r.cos();
+        for y in y0..y1 {
+            let la = (0.5 - (y as f32 + 0.5) / h as f32) * PI;
+            for x in 0..w {
+                let lo = ((x as f32 + 0.5) / w as f32 - 0.5) * 2.0 * PI;
+                if dot(render::lonlat_to_dir(lo, la), s.dir) >= cr {
+                    self.px[y * w + x] = 255;
+                }
+            }
+        }
+    }
+
+    #[inline]
+    pub fn at(&self, d: [f32; 3]) -> bool {
+        let (lon, lat) = render::dir_to_lonlat(d);
+        let x = (((lon / (2.0 * PI) + 0.5) * self.w as f32) as usize).min(self.w - 1);
+        let y = (((0.5 - lat / PI) * self.h as f32) as usize).min(self.h - 1);
+        self.px[y * self.w + x] != 0
+    }
+
+    /// A see-through picture of the marks for the 360° view (same camera as the view).
+    pub fn overlay(&self, w: usize, h: usize, hfov_deg: f32, dist: f32, m: &Mat3, color: eframe::egui::Color32) -> Vec<eframe::egui::Color32> {
+        let tx = (hfov_deg.to_radians() / 2.0).tan();
+        let ty = tx * h as f32 / w as f32;
+        let mut out = vec![eframe::egui::Color32::TRANSPARENT; w * h];
+        out.par_chunks_mut(w).enumerate().for_each(|(y, row)| {
+            let sy = ((y as f32 + 0.5) / h as f32) * 2.0 - 1.0;
+            for (x, px) in row.iter_mut().enumerate() {
+                let sx = ((x as f32 + 0.5) / w as f32) * 2.0 - 1.0;
+                let Some(ray) = render::camera_ray(sx * tx, -sy * ty, dist) else { continue };
+                if self.at(render::apply(m, norm(ray))) {
+                    *px = color;
+                }
+            }
+        });
+        out
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Content-aware fill: multi-scale patch matching with weighted voting.
+
+struct Lv {
+    w: usize,
+    h: usize,
+    img: Vec<[f32; 3]>,
+    hole: Vec<bool>,
+    usable: Vec<bool>,
+}
+
+fn downsample(l: &Lv) -> Lv {
+    let (w, h) = ((l.w / 2).max(1), (l.h / 2).max(1));
+    let mut img = vec![[0.0f32; 3]; w * h];
+    let mut hole = vec![false; w * h];
+    let mut usable = vec![false; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            let mut acc = [0.0f32; 3];
+            let mut cnt = 0.0;
+            let mut any_hole = false;
+            let mut all_usable = true;
+            for (dx, dy) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+                let (sx, sy) = ((2 * x + dx).min(l.w - 1), (2 * y + dy).min(l.h - 1));
+                let i = sy * l.w + sx;
+                any_hole |= l.hole[i];
+                all_usable &= l.usable[i];
+                if !l.hole[i] {
+                    for c in 0..3 {
+                        acc[c] += l.img[i][c];
+                    }
+                    cnt += 1.0;
+                }
+            }
+            let i = y * w + x;
+            if cnt > 0.0 {
+                img[i] = [acc[0] / cnt, acc[1] / cnt, acc[2] / cnt];
+            }
+            hole[i] = any_hole;
+            usable[i] = all_usable && !any_hole;
+        }
+    }
+    Lv { w, h, img, hole, usable }
+}
+
+/// Patch centers whose whole patch is usable.
+fn valid_sources(l: &Lv) -> Vec<bool> {
+    let (w, h, r) = (l.w, l.h, PATCH_RADIUS as usize);
+    // Integral image of unusable pixels.
+    let mut ii = vec![0u32; (w + 1) * (h + 1)];
+    for y in 0..h {
+        let mut run = 0u32;
+        for x in 0..w {
+            run += (!l.usable[y * w + x]) as u32;
+            ii[(y + 1) * (w + 1) + x + 1] = ii[y * (w + 1) + x + 1] + run;
+        }
+    }
+    let mut v = vec![false; w * h];
+    if w <= 2 * r || h <= 2 * r {
+        return v;
+    }
+    for y in r..h - r {
+        for x in r..w - r {
+            let (x0, y0, x1, y1) = (x - r, y - r, x + r + 1, y + r + 1);
+            let bad = ii[y1 * (w + 1) + x1] + ii[y0 * (w + 1) + x0] - ii[y0 * (w + 1) + x1] - ii[y1 * (w + 1) + x0];
+            v[y * w + x] = bad == 0;
+        }
+    }
+    v
+}
+
+/// Pixels whose patch touches the hole.
+fn targets(l: &Lv) -> Vec<bool> {
+    let (w, h, r) = (l.w, l.h, PATCH_RADIUS as usize);
+    let mut t = vec![false; w * h];
+    for y in 0..h {
+        for x in 0..w {
+            if l.hole[y * w + x] {
+                for yy in y.saturating_sub(r)..(y + r + 1).min(h) {
+                    for xx in x.saturating_sub(r)..(x + r + 1).min(w) {
+                        t[yy * w + xx] = true;
+                    }
+                }
+            }
+        }
+    }
+    t
+}
+
+#[inline]
+fn hash(mut x: u64) -> u64 {
+    x ^= x >> 33;
+    x = x.wrapping_mul(0xff51afd7ed558ccd);
+    x ^= x >> 33;
+    x = x.wrapping_mul(0xc4ceb9fe1a85ec53);
+    x ^ (x >> 33)
+}
+
+/// Sum of squared differences between the patches at p and q (q is a valid source).
+#[inline]
+fn patch_dist(img: &[[f32; 3]], w: usize, h: usize, p: usize, q: usize, best: f32) -> f32 {
+    let r = PATCH_RADIUS;
+    let (px, py) = ((p % w) as i32, (p / w) as i32);
+    let (qx, qy) = ((q % w) as i32, (q / w) as i32);
+    let mut s = 0.0f32;
+    let mut cnt = 0u32;
+    for dy in -r..=r {
+        let y = py + dy;
+        if y < 0 || y >= h as i32 {
+            continue;
+        }
+        let prow = y as usize * w;
+        let qrow = (qy + dy) as usize * w;
+        for dx in -r..=r {
+            let x = px + dx;
+            if x < 0 || x >= w as i32 {
+                continue;
+            }
+            let a = img[prow + x as usize];
+            let b = img[qrow + (qx + dx) as usize];
+            let (d0, d1, d2) = (a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+            s += d0 * d0 + d1 * d1 + d2 * d2;
+            cnt += 1;
+        }
+        if s >= best {
+            return f32::MAX;
+        }
+    }
+    // Patches cut by the picture edge are scaled to a full patch.
+    let full = ((2 * r + 1) * (2 * r + 1)) as f32;
+    s * full / cnt.max(1) as f32
+}
+
+/// Fill the `hole` pixels of `img` from the `usable` ones.
+pub fn inpaint(img: &mut [[f32; 3]], w: usize, h: usize, hole: &[bool], usable: &[bool]) -> Result<(), String> {
+    let mut levels = vec![Lv { w, h, img: img.to_vec(), hole: hole.to_vec(), usable: usable.to_vec() }];
+    loop {
+        let l = levels.last().unwrap();
+        if l.w.min(l.h) / 2 < 40 {
+            break;
+        }
+        let next = downsample(l);
+        if valid_sources(&next).iter().filter(|&&v| v).count() < 300 {
+            break;
+        }
+        levels.push(next);
+    }
+    let top = levels.len() - 1;
+
+    // Coarsest level: fill the hole ring by ring from its edge (onion peel). Each pixel takes the
+    // center of the source patch that best matches its already known neighbors, so the start
+    // already carries texture instead of a smooth blur.
+    {
+        let l = &mut levels[top];
+        let (w, h) = (l.w, l.h);
+        let valid = valid_sources(l);
+        let sources: Vec<usize> = valid.iter().enumerate().filter(|(_, &v)| v).map(|(i, _)| i).collect();
+        if sources.is_empty() {
+            return Err("Not enough picture around the marked area to fill it from.".into());
+        }
+        let mut known: Vec<bool> = l.hole.iter().map(|&x| !x).collect();
+        let r = PATCH_RADIUS;
+        loop {
+            let frontier: Vec<usize> = (0..w * h)
+                .filter(|&i| {
+                    if known[i] {
+                        return false;
+                    }
+                    let (x, y) = ((i % w) as i32, (i / w) as i32);
+                    [(-1i32, 0i32), (1, 0), (0, -1), (0, 1), (-1, -1), (1, 1), (-1, 1), (1, -1)].iter().any(|(dx, dy)| {
+                        let (xx, yy) = (x + dx, y + dy);
+                        xx >= 0 && yy >= 0 && xx < w as i32 && yy < h as i32 && known[yy as usize * w + xx as usize]
+                    })
+                })
+                .collect();
+            if frontier.is_empty() {
+                break;
+            }
+            let img = &l.img;
+            let kn = &known;
+            let picks: Vec<(usize, [f32; 3])> = frontier
+                .par_iter()
+                .map(|&p| {
+                    let (px, py) = ((p % w) as i32, (p / w) as i32);
+                    let mut offs = Vec::with_capacity(49);
+                    for dy in -r..=r {
+                        for dx in -r..=r {
+                            let (x, y) = (px + dx, py + dy);
+                            if x >= 0 && y >= 0 && x < w as i32 && y < h as i32 && kn[y as usize * w + x as usize] {
+                                offs.push((dx, dy, img[y as usize * w + x as usize]));
+                            }
+                        }
+                    }
+                    let (mut best, mut bq) = (f32::MAX, sources[0]);
+                    for &q in &sources {
+                        let (qx, qy) = ((q % w) as i32, (q / w) as i32);
+                        let mut s = 0.0;
+                        for &(dx, dy, a) in &offs {
+                            let b = img[(qy + dy) as usize * w + (qx + dx) as usize];
+                            s += (a[0] - b[0]).powi(2) + (a[1] - b[1]).powi(2) + (a[2] - b[2]).powi(2);
+                            if s >= best {
+                                break;
+                            }
+                        }
+                        if s < best {
+                            best = s;
+                            bq = q;
+                        }
+                    }
+                    (p, img[bq])
+                })
+                .collect();
+            for (p, c) in picks {
+                l.img[p] = c;
+                known[p] = true;
+            }
+        }
+    }
+
+    let mut prev_nnf: Option<(usize, usize, Vec<u32>)> = None;
+    for li in (0..=top).rev() {
+        let l = &mut levels[li];
+        let (w, h) = (l.w, l.h);
+        let valid = valid_sources(l);
+        let sources: Vec<u32> = valid.iter().enumerate().filter(|(_, &v)| v).map(|(i, _)| i as u32).collect();
+        if sources.is_empty() {
+            return Err("Not enough picture around the marked area to fill it from.".into());
+        }
+        let tset = targets(l);
+        let tlist: Vec<usize> = tset.iter().enumerate().filter(|(_, &t)| t).map(|(i, _)| i).collect();
+        let holes: Vec<usize> = l.hole.iter().enumerate().filter(|(_, &v)| v).map(|(i, _)| i).collect();
+        let pick = |seed: u64| sources[(hash(seed) % sources.len() as u64) as usize];
+
+        // Start: upsample the coarser match (and its picture) or start at random.
+        let mut nnf = vec![u32::MAX; w * h];
+        if let Some((cw, ch, cn)) = &prev_nnf {
+            for &p in &tlist {
+                let (x, y) = (p % w, p / w);
+                let (cx, cy) = ((x / 2).min(cw - 1), (y / 2).min(ch - 1));
+                let cq = cn[cy * cw + cx];
+                let mut q = u32::MAX;
+                if cq != u32::MAX {
+                    let (qx, qy) = ((cq as usize % cw) * 2 + (x & 1), (cq as usize / cw) * 2 + (y & 1));
+                    if qx < w && qy < h && valid[qy * w + qx] {
+                        q = (qy * w + qx) as u32;
+                    }
+                }
+                nnf[p] = if q == u32::MAX { pick(p as u64 ^ 0x9e37) } else { q };
+            }
+        } else {
+            for &p in &tlist {
+                nnf[p] = pick(p as u64);
+            }
+        }
+        if li < top {
+            // Picture: the coarser result, upsampled into the hole.
+            let coarse = &levels[li + 1];
+            let (cw, ch) = (coarse.w, coarse.h);
+            let up: Vec<(usize, [f32; 3])> = holes
+                .iter()
+                .map(|&i| {
+                    let (x, y) = (i % w, i / w);
+                    let fx = ((x as f32 + 0.5) / 2.0 - 0.5).clamp(0.0, (cw - 1) as f32);
+                    let fy = ((y as f32 + 0.5) / 2.0 - 0.5).clamp(0.0, (ch - 1) as f32);
+                    let (x0, y0) = (fx as usize, fy as usize);
+                    let (x1, y1) = ((x0 + 1).min(cw - 1), (y0 + 1).min(ch - 1));
+                    let (tx, ty) = (fx - x0 as f32, fy - y0 as f32);
+                    let g = |xx: usize, yy: usize| coarse.img[yy * cw + xx];
+                    let mut c = [0.0; 3];
+                    for k in 0..3 {
+                        let top = g(x0, y0)[k] + (g(x1, y0)[k] - g(x0, y0)[k]) * tx;
+                        let bot = g(x0, y1)[k] + (g(x1, y1)[k] - g(x0, y1)[k]) * tx;
+                        c[k] = top + (bot - top) * ty;
+                    }
+                    (i, c)
+                })
+                .collect();
+            let l = &mut levels[li];
+            for (i, c) in up {
+                l.img[i] = c;
+            }
+        }
+        let l = &mut levels[li];
+
+        let em_iters = if li == top {
+            8
+        } else if li == 0 {
+            4
+        } else {
+            5
+        };
+        let mut dist = vec![f32::MAX; w * h];
+        for em in 0..em_iters {
+            // Distances of the current matches on the current picture.
+            {
+                let img = &l.img;
+                let d: Vec<(usize, f32)> = tlist.par_iter().map(|&p| (p, patch_dist(img, w, h, p, nnf[p] as usize, f32::MAX))).collect();
+                for (p, v) in d {
+                    dist[p] = v;
+                }
+            }
+            // A finer level first rebuilds its picture through the matches carried over from the
+            // coarser one (sharp source texture), then refines them.
+            let pm_iters = if em == 0 && li < top { 0 } else if em <= 1 { 3 } else { 2 };
+            // Patch matching in scanline order (good matches travel along to the next pixel, which
+            // keeps neighboring pixels copying from neighboring places), alternating direction.
+            // Horizontal strips run in parallel; neighbors across a strip edge are read as they are.
+            {
+                let nn: Vec<AtomicU32> = nnf.iter().map(|&v| AtomicU32::new(v)).collect();
+                let dd: Vec<AtomicU32> = dist.iter().map(|d| AtomicU32::new(d.to_bits())).collect();
+                let img = &l.img;
+                let tset = &tset;
+                const STRIP: usize = 16;
+                for it in 0..pm_iters {
+                    let fwd = it % 2 == 0;
+                    let s: i64 = if fwd { 1 } else { -1 };
+                    (0..h.div_ceil(STRIP)).into_par_iter().for_each(|si| {
+                        let y0 = si * STRIP;
+                        let y1 = ((si + 1) * STRIP).min(h);
+                        for k in 0..(y1 - y0) {
+                            let y = if fwd { y0 + k } else { y1 - 1 - k };
+                            for j in 0..w {
+                                let x = if fwd { j } else { w - 1 - j };
+                                let p = y * w + x;
+                                if !tset[p] {
+                                    continue;
+                                }
+                                let mut bq = nn[p].load(Relaxed);
+                                let mut bd = f32::from_bits(dd[p].load(Relaxed));
+                                let try_q = |q: u32, bq: &mut u32, bd: &mut f32| {
+                                    if q != *bq && valid[q as usize] {
+                                        let d = patch_dist(img, w, h, p, q as usize, *bd);
+                                        if d < *bd {
+                                            *bd = d;
+                                            *bq = q;
+                                        }
+                                    }
+                                };
+                                let (px, py) = (x as i64, y as i64);
+                                for (dx, dy) in [(-s, 0i64), (0, -s)] {
+                                    let (nx, ny) = (px + dx, py + dy);
+                                    if nx < 0 || ny < 0 || nx >= w as i64 || ny >= h as i64 {
+                                        continue;
+                                    }
+                                    let nq = nn[ny as usize * w + nx as usize].load(Relaxed);
+                                    if nq == u32::MAX {
+                                        continue;
+                                    }
+                                    let (qx, qy) = ((nq as usize % w) as i64 - dx, (nq as usize / w) as i64 - dy);
+                                    if qx < 0 || qy < 0 || qx >= w as i64 || qy >= h as i64 {
+                                        continue;
+                                    }
+                                    try_q((qy * w as i64 + qx) as u32, &mut bq, &mut bd);
+                                }
+                                // Random search around the best match, shrinking the radius.
+                                let mut radius = w.max(h) as i64;
+                                let mut k2 = 0u64;
+                                while radius >= 1 {
+                                    let r = hash((p as u64) << 20 ^ (it as u64) << 12 ^ (em as u64) << 8 ^ (li as u64) << 4 ^ k2);
+                                    let (cx, cy) = ((bq as usize % w) as i64, (bq as usize / w) as i64);
+                                    let rx = cx + (r % (2 * radius as u64 + 1)) as i64 - radius;
+                                    let ry = cy + ((r >> 32) % (2 * radius as u64 + 1)) as i64 - radius;
+                                    if rx >= 0 && ry >= 0 && rx < w as i64 && ry < h as i64 {
+                                        try_q((ry * w as i64 + rx) as u32, &mut bq, &mut bd);
+                                    }
+                                    radius /= 2;
+                                    k2 += 1;
+                                }
+                                nn[p].store(bq, Relaxed);
+                                dd[p].store(bd.to_bits(), Relaxed);
+                            }
+                        }
+                    });
+                }
+                for (i, v) in nn.iter().enumerate() {
+                    nnf[i] = v.load(Relaxed);
+                    dist[i] = f32::from_bits(dd[i].load(Relaxed));
+                }
+            }
+            // Voting: every patch that covers a hole pixel proposes its source color, weighted by
+            // how well the patch matches (only the better matches count much, which keeps texture).
+            let mut ds: Vec<f32> = tlist.iter().map(|&p| dist[p]).filter(|d| d.is_finite() && *d < f32::MAX).collect();
+            let q = if li == 0 && em + 1 == em_iters { VOTE_SHARP_FINAL } else { VOTE_SHARP };
+            let sigma2 = if ds.is_empty() {
+                1.0
+            } else {
+                let k = ((ds.len() - 1) as f32 * q) as usize;
+                ds.select_nth_unstable_by(k, |a, b| a.partial_cmp(b).unwrap());
+                ds[k].max(1.0)
+            };
+            let img = &l.img;
+            let r = PATCH_RADIUS as i64;
+            let voted: Vec<(usize, [f32; 3])> = holes
+                .par_iter()
+                .map(|&i| {
+                    let (x, y) = ((i % w) as i64, (i / w) as i64);
+                    let mut acc = [0.0f64; 3];
+                    let mut ws = 0.0f64;
+                    for oy in -r..=r {
+                        for ox in -r..=r {
+                            let (px, py) = (x - ox, y - oy);
+                            if px < 0 || py < 0 || px >= w as i64 || py >= h as i64 {
+                                continue;
+                            }
+                            let p = py as usize * w + px as usize;
+                            let q = nnf[p];
+                            if q == u32::MAX {
+                                continue;
+                            }
+                            let (sx, sy) = ((q as usize % w) as i64 + ox, (q as usize / w) as i64 + oy);
+                            let s = img[sy as usize * w + sx as usize];
+                            let wt = (-(dist[p] as f64) / (2.0 * sigma2 as f64)).exp().max(1e-12);
+                            for c in 0..3 {
+                                acc[c] += s[c] as f64 * wt;
+                            }
+                            ws += wt;
+                        }
+                    }
+                    if ws > 0.0 {
+                        (i, [(acc[0] / ws) as f32, (acc[1] / ws) as f32, (acc[2] / ws) as f32])
+                    } else {
+                        (i, img[i])
+                    }
+                })
+                .collect();
+            for (i, c) in voted {
+                l.img[i] = c;
+            }
+        }
+        #[cfg(test)]
+        if let Some(dir) = std::env::var_os("PANO360_RETOUCH_DEBUG") {
+            let px: Vec<u8> = l.img.iter().flat_map(|c| [c[0] as u8, c[1] as u8, c[2] as u8]).collect();
+            let _ = image::RgbImage::from_raw(w as u32, h as u32, px).unwrap().save(std::path::Path::new(&dir).join(format!("level{li}.png")));
+        }
+        prev_nnf = Some((w, h, nnf));
+    }
+    for (i, &hl) in hole.iter().enumerate() {
+        if hl {
+            img[i] = levels[0].img[i];
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn pano_from(w: usize, f: impl Fn(usize, usize) -> [u8; 3]) -> Pano {
+        let h = w / 2;
+        let rgb: Vec<u8> = (0..w * h).flat_map(|i| f(i % w, i / w)).collect();
+        let placement = Placement { full_w: w as f32, full_h: h as f32, left: 0.0, top: 0.0, crop_w: w as f32, crop_h: h as f32 };
+        Pano::new(Level { w, h, rgb }, placement)
+    }
+
+    #[test]
+    fn rotation_between_maps_a_to_b() {
+        let a = norm([0.3, -0.9, 0.2]);
+        let b = norm([-0.5, -0.7, 0.4]);
+        let m = rotation_between(a, b);
+        let r = render::apply(&m, a);
+        assert!(angle(r, b) < 1e-4);
+    }
+
+    #[test]
+    fn stack_compares_by_identity() {
+        let p = Arc::new(Patch { method: Method::Fill, frame: frame_for([0.0, -1.0, 0.0]), tan_half: 0.5, n: 2, rgb: vec![0; 12], alpha: vec![0; 4], reach: 0.1 });
+        let a = Stack::default().with(p.clone());
+        let b = Stack::default().with(p);
+        assert!(a == b);
+        assert!(a != Stack::default());
+    }
+
+    #[test]
+    fn inpaint_rebuilds_stripes() {
+        // Vertical stripes with a square hole: the fill should continue the stripe pattern.
+        let (w, h) = (96usize, 96usize);
+        let color = |x: usize| if (x / 6) % 2 == 0 { [200.0f32, 40.0, 40.0] } else { [30.0, 30.0, 180.0] };
+        let mut img: Vec<[f32; 3]> = (0..w * h).map(|i| color(i % w)).collect();
+        let hole: Vec<bool> = (0..w * h).map(|i| (36..60).contains(&(i % w)) && (36..60).contains(&(i / w))).collect();
+        for (i, &hl) in hole.iter().enumerate() {
+            if hl {
+                img[i] = [0.0, 255.0, 0.0];
+            }
+        }
+        let usable: Vec<bool> = hole.iter().map(|&x| !x).collect();
+        inpaint(&mut img, w, h, &hole, &usable).unwrap();
+        let mut err = 0.0;
+        let mut n = 0.0;
+        for i in 0..w * h {
+            if hole[i] {
+                let want = color(i % w);
+                // A shift of the stripes by whole periods is fine; compare against both phases.
+                let alt = color(i % w + 6);
+                let d = |a: [f32; 3], b: [f32; 3]| (a[0] - b[0]).abs() + (a[1] - b[1]).abs() + (a[2] - b[2]).abs();
+                err += d(img[i], want).min(d(img[i], alt));
+                n += 1.0;
+                assert!(img[i][1] < 120.0, "green hole color left at {i}: {:?}", img[i]);
+            }
+        }
+        // Mostly in phase: the mean error stays well below the stripe contrast (~480).
+        let m = err / n;
+        let in_phase: f32 = (0..w * h).filter(|&i| hole[i]).map(|i| {
+            let want = color(i % w);
+            (img[i][0] - want[0]).abs() + (img[i][1] - want[1]).abs() + (img[i][2] - want[2]).abs()
+        }).sum::<f32>() / n;
+        assert!(m < 120.0 && in_phase < 200.0, "mean error {m}, in phase {in_phase}");
+    }
+
+    #[test]
+    fn nadir_fill_removes_a_dark_disk_and_keeps_the_rest() {
+        let w = 1024;
+        let h = w / 2;
+        let pano = pano_from(w, |x, y| {
+            let t = y as f32 / h as f32;
+            if t > 0.94 {
+                [40, 40, 40]
+            } else if t > 0.5 {
+                let c = ((x * 64 / w) + (y * 32 / h)) % 2 == 0;
+                if c { [110, 120, 70] } else { [88, 96, 56] }
+            } else {
+                [120, 170, 235]
+            }
+        });
+        let job = Job { method: Method::Fill, strokes: vec![vec![Stamp { dir: [0.0, -1.0, 0.0], r: 15f32.to_radians() }]], clone_rot: None };
+        let patch = make_patch(&pano, &job).unwrap();
+        let out = rebuild(&pano, &[Arc::new(patch)]);
+        let l = &out.levels[0];
+        // Nadir rows are no longer dark.
+        let mut s = 0.0;
+        let mut n = 0.0;
+        for y in h - 12..h {
+            for x in 0..w {
+                s += l.rgb[(y * w + x) * 3 + 1] as f32;
+                n += 1.0;
+            }
+        }
+        assert!(s / n > 80.0, "nadir mean green {}", s / n);
+        // Far from the patch nothing changes.
+        let cut = h / 2 + h / 8;
+        assert_eq!(&l.rgb[..cut * w * 3], &pano.levels[0].rgb[..cut * w * 3]);
+    }
+
+    #[test]
+    fn clone_copies_from_the_source_direction() {
+        let w = 512;
+        let pano = pano_from(w, |x, _| if x < w / 2 { [255, 0, 0] } else { [0, 0, 255] });
+        // Target left of the seam (red), source on the blue half.
+        let t = render::lonlat_to_dir(-0.6, 0.0);
+        let s = render::lonlat_to_dir(0.6, 0.0);
+        let job = Job { method: Method::Clone, strokes: vec![vec![Stamp { dir: t, r: 0.1 }]], clone_rot: Some(rotation_between(t, s)) };
+        let patch = make_patch(&pano, &job).unwrap();
+        let out = rebuild(&pano, &[Arc::new(patch)]);
+        let (lon, _) = (-0.6f32, 0.0f32);
+        let x = ((lon / (2.0 * PI) + 0.5) * w as f32) as usize;
+        let y = w / 4;
+        let i = (y * w + x) * 3;
+        assert!(out.levels[0].rgb[i + 2] > 200 && out.levels[0].rgb[i] < 50, "{:?}", &out.levels[0].rgb[i..i + 3]);
+    }
+
+    /// Manual check on a real photo: `PANO360_RETOUCH_SAMPLE=photo.jpg cargo test --release
+    /// real_nadir -- --ignored --nocapture` writes the filled panorama next to `target/`.
+    #[test]
+    #[ignore]
+    fn real_nadir_fill() {
+        let Some(p) = std::env::var_os("PANO360_RETOUCH_SAMPLE") else { return };
+        let img = image::open(&p).unwrap().to_rgb8();
+        let (w, h) = (img.width() as usize, img.height() as usize);
+        let placement = Placement { full_w: w as f32, full_h: h as f32, left: 0.0, top: 0.0, crop_w: w as f32, crop_h: h as f32 };
+        let pano = Pano::new(Level { w, h, rgb: img.into_raw() }, placement);
+        let deg: f32 = std::env::var("PANO360_RETOUCH_DEG").ok().and_then(|v| v.parse().ok()).unwrap_or(20.0);
+        let job = Job { method: Method::Fill, strokes: vec![vec![Stamp { dir: [0.0, -1.0, 0.0], r: deg.to_radians() }]], clone_rot: None };
+        let t0 = std::time::Instant::now();
+        let patch = make_patch(&pano, &job).unwrap();
+        let t1 = t0.elapsed();
+        let out = rebuild(&pano, &[Arc::new(patch)]);
+        println!("fill {:.2} s, total {:.2} s", t1.as_secs_f32(), t0.elapsed().as_secs_f32());
+        let l = &out.levels[0];
+        image::RgbImage::from_raw(l.w as u32, l.h as u32, l.rgb.clone()).unwrap().save("target/retouch-sample.jpg").unwrap();
+    }
+
+}

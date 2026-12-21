@@ -1,7 +1,12 @@
 # Status
 
-_Last updated: 2026-12-21, after reviewing stitching and RAW rendering. Update this file after
+_Last updated: 2026-12-21, after adding the Retouch tool (tripod/nadir removal). Update this file after
 every completed task._
+
+**Retouch (unreleased):** Mark / Mark the nadir + Remove marked area (patch-based content-aware fill,
+no AI) and a Clone brush. Checked by the self-test on the demo and on one real 11968 × 5984 photo
+(20° nadir disk filled in about 3 s; plausible texture with some repetition). Not yet checked on the
+person's own tripod shots.
 
 The architecture review found two distinct image-quality gaps. Flow can improve overlap agreement
 while bending visible edges. RAW tone and color are applied to the dual-fisheye frame before the
@@ -21,10 +26,10 @@ are unchanged. The gap to the camera JPEG remains open for a future decision.
 - **Version:** 0.6.1 (released 2026-12-21; `CHANGELOG.md` has an empty Unreleased section).
 - **Code state:** 0.6.1 is a documentation release with the 0.6.0 rendering behavior.
 - **Verification (2026-12-21, Windows x64 GNU toolchain):**
-  - `cargo test`: 102 tests, 101 passed, 0 failed, 1 ignored (`grade_8k_benchmark`, a manual benchmark).
+  - `cargo test`: 108 tests, 106 passed, 0 failed, 2 ignored (`grade_8k_benchmark`, `real_nadir_fill`, manual checks).
   - `cargo build --release`: succeeds; `dist/pano360.exe` rebuilt from the current source.
-  - `--screenshot` and `--self-test`: both pass on the generated demo panorama; all 15 self-test steps green.
-  - `mechanics.json`: 110 values, 0 estimated; runtime behavior is not measured against them automatically.
+  - `--screenshot` and `--self-test`: both pass on the generated demo panorama; all 16 self-test steps green (new: retouch).
+  - `mechanics.json`: 131 values, 0 estimated; runtime behavior is not measured against them automatically.
 
 ## Working functionality
 
@@ -43,6 +48,8 @@ All items below are implemented, covered by tests and/or the self-test, and ship
   stay distinct: lossless metadata-only vs re-encode with "Same as original" or custom JPEG quality.
 - **Export:** flat photo of the framed view (up to 8000 px, quality 50–100, EXIF + ICC, no 360°
   tags) or 360° copy; "Sharpest" = one panorama pixel per photo pixel.
+- **Retouch (unreleased):** brush marks on the sphere, nadir circle, content-aware fill, clone brush,
+  one undo step per fix, re-encoding save.
 - **Color:** presets, Enhance, Adjust sliders with bypass/reset, hold-to-compare, Look (`.cube` LUT)
   and grade export as 33³ `.cube`. Identity grade keeps the lossless save path.
 - **Undo/redo:** 100 steps, one per drag or typed value, includes tags, starting view, geometry edits,
@@ -69,6 +76,9 @@ Feature detail is in [README.md](../README.md), [MECHANICS.md](MECHANICS.md),
 
 ## Known limitations
 
+- **Retouch:** non-AI fill; large areas with distinct structure (stones, walls, lines) can show repeats
+  or broken lines. One fix covers at most 65° from its center. Fixes are baked pixels: a RAW profile
+  change requires undoing them first.
 - **Inputs:** JPEG panoramas, ONE X2 INSP photos (6080 × 3040), ONE X2 DNGs (3040 × 6080) and X5 DNGs
   (11904 × 5952) when RawTherapee is set up. Other RAW cameras and modes, square ONE X2 photos, X5
   INSP photos and videos (`.insv`) are refused.

@@ -21,6 +21,14 @@ Check in the person's target 360° viewer or publishing site whether
 `PoseHeadingDegrees` is present) or relative to the image center. Change the calculation and
 `Use current view` only if evidence shows the other convention.
 
+## 2b. Retouch
+
+- Check the fill on the person's own tripod and selfie-stick shots; tune context size, patch size and
+  voting from what they show.
+- Optional local AI fill behind the same patch interface (model download on first use, like the RAW
+  engine), offered next to the built-in fill.
+- Reduce visible repeats on large fills (penalize reusing the same source area).
+
 ## 3. Color tools
 
 - Add Definition/Clarity controls once a defensible model and calibration data exist (deliberately

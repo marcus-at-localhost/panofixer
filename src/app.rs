@@ -6,7 +6,7 @@ use crate::render::{self, Level, Pano, Placement};
 use crate::streetview::{self as sv, Account, Published};
 use crate::exif::{self, PhotoInfo};
 use crate::grade::{self, Grade};
-use crate::{balanced, clip, lut, rawengine, rawjob, svmark, x5};
+use crate::{balanced, clip, lut, rawengine, rawjob, retouch, svmark, x5};
 use crate::theme::{self, ACCENT, BAD, BG, BORDER, OK, TEXT, WARN, WEAK};
 use eframe::egui::{
     self, Align, Align2, Color32, ColorImage, CornerRadius, FontId, Key, Layout, Margin, Pos2, Rect, RichText, Sense,
@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 mod raw_ui;
+mod retouch_ui;
 
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
@@ -77,11 +78,12 @@ struct Folds {
     recenter: bool,
     color: bool,
     streetview: bool,
+    retouch: bool,
 }
 
 impl Default for Folds {
     fn default() -> Self {
-        Folds { file: true, raw: true, view: true, meta: true, start: true, recenter: true, color: true, streetview: true }
+        Folds { file: true, raw: true, view: true, meta: true, start: true, recenter: true, color: true, streetview: true, retouch: true }
     }
 }
 
@@ -225,6 +227,7 @@ struct HudSeen {
     view_card: bool,
     color_card: bool,
     streetview_card: bool,
+    retouch_card: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -249,6 +252,9 @@ struct Doc {
     sv_mark: Option<svmark::Marker>,
     /// Developed from a RAW file (`path` is the DNG); not saved anywhere yet.
     raw: Option<RawDoc>,
+    /// The pixels as opened; `pano` is this plus the retouch fixes in `applied`.
+    base: Arc<Pano>,
+    applied: retouch::Stack,
 }
 
 struct RawDoc {
@@ -309,11 +315,12 @@ struct Snapshot {
     e_roll: f32,
     meta: MetaChange,
     grade: Grade,
+    retouch: retouch::Stack,
 }
 
 impl Default for Snapshot {
     fn default() -> Self {
-        Snapshot { e_yaw: 0.0, e_pitch: 0.0, e_roll: 0.0, meta: MetaChange::Keep, grade: Grade::default() }
+        Snapshot { e_yaw: 0.0, e_pitch: 0.0, e_roll: 0.0, meta: MetaChange::Keep, grade: Grade::default(), retouch: retouch::Stack::default() }
     }
 }
 
@@ -391,6 +398,9 @@ pub struct App {
     meta: MetaChange,
     /// Color grade (non-destructive; applied to views, exports and saves).
     grade: Grade,
+    /// Retouch fixes (part of the edit history) and the retouch tool's state.
+    retouch: retouch::Stack,
+    rt: retouch_ui::RetouchUi,
     /// "Hold to compare": show the ungraded picture while held.
     compare: bool,
     /// "Hold to compare" for Balanced only (all other edits stay).
@@ -506,7 +516,8 @@ fn make_doc(path: PathBuf, file_size: u64, jpeg: Jpeg, rgb: Vec<u8>, w: u32, h: 
     let src_info = SourceInfo::read(&jpeg);
     let photo = exif::read(&jpeg, xmp.as_deref());
     let sv_mark = svmark::read(xmp.as_deref());
-    Doc { path, file_size, jpeg, xmp, found, pano: Arc::new(pano), w, h, src_info, photo, sv_mark, raw }
+    let pano = Arc::new(pano);
+    Doc { path, file_size, jpeg, xmp, found, pano: pano.clone(), w, h, src_info, photo, sv_mark, raw, base: pano, applied: retouch::Stack::default() }
 }
 
 struct SaveTask {
@@ -516,6 +527,8 @@ struct SaveTask {
     edit: Option<[f32; 3]>,
     /// Color grade snapshot; `None` keeps the pixels' colors.
     grade: Option<Grade>,
+    /// `pano` carries retouch fixes (the image data must be encoded again).
+    retouched: bool,
     meta: Option<Option<GPano>>,
     target: PathBuf,
     backup: bool,
@@ -525,7 +538,7 @@ struct SaveTask {
 
 fn save(t: SaveTask) -> Result<PathBuf, String> {
     let prepared = t.grade.and_then(|g| g.prepare());
-    let mut jpeg = if t.edit.is_some() || prepared.is_some() {
+    let mut jpeg = if t.edit.is_some() || prepared.is_some() || t.retouched {
         let src = &t.pano.levels[0];
         // Geometry first (full sphere only), then the grade on the result: one encode.
         // A grade alone works on the original pixel grid, so partial panoramas keep their size.
@@ -616,6 +629,8 @@ impl App {
             e_roll: 0.0,
             meta: MetaChange::Keep,
             grade: Grade::default(),
+            retouch: retouch::Stack::default(),
+            rt: retouch_ui::RetouchUi::default(),
             compare: false,
             compare_balanced: false,
             balanced_last: balanced::DEFAULT_AMOUNT,
@@ -685,12 +700,14 @@ impl App {
 
     /// Saving and exporting wait for a RAW profile change to finish or be canceled.
     fn can_write(&self) -> bool {
-        !self.busy() && self.switch.is_none() && self.doc.as_ref().map(|d| d.raw.as_ref().map(|r| r.full).unwrap_or(true)).unwrap_or(false)
+        !self.busy()
+            && self.switch.is_none()
+            && self.doc.as_ref().map(|d| d.raw.as_ref().map(|r| r.full).unwrap_or(true) && d.applied == self.retouch).unwrap_or(false)
     }
 
     /// Anything that changes pixels and needs re-encoding.
     fn has_pixel_edit(&self) -> bool {
-        self.has_geometry_edit() || self.has_grade()
+        self.has_geometry_edit() || self.has_grade() || !self.retouch.is_empty()
     }
 
     /// The grade the views show: none while "hold to compare" is pressed; without Balanced while
@@ -712,7 +729,7 @@ impl App {
     }
 
     fn busy(&self) -> bool {
-        self.job.is_some() || self.develop.is_some()
+        self.job.is_some() || self.develop.is_some() || self.rt.job.is_some()
     }
 
     fn is_raw_doc(&self) -> bool {
@@ -746,10 +763,12 @@ impl App {
         self.e_roll = 0.0;
         self.meta = MetaChange::Keep;
         self.grade = Grade::default();
+        self.retouch = retouch::Stack::default();
+        self.rt.clear_marks();
     }
 
     fn snapshot(&self) -> Snapshot {
-        Snapshot { e_yaw: self.e_yaw, e_pitch: self.e_pitch, e_roll: self.e_roll, meta: self.meta.clone(), grade: self.grade }
+        Snapshot { e_yaw: self.e_yaw, e_pitch: self.e_pitch, e_roll: self.e_roll, meta: self.meta.clone(), grade: self.grade, retouch: self.retouch.clone() }
     }
 
     fn restore(&mut self, s: Snapshot) {
@@ -758,6 +777,7 @@ impl App {
         self.e_roll = s.e_roll;
         self.meta = s.meta;
         self.grade = s.grade;
+        self.retouch = s.retouch;
     }
 
     /// Start a fresh history (new photo, or the file was saved and reloaded).
@@ -1105,8 +1125,14 @@ impl App {
         self.profile_compare = None;
         let turn = self.effective_turn();
         let Some(doc) = &self.doc else { return };
+        if doc.applied != self.retouch {
+            self.after_save = None;
+            self.toast(ctx, format!("{} Wait until the retouch fix is applied, then save.", ic::WARNING_CIRCLE), true);
+            return;
+        }
         let geometry = self.has_geometry_edit();
-        let pixel = geometry || self.has_grade();
+        let retouched = !self.retouch.is_empty();
+        let pixel = geometry || self.has_grade() || retouched;
         let mut meta: Option<Option<GPano>> = match &self.meta {
             MetaChange::Keep => None,
             MetaChange::Set(g) => Some(Some(g.clone())),
@@ -1144,6 +1170,7 @@ impl App {
             pano: doc.pano.clone(),
             edit: geometry.then_some([turn, self.e_pitch, self.e_roll]),
             grade: self.has_grade().then_some(self.effective_grade()),
+            retouched,
             meta,
             target,
             backup: self.settings.keep_backup && same_file,
@@ -1379,10 +1406,14 @@ impl App {
                     i.key_pressed(Key::Num2),
                     i.key_pressed(Key::Num3),
                     i.key_pressed(Key::Num4),
+                    i.key_pressed(Key::Escape),
                 ],
             )
         });
-        let [o, s, f, g, r, next, prev, z, y, e, f11, k1, k2, k3, k4] = keys;
+        let [o, s, f, g, r, next, prev, z, y, e, f11, k1, k2, k3, k4, esc] = keys;
+        if esc && self.rt.tool != retouch_ui::Tool::Look {
+            self.rt.tool = retouch_ui::Tool::Look;
+        }
         let shift = ctx.input(|i| i.modifiers.shift);
         if f11 {
             self.toggle_fullscreen(ctx);
@@ -1398,7 +1429,10 @@ impl App {
         } else if cmd && (y || (z && shift)) && !self.busy() {
             self.redo();
         } else if cmd && z && !self.busy() {
-            self.undo();
+            // While marks wait for "Remove marked area", Ctrl+Z takes back the last brush stroke.
+            if !(self.rt.tool != retouch_ui::Tool::Look && self.rt.pop_stroke()) {
+                self.undo();
+            }
         } else if cmd && e && self.doc.is_some() && self.can_write() {
             self.open_export_dialog();
         } else if !cmd && self.doc.is_some() {
@@ -1555,6 +1589,11 @@ impl App {
             };
             if self.doc.is_some() {
                 match self.mode {
+                    Mode::Sphere if self.retouch_painting() => {
+                        let t = if self.rt.tool == retouch_ui::Tool::Clone { "Alt+click: copy from · paint to clone" } else { "Paint over what should go" };
+                        hint(ui, ic::PAINT_BRUSH, t);
+                        hint(ui, ic::HAND_GRABBING, "Right-drag to look around · Esc ends the brush");
+                    }
                     Mode::Sphere => {
                         hint(ui, ic::HAND_GRABBING, "Drag to look around");
                         hint(ui, ic::MOUSE_SCROLL, "Scroll to zoom – keep zooming out for fisheye");
@@ -1641,6 +1680,9 @@ impl App {
                 if !eff.without_balanced().is_identity() {
                     changes.push("color");
                 }
+                if !self.retouch.is_empty() {
+                    changes.push("retouch");
+                }
                 let can_write = self.can_write();
 
                 // Which of the two save modes applies.
@@ -1714,7 +1756,7 @@ impl App {
                 let (label, tip) = if !dirty {
                     (format!("{}  Save", ic::FLOPPY_DISK), "Nothing to save yet")
                 } else if pixel {
-                    (format!("{}  Save – re-encode image", ic::FLOPPY_DISK), "Write the turned/leveled image into this file (Ctrl+S)")
+                    (format!("{}  Save – re-encode image", ic::FLOPPY_DISK), "Write the changed image (turned, leveled, graded or retouched) into this file (Ctrl+S)")
                 } else {
                     (format!("{}  Save – metadata only", ic::FLOPPY_DISK), "Write only the tags into this file, image untouched (Ctrl+S)")
                 };
@@ -1786,6 +1828,7 @@ impl App {
                 self.metadata_card(ui, status, &problems, found_any);
                 self.start_view_card(ui);
                 self.recenter_card(ui, full_sphere, full_horizontal);
+                self.retouch_card(ui);
                 self.color_card(ui);
                 self.streetview_card(ui);
             });
@@ -2889,10 +2932,13 @@ impl App {
                     let over_toolbar = ctx.pointer_hover_pos().map(|p| self.toolbar_rect.contains(p)).unwrap_or(false);
                     // Lens distortion magnifies the center, so drag a little faster to keep it under the cursor.
                     let deg_per_pt = self.fov / frame.width().max(1.0) * (1.0 + self.dist);
+                    // Retouch brush: the left button paints, the right button still looks around.
+                    let painting = self.retouch_painting() && !alt;
+                    let paint_drag = painting && resp.dragged_by(egui::PointerButton::Primary);
                     if resp.drag_started() {
                         self.velocity = Vec2::ZERO;
                     }
-                    if resp.dragged() {
+                    if resp.dragged() && !paint_drag {
                         let d = resp.drag_delta();
                         self.yaw -= d.x * deg_per_pt;
                         self.pitch = (self.pitch + d.y * deg_per_pt).clamp(-89.9, 89.9);
@@ -2904,7 +2950,7 @@ impl App {
                         ctx.set_cursor_icon(egui::CursorIcon::Grabbing);
                     } else {
                         if resp.hovered() && !over_toolbar {
-                            ctx.set_cursor_icon(egui::CursorIcon::Grab);
+                            ctx.set_cursor_icon(if painting { egui::CursorIcon::None } else { egui::CursorIcon::Grab });
                         }
                         if self.velocity.length() > 2.0 {
                             self.yaw += self.velocity.x * dt;
@@ -2923,7 +2969,7 @@ impl App {
                             self.last_interaction = now;
                         }
                     }
-                    if resp.double_clicked() {
+                    if resp.double_clicked() && !painting {
                         if self.dist > 0.005 {
                             self.apply_lens(0);
                         } else {
@@ -2960,6 +3006,9 @@ impl App {
                     }
                     if let Some(t) = &self.texture {
                         painter.image(t.id(), frame, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                    }
+                    if !alt {
+                        self.retouch_view(&ctx, &resp, &ui.painter_at(frame), frame, key, painting && !over_toolbar);
                     }
                     if frame != rect {
                         painter.rect_stroke(frame, CornerRadius::ZERO, Stroke::new(1.0, BORDER), egui::StrokeKind::Outside);
@@ -3653,6 +3702,19 @@ impl App {
         let limit = if self.develop.is_some() { 30_000 } else { 900 };
         match a.kind.clone() {
             auto::Kind::Screenshot(path) => {
+                // PANO360_SCREENSHOT_SCENE=retouch: the Retouch card with the nadir marked (for docs).
+                if ready && a.phase == 0 && a.frame >= 10 && std::env::var("PANO360_SCREENSHOT_SCENE").as_deref() == Ok("retouch") {
+                    a.phase = 1;
+                    let f = &mut self.settings.folds;
+                    (f.view, f.meta, f.start, f.recenter) = (false, false, false, false);
+                    f.retouch = true;
+                    self.look_down(ctx.input(|i| i.time));
+                    self.rt.tool = retouch_ui::Tool::Mark;
+                    self.rt.nadir_deg = 14.0;
+                    self.mark_nadir();
+                    let c = self.frame_rect(self.viewer_rect).center();
+                    a.pointer_move(c + Vec2::new(260.0, 120.0));
+                }
                 if !a.shot_requested && ((ready && a.frame >= 120) || a.frame >= limit) {
                     a.request_screenshot(ctx, path);
                 } else if a.shot_requested && a.shot_finished() && !a.finished {
@@ -3764,6 +3826,7 @@ impl App {
                         (h.view_card, "view card (direction, lens, frame)"),
                         (h.color_card, "color card"),
                         (h.streetview_card, "Street View card"),
+                        (h.retouch_card, "retouch card"),
                     ] {
                         if on { drawn.push(name) } else { missing.push(name) }
                     }
@@ -4183,20 +4246,12 @@ impl App {
                     a.record("color lut", res.is_ok(), res.unwrap_or_else(|e| e));
                     self.reset_edits();
                     self.clear_history();
-                    // Optional: a real ONE X2 or X5 DNG with the configured RAW engine.
-                    match std::env::var_os("PANO360_SELFTEST_DNG").map(PathBuf::from).filter(|p| p.is_file()) {
-                        Some(p) => {
-                            a.raw = Some((p, String::new(), false));
-                            a.next_phase();
-                        }
-                        None => {
-                            // No DNG given: the photo check (INSP) follows directly.
-                            a.phase = 30;
-                            a.phase_frame = 0;
-                        }
-                    }
+                    // Retouch: remove the demo's tripod spot, clone, undo, save.
+                    a.phase = 40;
+                    a.phase_frame = 0;
                 }
             }
+            40..=52 => self.self_test_retouch(ctx, a),
             19 => {
                 let Some((p, _, _)) = a.raw.clone() else { a.finished = true; return };
                 let hash = sha256_file(&p);
@@ -4396,6 +4451,10 @@ impl eframe::App for App {
             if std::mem::take(&mut a.release_ctrl) {
                 raw_input.events.push(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
             }
+            if a.alt != a.alt_sent {
+                a.alt_sent = a.alt;
+                raw_input.events.push(egui::Event::ModifiersChanged(if a.alt { egui::Modifiers::ALT } else { egui::Modifiers::NONE }));
+            }
             raw_input.events.append(&mut a.events);
             if std::mem::take(&mut a.ctrl) {
                 a.release_ctrl = true;
@@ -4417,6 +4476,7 @@ impl eframe::App for App {
         self.poll_switch(&ctx);
         self.poll_install(&ctx);
         self.sv_poll(&ctx);
+        self.retouch_sync(&ctx);
         self.track_history(&ctx);
         self.handle_global_input(&ctx);
 
@@ -4499,6 +4559,7 @@ mod tests {
             pano: doc.pano.clone(),
             edit: None,
             grade: None,
+            retouched: false,
             meta: Some(Some(g.clone())),
             target: p.clone(),
             backup: true,
@@ -4517,6 +4578,7 @@ mod tests {
             pano: doc2.pano.clone(),
             edit: Some([90.0, 0.0, 0.0]),
             grade: None,
+            retouched: false,
             meta: None,
             target: p.clone(),
             backup: true,
@@ -4552,6 +4614,7 @@ mod tests {
             pano: doc.pano.clone(),
             edit: None,
             grade,
+            retouched: false,
             meta: None,
             target,
             backup: false,
