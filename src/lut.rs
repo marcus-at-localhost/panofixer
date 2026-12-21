@@ -1,9 +1,9 @@
-//! Color lookup tables in the `.cube` format (Adobe / DaVinci Resolve): reading, applying and
+//! Color lookup tables in the `.cube` format: reading, applying and
 //! writing.
 //!
 //! Supported keywords: `TITLE`, `LUT_3D_SIZE`, `LUT_1D_SIZE`, `DOMAIN_MIN`, `DOMAIN_MAX`,
 //! `LUT_3D_INPUT_RANGE`, `LUT_1D_INPUT_RANGE`, `#` comments. A file may hold a 1D table, a 3D
-//! table, or both (Resolve's "shaper + cube": the 1D table is applied first). Data rows list red
+//! table, or both ("shaper + cube": the 1D table is applied first). Data rows list red
 //! fastest, then green, then blue. 3D tables are interpolated tetrahedrally.
 //!
 //! Pano360 treats LUT input and output as display-referred sRGB values 0…1 (the JPEG's own

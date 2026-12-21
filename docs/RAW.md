@@ -1,56 +1,110 @@
-# Insta360 X5 RAW (DNG) support
+# Insta360 ONE X2 and X5 RAW (DNG) support
 
-Pano360 opens the X5's unstitched 72 MP DNG files (both fisheye images side by side, 11904 × 5952) and turns them
-into a stitched 360° panorama. Development (demosaicing, white balance, color and tone) is done by
-[RawTherapee](https://rawtherapee.com), a free open-source RAW developer that runs as a separate program. It is
-**not bundled** with Pano360 and is only needed for DNG files; JPEG users never need it.
-Stitching, leveling and the JPEG output are Pano360's own code. Everything runs on this PC; no photos are uploaded.
+Pano360 opens the unstitched DNG files of two dual-fisheye cameras and turns them into stitched 360° panoramas.
+Development (demosaicing, white balance, color and tone) is done by [RawTherapee](https://rawtherapee.com), a free
+open-source RAW developer that runs as a separate program. It is **not bundled** with Pano360 and is only needed for
+DNG files; JPEG users never need it. Stitching, leveling and the JPEG output are Pano360's own code. Everything runs
+on this PC; no photos are uploaded.
+
+## Supported files
+
+The camera is identified from the TIFF `Model` tag and the actual sensor size, never from file names, folders or
+aspect ratio. The same check runs for drag and drop, the file dialog, "Open with", the command line and the
+self-test, before any engine is offered or downloaded.
+
+| TIFF model | Sensor (w × h) | Lens layout | Panorama | Horizon | Geometry |
+| --- | --- | --- | --- | --- | --- |
+| Insta360 ONE X2 | 3040 × 6080 | top / bottom | 6080 × 3040 | as shot (manual leveling) | `dual-x2-1` |
+| Insta360 X5 | 11904 × 5952 | left / right | 11904 × 5952 | gravity leveling, applied once | `x5-72mp-1` (default) or `dual-x5-1` |
+
+Everything else is refused with the detected model and size, for example ONE X2 3040 × 3040 and X5 5888 × 2944
+(not validated), other cameras, compressed or non-16-bit data, an orientation other than 1, damaged headers,
+truncated pixel data, implausible black/white levels or missing lens calibration.
+
+Header facts used (read from tags, not assumed): CFA pattern (ONE X2 GRBG `[1,0,2,1]`, X5 GBRG `[1,2,0,1]`),
+BlackLevel per 2 × 2 position (ONE X2 1026/1025/1025/1026, X5 4096), WhiteLevel (ONE X2 16383, X5 65472),
+AsShotNeutral, ColorMatrix1, the capture time (EXIF, or the main directory's DateTime on the ONE X2) and GPS.
 
 ## What the person sees
 
-1. Drop or open a `.dng`. On the first DNG without an engine a dialog offers **Download & enable** (recommended),
-   **Use existing installation** (found installs are listed, or **Locate rawtherapee-cli.exe…**) and **Cancel**.
+1. Drop or open a `.dng`. Unsupported files show the reason right away. On the first supported DNG without an engine
+   a dialog offers **Download & enable** (recommended), **Use existing installation** (found installs are listed, or
+   **Locate rawtherapee-cli.exe…**) and **Cancel**.
 2. A quick preview (2048 × 1024) appears within about a second while a bottom card shows the stage, a progress bar,
    the elapsed time and **Cancel**.
-3. When development finishes (about 20–30 s on the test PC) the full 11904 × 5952 panorama replaces the preview and
-   all editor features work as with a JPEG.
+3. When development finishes the full panorama replaces the preview and all editor features work as with a JPEG.
+   The File card names the camera, the engine, the profile and the stitch geometry.
 4. The save bar says "Developed from RAW"; **Save as JPEG…** (also Ctrl+S) suggests `<name>-Natural.jpg` next to the
    DNG. After saving, the saved JPEG is opened. The DNG is never modified.
 
-There are no RAW sliders in v1: the look is always **Natural**. Color tools in the side panel work on the developed
-image like on any JPEG.
+There are no RAW sliders: the look is always **Natural**. Color tools in the side panel work on the developed image
+like on any JPEG.
 
 ## Pipeline
 
 | Stage | What happens | Source |
 | --- | --- | --- |
-| Check | header, IFD and trailer only: X5, 11904 × 5952, 16-bit uncompressed, CFA `[1,2,0,1]` | `x5::quick_check` |
-| Preview | 2 × 2 superpixels (2976 × 1488 per sensor), daylight matrix ÷ as-shot white balance, blue row × 0.92, scale to the 98th percentile, tone `1.12·L/(0.73+L)`, stitched to 2048 wide | `x5::preview_source` |
+| Check | header, main directory and trailer only: model, sensor size, pixel format, calibration | `x5::quick_check` |
+| Preview | 2 × 2 color quads (ONE X2 unbinned, X5 binned 2 × 2: about 1500 px per lens), black per CFA position, scaled by the white level, color matrix ÷ as-shot white balance (X5: the study's daylight matrix with blue × 0.92; ONE X2: from ColorMatrix1), scale to the 98th percentile, tone `1.12·L/(0.73+L)`, stitched to 2048 wide with the final geometry | `x5::preview_source` |
 | Develop | `rawtherapee-cli -o out.tif -t -b16 -Y -p x5-natural.pp3 -c photo.dng` into a private work folder | `rawjob::develop` |
-| Read | 16-bit RGB TIFF from RawTherapee | `rawjob::read_tiff16` |
-| Stitch | full resolution, both lenses, all cores | `x5::stitch` |
-| Output | JPEG quality 95, 4:4:4, GPano full-sphere XMP, EXIF (Insta360 X5, date with offset, GPS, `Software` = Pano360 + engine + profile + stitch model) | `rawjob::output_jpeg`, `exif::build_exif_for` |
+| Read | 16-bit RGB TIFF; size, strip bounds and dimensions checked against the sensor before use | `rawjob::read_tiff16` |
+| Stitch | full resolution from the 16-bit data, both lenses, all cores; one rounding to 8 bits at the end | `x5::stitch` |
+| Output | JPEG quality 95, 4:4:4, GPano full-sphere XMP, EXIF (camera, date with offset, GPS, `Software` = Pano360 + engine + profile + stitch geometry) | `rawjob::output_jpeg`, `exif::build_exif_for` |
 
 The profile `assets/raw/x5-natural.pp3` is a byte-identical copy of the study's `rtnatural.pp3` (profile set
-`x5-rt-1`). Profiles live in `rawjob::PROFILES`, so Vivid or Adaptive can be added later without touching the engine.
+`x5-rt-1`) and is used for both cameras. Profiles live in `rawjob::PROFILES`, separate from the geometry, so Vivid
+or Adaptive can be added later without touching the engine or the stitcher.
 
-## Stitching (model `x5-72mp-1`)
+## Stitching
 
-Ported from the study's `x5.py` without Python:
+The preview and the full render use the same geometry object; only the source scale differs (independent x and y
+scale from sensor to source pixels). A common sampler computes, per output direction, the weight and sensor point of
+each lens; a lens whose point falls outside its own half of the sensor is dropped and the other lens takes over.
+Output convention: the left edge looks along lens 0, the center along lens 1, y grows downwards.
+
+### Shared model (`dual-x2-1`, `dual-x5-1`)
+
+Port of `project` and `render_dual` from the study's `dual_render.py`:
+
+- The compact calibration record in the last 160 kB, `2_<12 numbers>_<canvas w>_<canvas h>_`, gives per lens radial
+  scale, center x, center y, two angles of unknown meaning and roll. The first three are scaled by sensor width /
+  canvas width (ONE X2 canvas 3040 × 6080, X5 10752 × 5376). The record must start at a field boundary and is
+  validated: 12 finite numbers, the right canvas, radius 0.40–0.60 of a lens square, each center within 10 % of its
+  own lens half's middle, angles under 10° and roll within 10° of the expected value (ONE X2 180°/0°, X5 90°/90°).
+  Extended X5 records (more fields) never match.
+- Projection: azimuth `u = atan2(y, x)`, polar angle `t`, `q = t / 90°` (lens 1: `(180° − t) / 90°`),
+  angle `u + 90° − roll` (lens 1: `180° − u − dy·0.25° + 90° − roll`),
+  radius `r·(q·(0.65 + 0.0005·P00) + 0.0005·(dr − P00)·min(q, 1)³)`, where `dr` and `dy` are first harmonics of the
+  azimuth from the pooled profile.
+- Blend weight of lens 0: `clip(0.5 + 18·z)`.
+- Pooled per-model profiles are versioned camera data in `assets/raw/geometry/dual-x2-1.json` and `dual-x5-1.json`.
+  Automatic per-photo fitting is not used (it made ONE X2 scene 417 worse in the study).
+- X5 files are leveled with the same gravity rotation as the classic geometry; ONE X2 files are not (their gravity
+  axes are not verified), so the horizon is as shot.
+
+### Classic X5 geometry (`x5-72mp-1`, default)
+
+Ported from the study's `x5.py`:
 
 - Fisheye model `θ = r·(k1 + r²·(k2 + r²·k3))` per lens, r normalized to 2976 px; k = (2.11, −0.45, 0.29) and
   (2.104, −0.42, 0.25), inverted with a 4096-entry lookup table.
-- Lens centers come from the calibration string in the DNG trailer (fields 2/3 and 18/19, scaled 11904 / 10752),
-  plus fixed offsets. Lens 1 is lens 0 rotated by `diag(−1, 1, −1)` and a small rotation vector
-  (−0.0024, 0.0027, 0.0078).
-- Leveling uses the gravity records (type 3) in the trailer: median of the samples, so horizons are level when the
-  camera was tilted. If no gravity is found the image is not leveled (`leveled = false` in the provenance).
-- Seam blend weight `clip(0.5 + 12·z)` across the lens boundary.
-- The panorama center looks along the rear lens (lens 1), as in the study output.
+- Lens centers from the extended calibration record (fields 2/3 and 18/19, scaled 11904 / 10752, each checked to lie
+  in its own lens half) plus fixed offsets. Lens 1 is lens 0 rotated by `diag(−1, 1, −1)` and a small rotation
+  vector (−0.0024, 0.0027, 0.0078).
+- Leveling from the gravity records (type 3) in the trailer: median of the samples.
+- Seam blend weight `clip(0.5 + 12·z)`.
 
-This is **not** Insta360's own stitcher and is not claimed to match it. The calibration string also holds radius,
-angles, a lens translation and polynomial terms per lens; they are not used yet and may improve seams on close
-subjects.
+### Choosing the X5 geometry
+
+**Settings → X5 stitching** (persisted with the window settings) or `--stitch classic|shared` on the command line.
+Classic stays the default until the shared model is validated visually, especially on scene 087. Files without the
+compact record always use Classic; files without the extended record use the shared model. The geometry ID is part
+of the provenance (`Software` EXIF tag, File card, `--develop` report). No results are cached, so there is no cache
+to invalidate.
+
+Neither geometry is the camera maker's stitcher and neither is claimed to match it. There is no scene-dependent
+alignment, so nearby objects can show double edges at the seam, and good seam agreement does not prove straight lines
+elsewhere.
 
 ## Engine management
 
@@ -70,37 +124,64 @@ use), else `%LOCALAPPDATA%\Pano360`. No admin rights are needed.
 
 **Settings** (gear icon in the top bar) → *RAW processing* shows whether the engine is ready, its version, whether
 it is the tested version, the location and the profile, with Download / Update, Use existing installation…, Switch
-back, Stop using it, Open engine folder and Remove unused downloads.
+back, Stop using it, Open engine folder and Remove unused downloads, plus the X5 stitching choice.
 
 ## Temporary files
 
-Each development gets `<data>/jobs/<pid>-<time>/` with an exclusive lock file. RawTherapee's TIFF (about 425 MB)
-and log go there. The folder is deleted after success, cancel and failure. RawTherapee runs inside a Windows job
-object, so it also ends if Pano360 crashes or is killed; leftover unlocked job folders are removed at the next
-start. Cancel stops RawTherapee immediately.
+Each development gets `<data>/jobs/<pid>-<time>/` with an exclusive lock file. RawTherapee's TIFF (X5 about 425 MB,
+ONE X2 about 110 MB) and log go there. The folder is deleted after success, cancel and failure. RawTherapee runs
+inside a Windows job object, so it also ends if Pano360 crashes or is killed; leftover unlocked job folders are
+removed at the next start. Cancel stops RawTherapee immediately.
 
 ## Command line (for maintainers and tests)
 
 ```
-pano360.exe --develop photo.dng out.jpg [--engine rawtherapee-cli.exe] [--width N] [--cancel-after S]
+pano360.exe --develop photo.dng out.jpg [--engine rawtherapee-cli.exe] [--stitch classic|shared] [--width N] [--cancel-after S]
 pano360.exe --raw-engine status | install | use <rawtherapee-cli.exe> | rollback | off | clean
 ```
 
-`--develop` writes `out.jpg.json` with engine, profile, stitch model, leveling and stage timings.
-The self-test runs an extra RAW step when `PANO360_SELFTEST_DNG` points to an X5 DNG and an engine is set up
-(use `PANO360_DATA` to keep tests away from your own setup).
+`--develop` checks the DNG like the window does, then writes `out.jpg.json` with camera, engine, profile, stitch
+geometry, leveling and stage timings. The self-test runs an extra RAW step when `PANO360_SELFTEST_DNG` points to a
+supported DNG and an engine is set up (use `PANO360_DATA` to keep tests away from your own setup); it checks the
+camera's full panorama size, 360° tags, the camera model in EXIF, the unchanged DNG and the removed work folder.
+
+Tests: `cargo test` covers both layouts, unsupported layouts, corrupt calibration and headers, the preview's CFA
+handling for both patterns, output sizes, preview/full-scale parity and the study's fixture rays (both lenses inside
+the blend band, only the contributing lens elsewhere, within 0.1 source pixel).
 
 ## Measured results (test PC, RawTherapee 5.13)
 
-- Ten study frames at 2400 px wide against the study's RawTherapee Natural renders: mean RGB difference ≤ 0.13
-  levels, blurred mean absolute difference 0.46–0.82 levels, 99th percentile 3–6 levels; all leveled.
-- Full resolution (frame 083): develop 22 s, stitch 1.4 s, JPEG encode 3.2 s, 28 s in total; 11904 × 5952.
-- Download and install: 17 s, checksum and render test passed. Cancel after 6 s: no output, no work files, no
-  RawTherapee process left. Killing Pano360 during development also ended RawTherapee; the leftover work folder was
-  removed at the next start. The DNG's SHA-256 was unchanged in every test.
+All runs through `--develop` at full size, then reduced to 2400 × 1200 and compared with the study's renders
+(blurred by 2 px; levels of 255):
 
-Not verified yet: scenes other than the study frames, close subjects across the seam, and offline use after
-install (development itself never uses the network).
+| Frame | Geometry | Output | Develop + stitch + encode | Mean difference | Blurred MAE | P99 |
+| --- | --- | --- | --- | --- | --- | --- |
+| ONE X2 243 | `dual-x2-1` | 6080 × 3040 | 3.4 + 0.7 + 0.7 s | +0.00 | 0.51 | 2.5 |
+| ONE X2 417 | `dual-x2-1` | 6080 × 3040 | 3.9 + 0.6 + 0.6 s | +0.07 | 0.44 | 2.5 |
+| ONE X2 520 | `dual-x2-1` | 6080 × 3040 | 3.7 + 0.6 + 0.8 s | +0.04 | 0.56 | 3.1 |
+| ONE X2 551 | `dual-x2-1` | 6080 × 3040 | 3.8 + 0.7 + 0.7 s | +0.02 | 0.39 | 1.5 |
+| ONE X2 580 | `dual-x2-1` | 6080 × 3040 | 3.8 + 0.7 + 0.7 s | +0.05 | 0.42 | 2.0 |
+| X5 083 | `x5-72mp-1` | 11904 × 5952 | 15.9 + 2.1 + 2.4 s | −0.01 | 0.56 | 3.6 |
+| X5 140 | `x5-72mp-1` | 11904 × 5952 | 13.4 + 1.3 + 1.3 s | +0.01 | 0.54 | 2.6 |
+| X5 083 | `dual-x5-1` | 11904 × 5952 | 15.5 + 2.7 + 2.3 s | −0.00 | 0.55 | 3.7 |
+| X5 140 | `dual-x5-1` | 11904 × 5952 | 11.7 + 2.3 + 1.4 s | +0.00 | 0.51 | 2.5 |
+| X5 135 | `dual-x5-1` | 11904 × 5952 | 14.1 + 2.0 + 1.7 s | +0.01 | 0.63 | 3.1 |
+
+Classic X5 output is unchanged against the earlier Natural renders; the shared model reproduces the study's
+dual renders. X5 087 and 135 also rendered with both geometries; at half size their lateral joins look clean with
+both, with no clear winner, so Classic stays the default. The ONE X2 frames are upright with consistent handedness;
+the nadir edge of 243 shows the same smear as in the study.
+
+- In-app self-test (open → quick preview → full panorama → Save as JPEG → checks): ONE X2 243 saved 6080 × 3040,
+  X5 083 saved 11904 × 5952, both with 360° tags and the camera model in EXIF, DNG unchanged, work folder removed.
+- ONE X2 3040 × 3040 and X5 5888 × 2944 files are refused with model and size before any engine is looked at.
+- Cancel after 5 s (X5 087): no output, no work folder, no RawTherapee process, DNG SHA-256 unchanged.
+- Download and install: 17 s, checksum and render test passed. Killing Pano360 during development also ended
+  RawTherapee; the leftover work folder was removed at the next start.
+
+Not verified: a second camera body of either model, straight-line targets away from the seams, ONE X2 gravity
+leveling, matched exports from the camera maker's software for the ONE X2 frames, and use with the network
+disconnected (development itself never uses the network).
 
 ## License and attribution
 

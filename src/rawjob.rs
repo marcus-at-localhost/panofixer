@@ -1,12 +1,14 @@
-//! Developing an Insta360 X5 DNG into a 360° panorama, off the UI thread:
+//! Developing an Insta360 ONE X2 or X5 DNG into a 360° panorama, off the UI thread:
 //!
-//! 1. Read the DNG, check the camera mode and lens calibration (fails fast for unsupported files).
+//! 1. Read the DNG, check the camera, sensor layout and lens calibration (fails fast for
+//!    unsupported files).
 //! 2. Quick preview straight from the sensor data, stitched at 2048 × 1024 (about a second).
 //! 3. Full development with RawTherapee and the tested "Natural" profile into a 16-bit TIFF in a
 //!    private job folder.
-//! 4. Stitch the full-resolution dual-fisheye image into an 11904 × 5952 panorama (one rounding
-//!    to 8 bits at the very end), then encode it as a high-quality JPEG with 360° tags, the
-//!    capture time, GPS and the camera from the DNG.
+//! 4. Stitch the full-resolution dual-fisheye image with the same geometry as the preview into a
+//!    full-size panorama (ONE X2 6080 × 3040, X5 11904 × 5952; one rounding to 8 bits at the very
+//!    end), then encode it as a high-quality JPEG with 360° tags, the capture time, GPS and the
+//!    camera from the DNG.
 //!
 //! The original DNG is only read. Intermediate files live in `<data>/jobs/<id>/` and are removed
 //! when the job ends (success, failure or cancellation); folders left behind by a crash are
@@ -17,7 +19,7 @@ use crate::gpano::{self, GPano};
 use crate::jpeg::{Jpeg, Segment};
 use crate::quality::{self, EncodeChoice, SourceInfo};
 use crate::rawengine::{self, Engine};
-use crate::x5::{self, Dng, Geometry, Source};
+use crate::x5::{self, Dng, Geometry, Source, StitchChoice};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -69,7 +71,10 @@ pub struct Developed {
 pub struct Provenance {
     pub engine: String,
     pub profile: String,
+    /// Stitch geometry ID (`x5-72mp-1`, `dual-x5-1`, `dual-x2-1`).
     pub stitch: String,
+    /// Camera model from the DNG.
+    pub camera: String,
     pub leveled: bool,
     /// Seconds per stage: read, develop, stitch, encode.
     pub timings: Vec<(&'static str, f32)>,
@@ -152,16 +157,22 @@ pub fn cleanup_stale() -> usize {
 
 // ---- The job --------------------------------------------------------------------------------------
 
-/// Develop `dng` on a background thread into a `width` × `width/2` panorama (normally
-/// `x5::RAW_W`, the sensor's full width).
-/// Messages arrive on `tx`; `repaint` is called after each.
-pub fn spawn(dng: PathBuf, engine: Engine, profile: &'static Profile, width: usize, cancel: Arc<AtomicBool>, tx: Sender<Msg>, repaint: impl Fn() + Send + Sync + 'static) {
+/// What to make: the X5 geometry and an optional smaller output width (`None` = the camera's
+/// full panorama width).
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Options {
+    pub stitch: StitchChoice,
+    pub width: Option<usize>,
+}
+
+/// Develop `dng` on a background thread. Messages arrive on `tx`; `repaint` is called after each.
+pub fn spawn(dng: PathBuf, engine: Engine, profile: &'static Profile, opts: Options, cancel: Arc<AtomicBool>, tx: Sender<Msg>, repaint: impl Fn() + Send + Sync + 'static) {
     std::thread::spawn(move || {
         let send = |m: Msg| {
             let _ = tx.send(m);
             repaint();
         };
-        let res = run(&dng, &engine, profile, width, &cancel, &send);
+        let res = run(&dng, &engine, profile, opts, &cancel, &send);
         send(Msg::Done(res));
     });
 }
@@ -170,27 +181,29 @@ fn cancelled(c: &AtomicBool) -> Result<(), String> {
     if c.load(Ordering::Relaxed) { Err("Cancelled.".into()) } else { Ok(()) }
 }
 
-fn run(path: &Path, engine: &Engine, profile: &Profile, width: usize, cancel: &AtomicBool, send: &(dyn Fn(Msg) + Sync)) -> Result<Developed, String> {
-    let mut info = Provenance {
-        engine: format!("RawTherapee {}", engine.version),
-        profile: format!("{} ({})", profile.name, profile.revision),
-        stitch: x5::STITCH_MODEL.into(),
-        ..Default::default()
-    };
+fn run(path: &Path, engine: &Engine, profile: &Profile, opts: Options, cancel: &AtomicBool, send: &(dyn Fn(Msg) + Sync)) -> Result<Developed, String> {
     // 1. Read and check.
     send(Msg::Stage("Reading the DNG…".into(), None));
     let t = Instant::now();
     let bytes = std::fs::read(path).map_err(|e| format!("Could not read the DNG: {e}"))?;
     let dng = Dng::parse(&bytes)?;
-    let geo = Geometry::from_trailer(&bytes[bytes.len().saturating_sub(160_000)..])?;
-    info.leveled = geo.leveled;
+    let layout = dng.layout;
+    let geo = Geometry::for_capture(layout, &bytes[bytes.len().saturating_sub(x5::TRAILER)..], opts.stitch)?;
+    let mut info = Provenance {
+        engine: format!("RawTherapee {}", engine.version),
+        profile: format!("{} ({})", profile.name, profile.revision),
+        stitch: geo.id().to_string(),
+        camera: layout.camera.to_string(),
+        leveled: geo.leveled(),
+        ..Default::default()
+    };
     info.timings.push(("read", t.elapsed().as_secs_f32()));
     cancelled(cancel)?;
 
-    // 2. Quick preview.
+    // 2. Quick preview (same geometry as the final render).
     send(Msg::Stage("Preparing a quick preview…".into(), None));
-    let (prgb, pw, ph) = x5::preview_source(&dng, &bytes, 2);
-    let pano = x5::stitch(&Source { rgb: &prgb, w: pw, h: ph }, 1.0, &geo, PREVIEW_W, cancel, &|_| {}).ok_or("Cancelled.")?;
+    let (prgb, pw, ph) = x5::preview_source(&dng, &bytes, layout.preview_bin());
+    let pano = x5::stitch(&Source { rgb: &prgb, w: pw, h: ph }, 1.0, &geo, layout, PREVIEW_W, cancel, &|_| {}).ok_or("Cancelled.")?;
     let jpeg = output_jpeg(&pano, PREVIEW_W, PREVIEW_W / 2, 90, &dng, &info)?;
     send(Msg::Preview(Developed { rgb: pano, w: PREVIEW_W, h: PREVIEW_W / 2, jpeg, full: false, info: info.clone() }));
     drop(bytes);
@@ -205,16 +218,16 @@ fn run(path: &Path, engine: &Engine, profile: &Profile, width: usize, cancel: &A
     send(Msg::Stage("Reading the developed image…".into(), None));
     let (rgb16, w, h) = read_tiff16(&tiff)?;
     let _ = std::fs::remove_file(&tiff);
-    if (w, h) != (x5::RAW_W, x5::RAW_H) {
-        return Err(format!("RawTherapee produced {w} × {h} instead of {} × {}. Check the profile's RAW border setting.", x5::RAW_W, x5::RAW_H));
+    if (w, h) != layout.sensor {
+        return Err(format!("RawTherapee produced {w} × {h} instead of the {} sensor's {} × {}. Check the profile's RAW border setting.", layout.short, layout.sensor.0, layout.sensor.1));
     }
     cancelled(cancel)?;
 
     // 4. Stitch at full resolution.
     let t = Instant::now();
     send(Msg::Stage("Stitching the two lenses…".into(), Some(0.0)));
-    let out_w = width.clamp(512, x5::RAW_W) / 2 * 2;
-    let pano = x5::stitch(&Source { rgb: &rgb16, w, h }, 257.0, &geo, out_w, cancel, &|f| send(Msg::Stage("Stitching the two lenses…".into(), Some(f)))).ok_or("Cancelled.")?;
+    let out_w = opts.width.unwrap_or(layout.out_w).clamp(512, layout.out_w) / 2 * 2;
+    let pano = x5::stitch(&Source { rgb: &rgb16, w, h }, 257.0, &geo, layout, out_w, cancel, &|f| send(Msg::Stage("Stitching the two lenses…".into(), Some(f)))).ok_or("Cancelled.")?;
     drop(rgb16);
     info.timings.push(("stitch", t.elapsed().as_secs_f32()));
     cancelled(cancel)?;
@@ -359,8 +372,14 @@ pub fn read_tiff16(p: &Path) -> Result<(Vec<u16>, usize, usize), String> {
     if w == 0 || h == 0 || spp != 3 || comp != 1 || planar != 1 || bits.iter().any(|&b| b != 16) || offs.len() != counts.len() || offs.is_empty() {
         return Err(bad());
     }
+    // Plausible size before allocating (the largest supported sensor is 11904 × 6080), every
+    // strip inside the file and even-sized.
+    let file_len = f.metadata().map_err(|e| e.to_string())?.len();
+    if w > 16384 || h > 16384 {
+        return Err(format!("The developed image is implausibly large ({w} × {h})."));
+    }
     let total = w * h * 3;
-    if counts.iter().sum::<u64>() != (total * 2) as u64 {
+    if counts.iter().sum::<u64>() != (total * 2) as u64 || offs.iter().zip(&counts).any(|(&o, &c)| c % 2 != 0 || o.saturating_add(c) > file_len) {
         return Err(bad());
     }
     let mut out = vec![0u16; total];

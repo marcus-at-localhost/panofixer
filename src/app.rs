@@ -40,6 +40,8 @@ struct Settings {
     aspect: Aspect,
     export_quality: u8,
     export_dir: Option<PathBuf>,
+    /// X5 RAW stitch geometry (ONE X2 files always use the shared one).
+    x5_stitch: x5::StitchChoice,
 }
 
 impl Default for Settings {
@@ -56,6 +58,7 @@ impl Default for Settings {
             aspect: Aspect::Free,
             export_quality: 92,
             export_dir: None,
+            x5_stitch: x5::StitchChoice::Classic,
         }
     }
 }
@@ -144,7 +147,7 @@ const LENSES: [Lens; 4] = [
     Lens { name: "Dewarp", icon: ic::FRAME_CORNERS, tip: "Straight lines, like a normal camera (1) · 90°, distortion 0", fov: 90.0, dist: 0.0, pitch: None },
     Lens { name: "Wide", icon: ic::ARROWS_OUT_LINE_HORIZONTAL, tip: "Wide angle with gentle curve (2) · 110°, distortion 0.40", fov: 110.0, dist: 0.4, pitch: None },
     Lens { name: "Fisheye", icon: ic::APERTURE, tip: "Very wide, strongly curved (3) · 130°, distortion 0.80", fov: 130.0, dist: 0.8, pitch: None },
-    // Same as Insta360 Studio's tiny planet: 150° field of view, distortion 0.95, looking straight down –
+    // Classic tiny planet: 150° field of view, distortion 0.95, looking straight down –
     // a small planet with the sky wrapped around it. Scroll to grow or shrink the planet.
     Lens { name: "Tiny planet", icon: ic::PLANET, tip: "Small planet with the sky around it (4) · 150°, distortion 0.95, looking straight down", fov: 150.0, dist: 0.95, pitch: Some(-89.9) },
 ];
@@ -396,7 +399,7 @@ fn is_jpeg(p: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// JPEG panoramas and Insta360 X5 RAW files.
+/// JPEG panoramas and Insta360 ONE X2 / X5 RAW files.
 fn is_supported(p: &Path) -> bool {
     is_jpeg(p) || rawjob::is_dng(p)
 }
@@ -790,7 +793,7 @@ impl App {
         })
     }
 
-    /// Name of the current look and what the distortion value does, like Insta360 Studio's lens model:
+    /// Name of the current look and what the distortion value does, following the common 360° lens model:
     /// 0 straight lines, up to 1 more and more curved, 1 = stereographic (tiny planet when looking down),
     /// above 1 the camera leaves the sphere and the whole ball floats in the frame.
     fn lens_look(&self) -> (&'static str, &'static str) {
@@ -899,9 +902,9 @@ impl App {
             Action::Open(p) => self.start_load(ctx, p),
             Action::OpenDialog => {
                 let mut dlg = rfd::FileDialog::new()
-                    .add_filter("Panoramas (JPEG, Insta360 X5 DNG)", &["jpg", "jpeg", "JPG", "JPEG", "dng", "DNG"])
+                    .add_filter("Panoramas (JPEG, Insta360 DNG)", &["jpg", "jpeg", "JPG", "JPEG", "dng", "DNG"])
                     .add_filter("JPEG images", &["jpg", "jpeg", "JPG", "JPEG"])
-                    .add_filter("Insta360 X5 RAW (DNG)", &["dng", "DNG"]);
+                    .add_filter("Insta360 ONE X2 / X5 RAW (DNG)", &["dng", "DNG"]);
                 let dir = self
                     .doc
                     .as_ref()
@@ -1426,7 +1429,7 @@ impl App {
                 }
                 hint(ui, ic::KEYBOARD, "1–4 lens · F flat · G guides · PgUp/PgDn browse");
             } else {
-                hint(ui, ic::INFO, "Open or drop a 360° JPEG or an Insta360 X5 DNG to start");
+                hint(ui, ic::INFO, "Open or drop a 360° JPEG or an Insta360 ONE X2 / X5 DNG to start");
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(8.0);
@@ -2483,7 +2486,7 @@ impl App {
                     ui,
                     &mut self.grade.look_on,
                     "Look (LUT)",
-                    "A color look from a .cube file (3D LUT, e.g. from DaVinci Resolve, Premiere or Photoshop), applied after                      Enhance and Adjust. Values are treated as sRGB. Untick to bypass.",
+                    "A color look from a .cube file (3D LUT from a video or photo editor), applied after                      Enhance and Adjust. Values are treated as sRGB. Untick to bypass.",
                     can,
                 ) {
                     self.grade.look = None;
@@ -2927,7 +2930,7 @@ impl App {
         ui.add_space(4.0);
         ui.label(RichText::new("Open a 360° panorama").size(22.0).strong().color(TEXT));
         ui.label(
-            RichText::new("Drop a JPEG or an Insta360 X5 DNG here, or choose one. View it in 360°, fix its 360° tags, recenter and level it.")
+            RichText::new("Drop a JPEG or an Insta360 ONE X2 / X5 DNG here, or choose one. View it in 360°, fix its 360° tags, recenter and level it.")
                 .size(13.5)
                 .color(WEAK),
         );
@@ -3428,7 +3431,7 @@ fn gpano_editor(ui: &mut Ui, g: &mut GPano) {
         opt(
             ui,
             "Compass heading",
-            "PoseHeadingDegrees – compass direction of the image center. Some sites (Facebook) also use it as the starting direction.",
+            "PoseHeadingDegrees – compass direction of the image center. Some sites also use it as the starting direction.",
             &mut g.pose_heading,
             0.0..=359.9,
         );
@@ -3704,7 +3707,7 @@ impl App {
                     self.zoom(1.1);
                     let shrinks = self.dist > d0 && self.fov == f0;
                     self.apply_lens(3);
-                    // Named looks and the crystal ball (black around the whole sphere, as in Insta360 Studio).
+                    // Named looks and the crystal ball (black around the whole sphere).
                     let named_planet = self.lens_look().0 == "Tiny planet";
                     self.pitch = -self.pitch;
                     let named_hole = self.lens_look().0 == "Rabbit hole";
@@ -3758,7 +3761,7 @@ impl App {
                             }
                             // Like Insta360: a small planet, sky all around it up to the frame edges.
                             let planet_r = (0..320).find(|k| !ground(320, 320 - k)).unwrap_or(320);
-                            // Lens model prediction (matches Insta360 Studio's proportions, see render tests).
+                            // Lens model prediction (matches the reference proportions, see render tests).
                             let expected = render::planet_horizon_ratio(150.0, 0.95) * 320.0;
                             if (planet_r as f32 - expected).abs() > 12.0 {
                                 return Err(format!("planet radius {planet_r} px of 320, expected {expected:.0}"));
@@ -3988,7 +3991,7 @@ impl App {
                     a.record("color lut", res.is_ok(), res.unwrap_or_else(|e| e));
                     self.reset_edits();
                     self.clear_history();
-                    // Optional: a real X5 DNG with the configured RAW engine.
+                    // Optional: a real ONE X2 or X5 DNG with the configured RAW engine.
                     match std::env::var_os("PANO360_SELFTEST_DNG").map(PathBuf::from).filter(|p| p.is_file()) {
                         Some(p) => {
                             a.raw = Some((p, String::new(), false));
@@ -4016,7 +4019,8 @@ impl App {
                     r.2 |= preview && self.develop.is_some();
                 }
                 if self.develop.is_none() {
-                    let ok = self.doc.as_ref().map(|d| d.raw.as_ref().map(|r| r.full).unwrap_or(false) && d.w == x5::RAW_W as u32).unwrap_or(false);
+                    let want = a.raw.as_ref().and_then(|r| x5::quick_check(&r.0).ok()).map(|l| l.out_w as u32);
+                    let ok = self.doc.as_ref().map(|d| d.raw.as_ref().map(|r| r.full).unwrap_or(false) && Some(d.w) == want).unwrap_or(false);
                     if !ok {
                         a.record("raw dng", false, format!("no developed panorama: {}", self.load_error.clone().unwrap_or_default()));
                         a.finished = true;
@@ -4036,14 +4040,16 @@ impl App {
                             let bytes = std::fs::read(&out).map_err(|e| e.to_string())?;
                             let j = Jpeg::parse(&bytes)?;
                             let img = image::load_from_memory(&bytes).map_err(|e| e.to_string())?;
-                            if (img.width(), img.height()) != (x5::RAW_W as u32, x5::RAW_H as u32) {
-                                return Err(format!("saved {} × {}", img.width(), img.height()));
+                            let layout = x5::quick_check(&dng)?;
+                            if (img.width(), img.height()) != (layout.out_w as u32, layout.out_w as u32 / 2) {
+                                return Err(format!("saved {} × {} instead of {} × {}", img.width(), img.height(), layout.out_w, layout.out_w / 2));
                             }
                             let g = gpano::read(j.xmp().as_deref());
                             if !GPano::repaired(&g, img.width(), img.height()).is_full_sphere() || g.projection.as_deref() != Some("equirectangular") {
                                 return Err("saved file lacks full-sphere 360° tags".into());
                             }
-                            let exif_ok = j.head.iter().any(|s| s.marker == 0xE1 && s.data.starts_with(b"Exif") && s.data.windows(11).any(|w| w == b"Insta360 X5"));
+                            let model = layout.camera.as_bytes();
+                            let exif_ok = j.head.iter().any(|s| s.marker == 0xE1 && s.data.starts_with(b"Exif") && s.data.windows(model.len()).any(|w| w == model));
                             if !exif_ok {
                                 return Err("saved file lacks the camera EXIF".into());
                             }

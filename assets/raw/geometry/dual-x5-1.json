@@ -1,0 +1,15 @@
+{
+ "id": "dual-x5-1",
+ "description": "Shared dual-fisheye model, pooled fit on 11 X5 frames (every second sorted frame of every sixth eligible input). Experimental; regresses on scene 087.",
+ "model": "Insta360 X5",
+ "sensor": [11904, 5952],
+ "canvas": [10752, 5376],
+ "radial_base": 0.65,
+ "radial_step": 0.0005,
+ "angle_steps": 1440,
+ "blend_slope": 18.0,
+ "harmonics": [
+  [340.64465689150427, 0.3511251730974232, 4.984420765737239],
+  [-0.07312882775617006, -0.05921478353820434, -0.1406785993025145]
+ ]
+}

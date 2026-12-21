@@ -31,10 +31,10 @@ editing and saving. There is no external original to measure: every value comes 
 | Dewarp preset (key 1) | 90°, distortion 0 | `LENSES` |
 | Wide preset (key 2) | 110°, distortion 0.4 | `LENSES` (estimated look) |
 | Fisheye preset (key 3) | 130°, distortion 0.8 | `LENSES` (estimated look) |
-| Tiny planet preset (key 4) | 150°, distortion 0.95, tilt −89.9° (planet radius ≈ 0.28 of the half width) | `LENSES` (values from an Insta360 Studio screenshot) |
+| Tiny planet preset (key 4) | 150°, distortion 0.95, tilt −89.9° (planet radius ≈ 0.28 of the half width) | `LENSES` (values from a reference screenshot) |
 | Zoom out | field of view up to 120°, then distortion +1.2 per e-fold of zoom | `App::zoom` |
 | Zoom in | distortion above 1 back to 1, then a field of view above 120° back to 120° (planet grows), then distortion, then field of view | `App::zoom` |
-| Insta360 Studio comparison | 150°/0.95 → planet horizon at 0.282 of the half width (screenshot ≈0.29); 150°/1.04 → ball outline at 0.937 (screenshot 0.938) | `render::planet_horizon_ratio`, `render::ball_outline_ratio`, test `lens_model_matches_insta360_studio` |
+| Reference comparison | 150°/0.95 → planet horizon at 0.282 of the half width (screenshot ≈0.29); 150°/1.04 → ball outline at 0.937 (screenshot 0.938) | `render::planet_horizon_ratio`, `render::ball_outline_ratio`, test `lens_model_matches_reference_proportions` |
 | Look names | distortion < 0.05 Dewarp, < 0.6 Wide, < 0.9 Fisheye, ≤ 1 Tiny planet (tilt < −60°) / Rabbit hole (> 60°) / Stereographic, > 1 Crystal ball | `App::lens_look` |
 | Outside the sphere | black | `render::BACKGROUND` |
 | Detail level | per pixel from the angle between neighbouring rays, two pyramid levels blended | `Pano::render_perspective` |
@@ -77,18 +77,21 @@ editing and saving. There is no external original to measure: every value comes 
 
 Full description: docs/GRADING.md.
 
-## RAW photos (Insta360 X5 DNG)
+## RAW photos (Insta360 ONE X2 / X5 DNG)
 
 | Value | Number | Source |
 | --- | --- | --- |
-| Accepted RAW | Insta360 X5, 11904 × 5952, 16-bit uncompressed, CFA `[1,2,0,1]` | `x5::quick_check` |
+| Accepted RAW | TIFF Model + sensor size: ONE X2 3040 × 6080 (lenses top / bottom), X5 11904 × 5952 (left / right); 16-bit uncompressed, orientation 1 | `x5::identify`, `x5::quick_check` |
+| Refused | everything else, e.g. ONE X2 3040 × 3040, X5 5888 × 2944 (message names model and size) | `x5::identify` |
+| CFA, black, white | read from tags (ONE X2 GRBG, 1026/1025/1025/1026, 16383; X5 GBRG, 4096, 65472) | `Dng::parse` |
 | Engine | RawTherapee 5.13 (pinned, SHA-256 checked), optional | `assets/raw/engines.json` |
-| Look | Natural (`x5-natural.pp3`, profile set `x5-rt-1`), no sliders | `rawjob::PROFILES` |
-| Quick preview | 2048 px wide from 2 × 2 binned sensor data | `rawjob::PREVIEW_W`, `x5::preview_source` |
-| Full output | 11904 × 5952, JPEG quality 95, 4:4:4, GPano full sphere | `rawjob::OUTPUT_QUALITY`, `rawjob::output_jpeg` |
-| Stitch model | `x5-72mp-1`, seam blend `clip(0.5 + 12·z)` | `x5::STITCH_MODEL`, `x5::stitch` |
-| Leveling | gravity records in the DNG trailer (median) | `x5::Geometry::from_trailer` |
-| Time (test PC) | develop 16–27 s, stitch 1.4 s, encode 3.2 s | measured, `--develop` |
+| Look | Natural (`x5-natural.pp3`, profile set `x5-rt-1`) for both cameras, no sliders | `rawjob::PROFILES` |
+| Quick preview | 2048 px wide; ONE X2 unbinned, X5 2 × 2 binned sensor quads; same geometry as the final render | `rawjob::PREVIEW_W`, `x5::preview_source`, `Layout::preview_bin` |
+| Full output | ONE X2 6080 × 3040, X5 11904 × 5952, JPEG quality 95, 4:4:4, GPano full sphere | `Layout::out_w`, `rawjob::OUTPUT_QUALITY`, `rawjob::output_jpeg` |
+| Stitch geometry | ONE X2 `dual-x2-1`; X5 `x5-72mp-1` (default) or `dual-x5-1` (Settings → X5 stitching, experimental) | `x5::Geometry::for_capture` |
+| Seam blend | classic `clip(0.5 + 12·z)`, shared `clip(0.5 + 18·z)` | `x5::CLASSIC_SLOPE`, `assets/raw/geometry/*.json` |
+| Leveling | X5: gravity records in the DNG trailer (median); ONE X2: none, as shot | `x5::Geometry::for_capture` |
+| Time (test PC) | ONE X2: develop 3–4 s, stitch 0.6–0.7 s, encode 0.6–0.8 s; X5: develop 12–16 s, stitch 1.3–2.7 s, encode 1.3–2.4 s | measured, `--develop` |
 | Default file name | `<name>-Natural.jpg` next to the DNG | `App::save_as` |
 
 Full description: docs/RAW.md.

@@ -1,6 +1,6 @@
 //! Street View marker: after a successful upload, the photo ID, the Google Maps link and the
 //! publish time are written into the photo's XMP packet (own namespace, next to the GPano tags).
-//! EXIF has no field for an external photo ID, so XMP is the place tools like ExifTool show it.
+//! EXIF has no field for an external photo ID, so XMP is the place metadata viewers show it.
 //! The marker travels with the file (rename, move, other PC) and tells Pano360 the photo is
 //! already on Street View.
 

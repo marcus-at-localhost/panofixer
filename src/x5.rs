@@ -1,73 +1,169 @@
-//! Insta360 X5 72 MP DNG support: reading the file, the camera geometry and stitching the two
-//! fisheye views into a 2:1 equirectangular panorama.
+//! Insta360 dual-fisheye DNG support (ONE X2 and X5): identifying the camera and sensor layout,
+//! reading the file, the lens geometry and stitching the two fisheye views into a 2:1
+//! equirectangular panorama.
 //!
-//! This is a native port of the `x5.py` prototype (stitch model "x5-72mp-1"): lens centers come
-//! from the calibration string in the file's trailer, the horizon is leveled from the gravity
-//! samples recorded by the camera, and a fixed lens model estimated on two captures maps each
-//! viewing direction to the sensor. The two views are blended along a fixed band around the
-//! boundary. It is not Insta360's stitcher: there is no scene-dependent alignment, so nearby
-//! objects can show double edges at the seam.
+//! Two geometries exist:
+//!
+//! * `x5-72mp-1` ("Classic", X5 only): the native port of the `x5.py` prototype. Lens centers come
+//!   from the extended calibration record, and a fixed lens model estimated on two captures maps
+//!   each viewing direction to the sensor.
+//! * `dual-x2-1` / `dual-x5-1` ("Shared", experimental for the X5): one projection for both
+//!   cameras, driven by the compact calibration record in the file (radial scale, lens center and
+//!   roll per lens) plus a pooled per-model correction fitted on overlap matches
+//!   (`assets/raw/geometry/*.json`, port of `dual_render.py`).
+//!
+//! The X5 horizon is leveled from the gravity samples the camera records; ONE X2 files keep the
+//! camera's own orientation (their gravity axes are not verified). Neither geometry is the camera
+//! maker's stitcher: there is no scene-dependent alignment, so nearby objects can show double
+//! edges at the seam.
 
 use crate::exif::PhotoInfo;
 use crate::render::Mat3;
 use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-/// Sensor frame of the supported 72 MP mode (both lenses side by side).
-pub const RAW_W: usize = 11904;
-pub const RAW_H: usize = 5952;
-/// Identifies the geometry and blending below; part of the provenance written into results.
-pub const STITCH_MODEL: &str = "x5-72mp-1";
-/// Calibration coordinates in the file refer to a 10752-pixel-wide frame.
-const CALIB_W: f64 = 10752.0;
-/// Radius unit of the lens model: a quarter of the frame width.
-const LENS_R: f32 = (RAW_W / 4) as f32;
+/// Bytes at the end of the file that hold the calibration and motion records.
+pub const TRAILER: usize = 160_000;
+
+// ---- Cameras and sensor layouts ---------------------------------------------------------------------
+
+/// A validated camera and sensor layout.
+#[derive(Debug, PartialEq)]
+pub struct Layout {
+    /// TIFF Model, exactly as written by the camera.
+    pub camera: &'static str,
+    /// Short name for messages ("ONE X2").
+    pub short: &'static str,
+    /// Sensor frame (width, height) in pixels.
+    pub sensor: (usize, usize),
+    /// Lenses top / bottom (ONE X2) instead of left / right (X5).
+    pub stacked: bool,
+    /// Width of the full panorama (height is half).
+    pub out_w: usize,
+    /// Calibration canvas named in the compact record.
+    canvas: (u32, u32),
+    /// Expected lens roll in the compact record, degrees.
+    roll: [f64; 2],
+    /// Shared geometry profile (JSON).
+    shared: &'static str,
+}
+
+pub static ONE_X2: Layout = Layout {
+    camera: "Insta360 ONE X2",
+    short: "ONE X2",
+    sensor: (3040, 6080),
+    stacked: true,
+    out_w: 6080,
+    canvas: (3040, 6080),
+    roll: [180.0, 0.0],
+    shared: include_str!("../assets/raw/geometry/dual-x2-1.json"),
+};
+
+pub static X5: Layout = Layout {
+    camera: "Insta360 X5",
+    short: "X5",
+    sensor: (11904, 5952),
+    stacked: false,
+    out_w: 11904,
+    canvas: (10752, 5376),
+    roll: [90.0, 90.0],
+    shared: include_str!("../assets/raw/geometry/dual-x5-1.json"),
+};
+
+pub static LAYOUTS: [&Layout; 2] = [&ONE_X2, &X5];
+
+fn supported_list() -> String {
+    LAYOUTS.iter().map(|l| format!("{} {} × {}", l.camera, l.sensor.0, l.sensor.1)).collect::<Vec<_>>().join(" and ")
+}
+
+/// Decide from the TIFF Model and the actual sensor size (never from names or aspect ratio).
+pub fn identify(model: &str, w: usize, h: usize) -> Result<&'static Layout, String> {
+    let model = model.trim();
+    if let Some(l) = LAYOUTS.iter().find(|l| l.camera == model && l.sensor == (w, h)) {
+        return Ok(l);
+    }
+    let what = if model.is_empty() { "an unknown camera".to_string() } else { format!("\"{model}\"") };
+    let hint = if LAYOUTS.iter().any(|l| l.camera == model) {
+        "This photo mode has not been validated. Shoot 360° photos in the camera's full-resolution RAW mode, or open a stitched 360° JPEG of the photo instead."
+    } else {
+        "Open a stitched 360° JPEG of this photo instead."
+    };
+    Err(format!("Pano360 can't stitch this DNG: it is from {what} at {w} × {h}. Supported are {}. {hint}", supported_list()))
+}
+
+impl Layout {
+    /// Pixel rectangle (x, y, w, h) on the sensor that belongs to lens `i`.
+    pub fn lens_rect(&self, i: usize) -> (f32, f32, f32, f32) {
+        let (w, h) = (self.sensor.0 as f32, self.sensor.1 as f32);
+        if self.stacked { (0.0, i as f32 * h / 2.0, w, h / 2.0) } else { (i as f32 * w / 2.0, 0.0, w / 2.0, h) }
+    }
+    /// Side length of one lens's square on the sensor.
+    fn lens_side(&self) -> f64 {
+        if self.stacked { self.sensor.0 as f64 } else { self.sensor.0 as f64 / 2.0 }
+    }
+    /// Binning for the quick preview: about 1500 pixels per lens.
+    pub fn preview_bin(&self) -> usize {
+        (self.lens_side() as usize / 2976).max(1)
+    }
+}
+
+// ---- DNG header ---------------------------------------------------------------------------------------
 
 /// What the DNG header says about the raw data.
 pub struct Dng {
+    pub layout: &'static Layout,
     pub width: usize,
     pub height: usize,
     /// Byte offset of the uncompressed 16-bit little-endian mosaic.
     raw_offset: usize,
     /// CFA colors of the 2 × 2 repeat (0 = red, 1 = green, 2 = blue), row by row.
     cfa: [u8; 4],
-    pub black: f32,
+    /// Black level per 2 × 2 position (BlackLevel with BlackLevelRepeatDim 2 × 2, or one value).
+    pub black: [f32; 4],
+    pub white: f32,
     /// As-shot neutral (camera RGB of a white object).
     pub as_shot: [f32; 3],
+    /// ColorMatrix1 (XYZ → camera), row by row.
+    color_matrix: Option<[[f64; 3]; 3]>,
     pub make: String,
     pub model: String,
     /// Capture time and GPS (from the DNG's EXIF and GPS directories).
     pub info: PhotoInfo,
 }
 
+/// Little-endian TIFF bytes; `d` holds the file from offset `base` on (a window of it for the
+/// quick check). Every read is bounds-checked.
 struct Tiff<'a> {
     d: &'a [u8],
+    base: usize,
 }
 
 impl Tiff<'_> {
+    fn get(&self, o: usize, n: usize) -> Option<&[u8]> {
+        let s = o.checked_sub(self.base)?;
+        self.d.get(s..s.checked_add(n)?)
+    }
     fn u16(&self, o: usize) -> Option<u16> {
-        self.d.get(o..o + 2).map(|b| u16::from_le_bytes([b[0], b[1]]))
+        self.get(o, 2).map(|b| u16::from_le_bytes([b[0], b[1]]))
     }
     fn u32(&self, o: usize) -> Option<u32> {
-        self.d.get(o..o + 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+        self.get(o, 4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     }
     /// All values of an entry as numbers (SHORT, LONG, RATIONAL, SRATIONAL, BYTE, UNDEFINED).
     fn values(&self, typ: u16, count: u32, field: usize) -> Vec<f64> {
-        let size = match typ {
-            1 | 2 | 6 | 7 => 1,
-            3 | 8 => 2,
-            4 | 9 => 4,
-            5 | 10 => 8,
-            _ => return Vec::new(),
-        };
+        let size = type_size(typ);
+        if size == 0 {
+            return Vec::new();
+        }
         let n = count as usize;
         let at = if size * n <= 4 { field } else { self.u32(field).unwrap_or(u32::MAX) as usize };
         (0..n.min(1 << 16))
             .filter_map(|i| {
-                let o = at + i * size;
+                let o = at.checked_add(i * size)?;
                 Some(match typ {
-                    1 | 7 => *self.d.get(o)? as f64,
-                    6 => *self.d.get(o)? as i8 as f64,
+                    1 | 7 => *self.get(o, 1)?.first()? as f64,
+                    6 => *self.get(o, 1)?.first()? as i8 as f64,
                     3 => self.u16(o)? as f64,
                     8 => self.u16(o)? as i16 as f64,
                     4 => self.u32(o)? as f64,
@@ -88,88 +184,164 @@ impl Tiff<'_> {
     fn ascii(&self, count: u32, field: usize) -> String {
         let n = count as usize;
         let at = if n <= 4 { field } else { self.u32(field).unwrap_or(u32::MAX) as usize };
-        self.d.get(at..at + n).map(|b| b.iter().take_while(|&&c| c != 0).map(|&c| c as char).collect::<String>()).unwrap_or_default().trim().to_string()
+        self.get(at, n).map(|b| b.iter().take_while(|&&c| c != 0).map(|&c| c as char).collect::<String>()).unwrap_or_default().trim().to_string()
     }
 }
 
-impl Dng {
-    /// Read the header of an X5 DNG (whole file in memory).
-    pub fn parse(d: &[u8]) -> Result<Dng, String> {
-        if d.len() < 16 || &d[..4] != b"II*\0" {
-            return Err("This is not a DNG file from a supported camera (little-endian TIFF expected).".into());
-        }
-        let t = Tiff { d };
-        let ifd = t.u32(4).ok_or("Damaged DNG header")? as usize;
+fn type_size(typ: u16) -> usize {
+    match typ {
+        1 | 2 | 6 | 7 => 1,
+        3 | 8 => 2,
+        4 | 9 => 4,
+        5 | 10 => 8,
+        _ => 0,
+    }
+}
+
+/// The main-directory values Pano360 needs.
+#[derive(Default)]
+struct Header {
+    w: usize,
+    h: usize,
+    bits: Vec<f64>,
+    comp: u32,
+    spp: u32,
+    photometric: u32,
+    planar: u32,
+    orientation: u32,
+    sample_format: u32,
+    offsets: Vec<f64>,
+    counts: Vec<f64>,
+    cfa: Vec<f64>,
+    cfa_dim: Vec<f64>,
+    black: Vec<f64>,
+    black_dim: Vec<f64>,
+    white: Option<f64>,
+    as_shot: Vec<f64>,
+    color_matrix: Vec<f64>,
+    make: String,
+    model: String,
+    date: String,
+    dng: bool,
+}
+
+impl Header {
+    fn read(t: &Tiff, ifd: usize) -> Result<Header, String> {
         let n = t.u16(ifd).ok_or("Damaged DNG header")? as usize;
-        let (mut w, mut h, mut bits, mut comp, mut spp) = (0usize, 0usize, 0u32, 0u32, 0u32);
-        let (mut offsets, mut counts) = (Vec::new(), Vec::new());
-        let mut cfa = None;
-        let mut black = None;
-        let mut as_shot = None;
-        let (mut make, mut model) = (String::new(), String::new());
-        let mut dng_version = false;
+        let mut hd = Header { spp: 1, planar: 1, orientation: 1, sample_format: 1, ..Default::default() };
         for i in 0..n {
             let e = ifd + 2 + i * 12;
             let (Some(tag), Some(typ), Some(count)) = (t.u16(e), t.u16(e + 2), t.u32(e + 4)) else { break };
             let v = || t.values(typ, count, e + 8);
+            let first = || v().first().copied().unwrap_or(0.0);
             match tag {
-                256 => w = v().first().copied().unwrap_or(0.0) as usize,
-                257 => h = v().first().copied().unwrap_or(0.0) as usize,
-                258 => bits = v().first().copied().unwrap_or(0.0) as u32,
-                259 => comp = v().first().copied().unwrap_or(0.0) as u32,
-                277 => spp = v().first().copied().unwrap_or(0.0) as u32,
-                273 => offsets = v(),
-                279 => counts = v(),
-                271 => make = t.ascii(count, e + 8),
-                272 => model = t.ascii(count, e + 8),
-                33422 => {
-                    let c = v();
-                    if c.len() == 4 {
-                        cfa = Some([c[0] as u8, c[1] as u8, c[2] as u8, c[3] as u8]);
-                    }
-                }
-                50706 => dng_version = true,
-                50714 => black = v().first().copied(),
-                50728 => {
-                    let c = v();
-                    if c.len() == 3 {
-                        as_shot = Some([c[0] as f32, c[1] as f32, c[2] as f32]);
-                    }
-                }
+                256 => hd.w = first() as usize,
+                257 => hd.h = first() as usize,
+                258 => hd.bits = v(),
+                259 => hd.comp = first() as u32,
+                262 => hd.photometric = first() as u32,
+                271 => hd.make = t.ascii(count, e + 8),
+                272 => hd.model = t.ascii(count, e + 8),
+                273 => hd.offsets = v(),
+                274 => hd.orientation = first() as u32,
+                277 => hd.spp = first() as u32,
+                279 => hd.counts = v(),
+                284 => hd.planar = first() as u32,
+                306 => hd.date = t.ascii(count, e + 8),
+                339 => hd.sample_format = first() as u32,
+                33421 => hd.cfa_dim = v(),
+                33422 => hd.cfa = v(),
+                50706 => hd.dng = true,
+                50713 => hd.black_dim = v(),
+                50714 => hd.black = v(),
+                50717 => hd.white = v().first().copied(),
+                50721 => hd.color_matrix = v(),
+                50728 => hd.as_shot = v(),
                 _ => {}
             }
         }
-        if !dng_version {
+        Ok(hd)
+    }
+
+    /// Camera, layout and pixel format (everything except the presence of the pixel data).
+    fn check(&self) -> Result<&'static Layout, String> {
+        if !self.dng {
             return Err("The file has no DNG version tag.".into());
         }
-        if !model.contains("X5") {
-            return Err(format!("Only Insta360 X5 DNG files are supported (this one is from \"{make} {model}\")."));
+        let layout = identify(&self.model, self.w, self.h)?;
+        let unsupported = |what: &str| Err(format!("Unsupported {} DNG ({what}); expected one uncompressed 16-bit sensor mosaic.", layout.short));
+        if self.bits.len() != 1 || self.bits[0] != 16.0 || self.sample_format != 1 {
+            return unsupported("sample format");
         }
-        if (w, h) != (RAW_W, RAW_H) {
-            return Err(format!("Unsupported X5 photo size {w} × {h}: only the 72 MP mode ({RAW_W} × {RAW_H}) can be stitched."));
+        if self.comp != 1 || self.spp != 1 || self.planar != 1 || self.photometric != 32803 {
+            return unsupported("compression or photometric layout");
         }
-        if bits != 16 || comp != 1 || spp != 1 || offsets.len() != 1 || counts.first().copied() != Some((w * h * 2) as f64) {
-            return Err("Unsupported DNG layout (expected one uncompressed 16-bit mosaic).".into());
+        if self.orientation != 1 {
+            return unsupported(&format!("orientation {}", self.orientation));
         }
-        let raw_offset = offsets[0] as usize;
-        if raw_offset + w * h * 2 > d.len() {
+        if !self.cfa_dim.is_empty() && self.cfa_dim != [2.0, 2.0] {
+            return unsupported("color filter repeat");
+        }
+        let bytes = (self.w as u64) * (self.h as u64) * 2;
+        if self.offsets.len() != 1 || self.counts.len() != 1 || self.counts[0] != bytes as f64 {
+            return unsupported("strip layout");
+        }
+        Ok(layout)
+    }
+}
+
+impl Dng {
+    /// Read the header of a supported DNG (whole file in memory) and check the pixel data fits.
+    pub fn parse(d: &[u8]) -> Result<Dng, String> {
+        if d.len() < 16 || &d[..4] != b"II*\0" {
+            return Err("This is not a DNG file from a supported camera (little-endian TIFF expected).".into());
+        }
+        let t = Tiff { d, base: 0 };
+        let ifd = t.u32(4).ok_or("Damaged DNG header")? as usize;
+        let hd = Header::read(&t, ifd)?;
+        let layout = hd.check()?;
+        let (w, h) = (hd.w, hd.h);
+        let raw_offset = hd.offsets[0] as usize;
+        if raw_offset.checked_add(w * h * 2).map(|end| end > d.len()).unwrap_or(true) {
             return Err("The DNG file is truncated.".into());
         }
-        let cfa = cfa.ok_or("The DNG has no color filter pattern.")?;
-        if cfa.iter().any(|&c| c > 2) || !cfa.contains(&0) || !cfa.contains(&2) {
+        if hd.cfa.len() != 4 {
+            return Err("The DNG has no 2 × 2 color filter pattern.".into());
+        }
+        let cfa = [hd.cfa[0] as u8, hd.cfa[1] as u8, hd.cfa[2] as u8, hd.cfa[3] as u8];
+        let count = |c: u8| cfa.iter().filter(|&&v| v == c).count();
+        if cfa.iter().any(|&c| c > 2) || count(0) != 1 || count(2) != 1 {
             return Err("Unsupported color filter pattern.".into());
         }
-        Ok(Dng {
-            width: w,
-            height: h,
-            raw_offset,
-            cfa,
-            black: black.unwrap_or(0.0) as f32,
-            as_shot: as_shot.unwrap_or([1.0; 3]),
-            make,
-            model,
-            info: crate::exif::parse_tiff(d),
-        })
+        let black = if hd.black.len() == 4 && hd.black_dim == [2.0, 2.0] {
+            [hd.black[0] as f32, hd.black[1] as f32, hd.black[2] as f32, hd.black[3] as f32]
+        } else if hd.black.len() == 1 {
+            [hd.black[0] as f32; 4]
+        } else if hd.black.is_empty() {
+            [0.0; 4]
+        } else {
+            return Err("Unsupported black level layout.".into());
+        };
+        let white = hd.white.unwrap_or(65535.0) as f32;
+        let max_black = black.iter().copied().fold(0.0, f32::max);
+        if !black.iter().all(|b| b.is_finite() && *b >= 0.0) || !white.is_finite() || white <= max_black + 64.0 || white > 65535.0 {
+            return Err("Implausible black or white level in the DNG.".into());
+        }
+        let as_shot = if hd.as_shot.len() == 3 && hd.as_shot.iter().all(|v| v.is_finite() && *v > 0.0) {
+            [hd.as_shot[0] as f32, hd.as_shot[1] as f32, hd.as_shot[2] as f32]
+        } else {
+            [1.0; 3]
+        };
+        let color_matrix = (hd.color_matrix.len() == 9 && hd.color_matrix.iter().all(|v| v.is_finite()))
+            .then(|| [0, 1, 2].map(|r| [0, 1, 2].map(|c| hd.color_matrix[r * 3 + c])));
+        let mut info = crate::exif::parse_tiff(d);
+        // ONE X2 files have no EXIF directory; their capture time is the main directory's DateTime.
+        let date = hd.date.as_bytes();
+        if info.taken.is_none() && date.len() >= 19 && date[4] == b':' && date[7] == b':' && hd.date.is_ascii() {
+            let s = &hd.date;
+            info.taken = Some(format!("{}-{}-{}T{}", &s[0..4], &s[5..7], &s[8..10], &s[11..19]));
+        }
+        Ok(Dng { layout, width: w, height: h, raw_offset, cfa, black, white, as_shot, color_matrix, make: hd.make, model: hd.model, info })
     }
 
     #[inline]
@@ -179,111 +351,128 @@ impl Dng {
     }
 }
 
-/// Cheap check before anything is developed: reads only the TIFF header, the main directory and
-/// the trailer (a few hundred kB), not the sensor data.
-pub fn quick_check(path: &std::path::Path) -> Result<(), String> {
+/// Cheap check before anything is developed or downloaded: reads only the TIFF header, the main
+/// directory with the values it points to, and the trailer, never the sensor data. Returns the
+/// camera layout.
+pub fn quick_check(path: &std::path::Path) -> Result<&'static Layout, String> {
     use std::io::{Read, Seek, SeekFrom};
     let mut f = std::fs::File::open(path).map_err(|e| format!("Could not open the DNG: {e}"))?;
     let len = f.metadata().map_err(|e| e.to_string())?.len();
-    let mut head = [0u8; 8];
-    f.read_exact(&mut head).map_err(|_| "This file is too short to be a DNG.".to_string())?;
+    let mut read_at = |at: u64, n: u64| -> Result<Vec<u8>, String> {
+        if at.checked_add(n).map(|e| e > len).unwrap_or(true) || n > 4 << 20 {
+            return Err("Damaged DNG header.".into());
+        }
+        let mut b = vec![0u8; n as usize];
+        f.seek(SeekFrom::Start(at)).map_err(|e| e.to_string())?;
+        f.read_exact(&mut b).map_err(|_| "Damaged DNG header.".to_string())?;
+        Ok(b)
+    };
+    let head = read_at(0, 8).map_err(|_| "This file is too short to be a DNG.".to_string())?;
     if &head[..4] != b"II*\0" {
         return Err("This is not a DNG file from a supported camera.".into());
     }
     let ifd = u32::from_le_bytes([head[4], head[5], head[6], head[7]]) as u64;
-    // The main directory and the values it points to sit together in X5 files.
-    let mut buf = vec![0u8; (len.saturating_sub(ifd)).min(64 * 1024) as usize];
-    f.seek(SeekFrom::Start(ifd)).map_err(|e| e.to_string())?;
-    f.read_exact(&mut buf).map_err(|_| "Damaged DNG header.".to_string())?;
-    let n = u16::from_le_bytes([*buf.first().unwrap_or(&0), *buf.get(1).unwrap_or(&0)]) as usize;
-    let (mut w, mut h, mut model, mut dng) = (0u64, 0u64, String::new(), false);
-    for i in 0..n {
-        let e = 2 + i * 12;
-        let Some(b) = buf.get(e..e + 12) else { break };
-        let tag = u16::from_le_bytes([b[0], b[1]]);
-        let typ = u16::from_le_bytes([b[2], b[3]]);
-        let count = u32::from_le_bytes([b[4], b[5], b[6], b[7]]) as u64;
-        let val = if typ == 3 { u16::from_le_bytes([b[8], b[9]]) as u64 } else { u32::from_le_bytes([b[8], b[9], b[10], b[11]]) as u64 };
-        match tag {
-            256 => w = val,
-            257 => h = val,
-            50706 => dng = true,
-            272 if count > 4 && val >= ifd => {
-                let at = (val - ifd) as usize;
-                if let Some(s) = buf.get(at..at + count as usize) {
-                    model = s.iter().take_while(|&&c| c != 0).map(|&c| c as char).collect();
-                }
+    let n = u16::from_le_bytes(read_at(ifd, 2)?.try_into().unwrap_or([0, 0])) as u64;
+    let entries = read_at(ifd + 2, n * 12)?;
+    // One window covering the directory and every small value it points to (the camera writes
+    // them next to each other; big blobs like opcode lists are skipped).
+    let (mut lo, mut hi) = (ifd, ifd + 2 + n * 12);
+    for e in entries.chunks_exact(12) {
+        let bytes = type_size(u16::from_le_bytes([e[2], e[3]])) as u64 * u32::from_le_bytes([e[4], e[5], e[6], e[7]]) as u64;
+        if bytes > 4 && bytes <= 4096 {
+            let at = u32::from_le_bytes([e[8], e[9], e[10], e[11]]) as u64;
+            lo = lo.min(at);
+            hi = hi.max(at + bytes);
+        }
+    }
+    let window = read_at(lo, hi - lo)?;
+    let hd = Header::read(&Tiff { d: &window, base: lo as usize }, ifd as usize)?;
+    let layout = hd.check()?;
+    if hd.offsets[0] as u64 + hd.counts[0] as u64 > len {
+        return Err("The DNG file is truncated.".into());
+    }
+    let tail = len.min(TRAILER as u64);
+    let trailer = read_at(len - tail, tail)?;
+    Geometry::for_capture(layout, &trailer, StitchChoice::Classic)?;
+    Ok(layout)
+}
+
+// ---- Calibration records ------------------------------------------------------------------------------
+
+/// The compact calibration record: per lens radial scale, center x, center y, two angles of
+/// unknown meaning and roll (degrees), in calibration-canvas pixels.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Compact {
+    pub lens: [[f64; 6]; 2],
+}
+
+fn is_record_byte(c: u8) -> bool {
+    c.is_ascii_digit() || c == b'.' || c == b'-' || c == b'_'
+}
+
+/// Find and validate the compact record "2_<12 numbers>_<canvas w>_<canvas h>_" for `layout`.
+/// The record must start at a field boundary; extended X5 records (more fields before the
+/// canvas) never match.
+pub fn compact_record(trailer: &[u8], layout: &Layout) -> Option<Compact> {
+    let canvas = (layout.canvas.0.to_string(), layout.canvas.1.to_string());
+    let mut i = 0;
+    while i + 2 < trailer.len() {
+        if trailer[i] == b'2' && trailer[i + 1] == b'_' && (i == 0 || !is_record_byte(trailer[i - 1])) {
+            let end = trailer[i..].iter().position(|&c| !is_record_byte(c)).map(|p| i + p).unwrap_or(trailer.len());
+            if let Some(c) = parse_compact(&trailer[i..end], &canvas, layout) {
+                return Some(c);
             }
-            _ => {}
+            i = end;
         }
+        i += 1;
     }
-    if !dng {
-        return Err("The file has no DNG version tag.".into());
-    }
-    if !model.is_empty() && !model.contains("X5") {
-        return Err(format!("Only Insta360 X5 DNG files are supported (this one is from \"{model}\")."));
-    }
-    if (w, h) != (RAW_W as u64, RAW_H as u64) {
-        return Err(format!("Unsupported X5 photo size {w} × {h}: only the 72 MP mode ({RAW_W} × {RAW_H}) can be stitched."));
-    }
-    let tail = len.min(160_000);
-    let mut trailer = vec![0u8; tail as usize];
-    f.seek(SeekFrom::Start(len - tail)).map_err(|e| e.to_string())?;
-    f.read_exact(&mut trailer).map_err(|e| e.to_string())?;
-    calibration(&trailer).map(|_| ()).ok_or_else(|| "This X5 DNG has no lens calibration that Pano360 understands.".into())
+    None
 }
 
-// ---- Geometry -----------------------------------------------------------------------------------
-
-/// Where each lens looks and how its fisheye maps angles to the sensor.
-#[derive(Clone, Debug)]
-pub struct Geometry {
-    /// Optical centers in sensor pixels.
-    pub center: [[f32; 2]; 2],
-    /// World direction → lens coordinates (z = optical axis), including the leveling.
-    pub rot: [Mat3; 2],
-    /// Fisheye model: angle θ = r·(k1 + r²·(k2 + r²·k3)) for normalized radius r (0…1).
-    pub poly: [[f32; 3]; 2],
-    /// The horizon was leveled from the camera's gravity samples.
-    pub leveled: bool,
-}
-
-fn rotvec(v: [f64; 3]) -> [[f64; 3]; 3] {
-    let th = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    if th < 1e-12 {
-        return [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+fn parse_compact(rec: &[u8], canvas: &(String, String), layout: &Layout) -> Option<Compact> {
+    let text = std::str::from_utf8(rec).ok()?;
+    let tok: Vec<&str> = text.split('_').collect();
+    // "2", twelve numbers, canvas width and height, then the separator before the next field.
+    if tok.len() < 16 || tok[0] != "2" || tok[13] != canvas.0 || tok[14] != canvas.1 {
+        return None;
     }
-    let (x, y, z) = (v[0] / th, v[1] / th, v[2] / th);
-    let (s, c) = th.sin_cos();
-    let k = 1.0 - c;
-    [
-        [c + x * x * k, x * y * k - z * s, x * z * k + y * s],
-        [y * x * k + z * s, c + y * y * k, y * z * k - x * s],
-        [z * x * k - y * s, z * y * k + x * s, c + z * z * k],
-    ]
+    let mut v = [0.0f64; 12];
+    for (k, t) in tok[1..13].iter().enumerate() {
+        v[k] = t.parse().ok().filter(|x: &f64| x.is_finite())?;
+    }
+    let c = Compact { lens: [[v[0], v[1], v[2], v[3], v[4], v[5]], [v[6], v[7], v[8], v[9], v[10], v[11]]] };
+    validate_compact(&c, layout).then_some(c)
 }
 
-fn mul64(a: &[[f64; 3]; 3], b: &[[f64; 3]; 3]) -> [[f64; 3]; 3] {
-    let mut r = [[0.0; 3]; 3];
-    for i in 0..3 {
-        for j in 0..3 {
-            r[i][j] = (0..3).map(|k| a[i][k] * b[k][j]).sum();
+/// Plausibility: radius about half a lens square, each center inside its own lens half near the
+/// middle, small angles and the expected roll.
+fn validate_compact(c: &Compact, layout: &Layout) -> bool {
+    let k = layout.sensor.0 as f64 / layout.canvas.0 as f64;
+    let side = layout.lens_side();
+    (0..2).all(|i| {
+        let l = &c.lens[i];
+        let (x, y, w, h) = layout.lens_rect(i);
+        let (cx, cy) = (x as f64 + w as f64 / 2.0, y as f64 + h as f64 / 2.0);
+        let r = l[0] * k / side;
+        let off = ((l[1] * k - cx).powi(2) + (l[2] * k - cy).powi(2)).sqrt() / side;
+        let mut droll = (l[5] - layout.roll[i]).rem_euclid(360.0);
+        if droll > 180.0 {
+            droll = 360.0 - droll;
         }
-    }
-    r
+        (0.40..=0.60).contains(&r) && off < 0.1 && l[3].abs() < 10.0 && l[4].abs() < 10.0 && droll < 10.0
+    })
 }
 
-fn to32(m: &[[f64; 3]; 3]) -> Mat3 {
-    m.map(|r| r.map(|v| v as f32))
-}
-
-/// Lens centers from the calibration string ("2_…_10752_5376_113_…") in the file's trailer.
+/// Lens centers from the extended X5 record ("2_…_10752_5376_113_…") in the file's trailer.
 fn calibration(trailer: &[u8]) -> Option<[[f64; 2]; 2]> {
     let re = regex::bytes::Regex::new(r"(?-u)2_\d{4}\.\d+_[.\d_-]+_10752_5376_113_\d{4}\.[.\d_-]+").ok()?;
     let m = re.find(trailer)?;
     let f: Vec<&[u8]> = m.as_bytes().split(|&c| c == b'_').collect();
-    let num = |i: usize| -> Option<f64> { std::str::from_utf8(f.get(i)?).ok()?.parse().ok() };
-    Some([[num(2)?, num(3)?], [num(18)?, num(19)?]])
+    let num = |i: usize| -> Option<f64> { std::str::from_utf8(f.get(i)?).ok()?.parse().ok().filter(|v: &f64| v.is_finite()) };
+    let c = [[num(2)?, num(3)?], [num(18)?, num(19)?]];
+    // Each center inside its own half of the 10752-wide canvas, near the middle.
+    let ok = (0..2).all(|i| (c[i][0] - (2 * i + 1) as f64 * 2688.0).abs() < 540.0 && (c[i][1] - 2688.0).abs() < 540.0);
+    ok.then_some(c)
 }
 
 /// Rotation that levels the horizon, from the camera's gravity samples (record type 3:
@@ -331,29 +520,272 @@ fn median(v: &mut [f64]) -> f64 {
     if n % 2 == 1 { v[n / 2] } else { (v[n / 2 - 1] + v[n / 2]) / 2.0 }
 }
 
-impl Geometry {
-    /// Geometry of one capture from the last 160 kB of its DNG.
-    pub fn from_trailer(trailer: &[u8]) -> Result<Geometry, String> {
-        let c = calibration(trailer).ok_or("This X5 DNG has no lens calibration that Pano360 understands.")?;
-        let level = gravity_level(trailer);
-        let l = level.unwrap_or([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
-        // Fixed inter-lens transform and fisheye models estimated on two captures (x5.py).
-        let back = mul64(&rotvec([-0.0024, 0.0027, 0.0078]), &[[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]]);
-        let shift = [[0.0006f64, -0.0003], [-0.0019, -0.0003]];
-        let scale = RAW_W as f64 / CALIB_W;
-        let center = [0, 1].map(|i| {
-            [(c[i][0] * scale + LENS_R as f64 * shift[i][0]) as f32, (c[i][1] * scale + LENS_R as f64 * shift[i][1]) as f32]
-        });
-        Ok(Geometry {
-            center,
-            rot: [to32(&l), to32(&mul64(&back, &l))],
-            poly: [[2.11, -0.45, 0.29], [2.104, -0.42, 0.25]],
-            leveled: level.is_some(),
-        })
+const IDENTITY: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+
+fn rotvec(v: [f64; 3]) -> [[f64; 3]; 3] {
+    let th = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
+    if th < 1e-12 {
+        return IDENTITY;
+    }
+    let (x, y, z) = (v[0] / th, v[1] / th, v[2] / th);
+    let (s, c) = th.sin_cos();
+    let k = 1.0 - c;
+    [
+        [c + x * x * k, x * y * k - z * s, x * z * k + y * s],
+        [y * x * k + z * s, c + y * y * k, y * z * k - x * s],
+        [z * x * k - y * s, z * y * k + x * s, c + z * z * k],
+    ]
+}
+
+fn mul64(a: &[[f64; 3]; 3], b: &[[f64; 3]; 3]) -> [[f64; 3]; 3] {
+    let mut r = [[0.0; 3]; 3];
+    for i in 0..3 {
+        for j in 0..3 {
+            r[i][j] = (0..3).map(|k| a[i][k] * b[k][j]).sum();
+        }
+    }
+    r
+}
+
+fn to32(m: &[[f64; 3]; 3]) -> Mat3 {
+    m.map(|r| r.map(|v| v as f32))
+}
+
+// ---- Geometry -------------------------------------------------------------------------------------------
+
+/// Which X5 geometry to use. ONE X2 files always use the shared one.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum StitchChoice {
+    /// `x5-72mp-1`, the tested default.
+    #[default]
+    Classic,
+    /// `dual-x5-1`, experimental.
+    Shared,
+}
+
+impl StitchChoice {
+    pub fn parse(s: &str) -> Option<StitchChoice> {
+        match s.to_ascii_lowercase().as_str() {
+            "classic" | "legacy" | "x5-72mp-1" => Some(StitchChoice::Classic),
+            "shared" | "dual" | "dual-x5-1" => Some(StitchChoice::Shared),
+            _ => None,
+        }
     }
 }
 
-/// Inverse of the fisheye model as a lookup table over θ.
+/// How one capture maps viewing directions to the sensor.
+#[derive(Clone, Debug)]
+pub enum Geometry {
+    Classic(Classic),
+    Shared(Shared),
+}
+
+/// The `x5-72mp-1` geometry.
+#[derive(Clone, Debug)]
+pub struct Classic {
+    /// Optical centers in sensor pixels.
+    center: [[f32; 2]; 2],
+    /// World direction → lens coordinates (z = optical axis), including the leveling.
+    rot: [Mat3; 2],
+    /// Inverse of the fisheye model θ = r·(k1 + r²·(k2 + r²·k3)) per lens.
+    inv: [Inverse; 2],
+    leveled: bool,
+}
+
+/// Radius unit of the classic lens model: a quarter of the X5 frame width.
+const CLASSIC_R: f32 = 2976.0;
+/// Blend weight slope of the classic geometry.
+const CLASSIC_SLOPE: f32 = 12.0;
+
+impl Classic {
+    fn new(center: [[f32; 2]; 2], rot: [Mat3; 2], poly: [[f32; 3]; 2], leveled: bool) -> Classic {
+        Classic { center, rot, inv: [Inverse::new(poly[0]), Inverse::new(poly[1])], leveled }
+    }
+    fn from_trailer(trailer: &[u8], level: Option<[[f64; 3]; 3]>) -> Option<Classic> {
+        let c = calibration(trailer)?;
+        let l = level.unwrap_or(IDENTITY);
+        // Fixed inter-lens transform and fisheye models estimated on two captures (x5.py).
+        let back = mul64(&rotvec([-0.0024, 0.0027, 0.0078]), &[[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]]);
+        let shift = [[0.0006f64, -0.0003], [-0.0019, -0.0003]];
+        let scale = X5.sensor.0 as f64 / X5.canvas.0 as f64;
+        let center = [0, 1].map(|i| {
+            [(c[i][0] * scale + CLASSIC_R as f64 * shift[i][0]) as f32, (c[i][1] * scale + CLASSIC_R as f64 * shift[i][1]) as f32]
+        });
+        Some(Classic::new(center, [to32(&l), to32(&mul64(&back, &l))], [[2.11, -0.45, 0.29], [2.104, -0.42, 0.25]], level.is_some()))
+    }
+    #[inline]
+    fn point(&self, lens: usize, ray: [f32; 3]) -> [f32; 2] {
+        let a = crate::render::apply(&self.rot[lens], ray);
+        let t = a[2].clamp(-1.0, 1.0).acos();
+        let k = CLASSIC_R * self.inv[lens].radius(t) / t.sin().max(1e-6);
+        [self.center[lens][0] + a[0] * k, self.center[lens][1] + a[1] * k]
+    }
+}
+
+/// A fitted shared-geometry profile (`assets/raw/geometry/*.json`).
+#[derive(Clone, Debug, Deserialize)]
+struct ProfileData {
+    id: String,
+    model: String,
+    sensor: [usize; 2],
+    canvas: [u32; 2],
+    radial_base: f64,
+    radial_step: f64,
+    angle_steps: f64,
+    blend_slope: f64,
+    /// Rows: radial sum, angular displacement; columns: constant, cos, sin of the azimuth.
+    harmonics: [[f64; 3]; 2],
+}
+
+fn shared_profile(layout: &Layout) -> Result<ProfileData, String> {
+    let p: ProfileData = serde_json::from_str(layout.shared).map_err(|e| format!("Broken stitch profile: {e}"))?;
+    let finite = p.harmonics.iter().flatten().chain([&p.radial_base, &p.radial_step, &p.angle_steps, &p.blend_slope]).all(|v| v.is_finite());
+    if !finite
+        || p.model != layout.camera
+        || (p.sensor[0], p.sensor[1]) != layout.sensor
+        || (p.canvas[0], p.canvas[1]) != layout.canvas
+        || p.angle_steps < 1.0
+        || p.blend_slope <= 0.0
+    {
+        return Err(format!("Stitch profile {} does not fit {}.", p.id, layout.camera));
+    }
+    Ok(p)
+}
+
+/// The shared dual-fisheye geometry (port of `project` and `render_dual` in dual_render.py).
+#[derive(Clone, Debug)]
+pub struct Shared {
+    id: String,
+    /// Per lens: radial scale, center x, center y (sensor pixels), angle offset (radians).
+    lens: [[f64; 4]; 2],
+    h: [[f64; 3]; 2],
+    radial_base: f64,
+    radial_step: f64,
+    /// Radians per angular index step.
+    angle_unit: f64,
+    slope: f32,
+    /// World direction → camera coordinates (leveling).
+    level: Mat3,
+    leveled: bool,
+}
+
+impl Shared {
+    fn new(layout: &Layout, c: &Compact, level: Option<[[f64; 3]; 3]>) -> Result<Shared, String> {
+        let p = shared_profile(layout)?;
+        let k = layout.sensor.0 as f64 / layout.canvas.0 as f64;
+        let lens = [0, 1].map(|i| {
+            let l = &c.lens[i];
+            [l[0] * k, l[1] * k, l[2] * k, (90.0 - l[5]).to_radians()]
+        });
+        Ok(Shared {
+            id: p.id,
+            lens,
+            h: p.harmonics,
+            radial_base: p.radial_base,
+            radial_step: p.radial_step,
+            angle_unit: 2.0 * std::f64::consts::PI / p.angle_steps,
+            slope: p.blend_slope as f32,
+            level: to32(&level.unwrap_or(IDENTITY)),
+            leveled: level.is_some(),
+        })
+    }
+
+    /// Sensor position of camera-space direction `v` (unit length) in lens `i`: azimuth-dependent
+    /// radial and angular corrections, with the radial one tapered towards the lens center.
+    pub fn project(&self, i: usize, v: [f64; 3]) -> [f64; 2] {
+        use std::f64::consts::{FRAC_PI_2, PI};
+        let u = v[1].atan2(v[0]);
+        let (su, cu) = u.sin_cos();
+        let dr = self.h[0][0] + self.h[0][1] * cu + self.h[0][2] * su;
+        let dy = self.h[1][0] + self.h[1][1] * cu + self.h[1][2] * su;
+        let t = v[2].clamp(-1.0, 1.0).acos();
+        let q = if i == 0 { t } else { PI - t } / FRAC_PI_2;
+        let [r, cx, cy, off] = self.lens[i];
+        let angle = if i == 0 { u } else { PI - u - dy * self.angle_unit } + off;
+        let taper = q.min(1.0).powi(3);
+        let rr = r * (q * (self.radial_base + self.radial_step * self.h[0][0]) + self.radial_step * (dr - self.h[0][0]) * taper);
+        let (sa, ca) = angle.sin_cos();
+        [cx + rr * ca, cy + rr * sa]
+    }
+
+    /// Weight of lens 0 for camera-space direction `v`.
+    pub fn weight0(&self, v: [f32; 3]) -> f32 {
+        (0.5 + self.slope * v[2]).clamp(0.0, 1.0)
+    }
+}
+
+impl Geometry {
+    /// Geometry of one capture from the last 160 kB of its DNG.
+    ///
+    /// ONE X2: shared geometry from the compact record, no leveling. X5: the chosen geometry,
+    /// falling back to the other one when the file lacks the record it needs (files without
+    /// the compact record keep the classic geometry).
+    pub fn for_capture(layout: &'static Layout, trailer: &[u8], choice: StitchChoice) -> Result<Geometry, String> {
+        let missing = || format!("This {} DNG has no lens calibration that Pano360 understands.", layout.short);
+        if layout.stacked {
+            let c = compact_record(trailer, layout).ok_or_else(missing)?;
+            return Shared::new(layout, &c, None).map(Geometry::Shared);
+        }
+        let level = gravity_level(trailer);
+        let classic = || Classic::from_trailer(trailer, level).map(Geometry::Classic);
+        let shared = || compact_record(trailer, layout).map(|c| Shared::new(layout, &c, level).map(Geometry::Shared));
+        match choice {
+            StitchChoice::Classic => match classic() {
+                Some(g) => Ok(g),
+                None => shared().ok_or_else(missing)?,
+            },
+            StitchChoice::Shared => match shared() {
+                Some(g) => g,
+                None => classic().ok_or_else(missing),
+            },
+        }
+    }
+
+    /// Provenance ID of the geometry.
+    pub fn id(&self) -> &str {
+        match self {
+            Geometry::Classic(_) => "x5-72mp-1",
+            Geometry::Shared(s) => &s.id,
+        }
+    }
+
+    pub fn leveled(&self) -> bool {
+        match self {
+            Geometry::Classic(c) => c.leveled,
+            Geometry::Shared(s) => s.leveled,
+        }
+    }
+
+    /// Weight of lens 0 and the camera-space direction for world direction `ray`.
+    #[inline]
+    fn weight0(&self, ray: [f32; 3]) -> (f32, [f32; 3]) {
+        match self {
+            Geometry::Classic(c) => {
+                let a0 = crate::render::apply(&c.rot[0], ray);
+                ((0.5 + CLASSIC_SLOPE * a0[2]).clamp(0.0, 1.0), ray)
+            }
+            Geometry::Shared(s) => {
+                let v = crate::render::apply(&s.level, ray);
+                (s.weight0(v), v)
+            }
+        }
+    }
+
+    /// Sensor point of `lens` for world direction `ray` (`cam` from `weight0`).
+    #[inline]
+    fn point(&self, lens: usize, ray: [f32; 3], cam: [f32; 3]) -> [f32; 2] {
+        match self {
+            Geometry::Classic(c) => c.point(lens, ray),
+            Geometry::Shared(s) => {
+                let p = s.project(lens, [cam[0] as f64, cam[1] as f64, cam[2] as f64]);
+                [p[0] as f32, p[1] as f32]
+            }
+        }
+    }
+}
+
+/// Inverse of the classic fisheye model as a lookup table over θ.
+#[derive(Clone, Debug)]
 struct Inverse {
     t_max: f32,
     r: Vec<f32>,
@@ -390,7 +822,10 @@ impl Inverse {
     }
 }
 
-/// A source image for stitching: interleaved RGB at `scale` × sensor resolution.
+// ---- Stitching ----------------------------------------------------------------------------------------
+
+/// A source image for stitching: interleaved RGB covering the whole sensor frame at any scale
+/// (the quick preview's binned image or the full development).
 pub struct Source<'a, T> {
     pub rgb: &'a [T],
     pub w: usize,
@@ -398,7 +833,7 @@ pub struct Source<'a, T> {
 }
 
 impl<T: Copy + Into<f32>> Source<'_, T> {
-    /// Bilinear sample at sensor-scale pixel coordinates (pixel centers at integers); black outside.
+    /// Bilinear sample at source pixel coordinates (pixel centers at integers); black outside.
     #[inline]
     fn bilinear(&self, x: f32, y: f32) -> [f32; 3] {
         let (x0, y0) = (x.floor(), y.floor());
@@ -426,49 +861,90 @@ impl<T: Copy + Into<f32>> Source<'_, T> {
     }
 }
 
+/// World direction of output position (x, y) in a `out_w` × `out_w/2` panorama (x5 convention:
+/// the left edge looks along +z, y grows downwards).
+#[inline]
+pub fn pixel_ray(x: f32, y: f32, out_w: usize) -> [f32; 3] {
+    let step = 2.0 * std::f32::consts::PI / out_w as f32;
+    let v = (y - out_w as f32 / 4.0) * step;
+    let u = x * step;
+    let (sv, cv) = v.sin_cos();
+    let (su, cu) = u.sin_cos();
+    [su * cv, sv, cu * cv]
+}
+
+/// Lens weights and sensor points for one direction. A lens whose point falls outside its own
+/// half of the sensor is dropped and the other lens takes over; weights always sum to 1 unless
+/// neither lens sees the direction (then both are 0).
+#[inline]
+pub fn sample_lenses(geo: &Geometry, layout: &Layout, ray: [f32; 3]) -> [(f32, [f32; 2]); 2] {
+    let (w0, cam) = geo.weight0(ray);
+    let inside = |lens: usize, p: [f32; 2]| {
+        let (x, y, w, h) = layout.lens_rect(lens);
+        p[0].is_finite() && p[1].is_finite() && p[0] >= x - 0.5 && p[0] < x + w - 0.5 && p[1] >= y - 0.5 && p[1] < y + h - 0.5
+    };
+    let mut out = [(w0, [0.0f32; 2]), (1.0 - w0, [0.0f32; 2])];
+    for (lens, o) in out.iter_mut().enumerate() {
+        if o.0 > 0.0 {
+            o.1 = geo.point(lens, ray, cam);
+            if !inside(lens, o.1) {
+                o.0 = 0.0;
+            }
+        }
+    }
+    let total = out[0].0 + out[1].0;
+    if total <= 0.0 {
+        // Neither weighted lens sees it: try each lens on its own.
+        for lens in 0..2 {
+            let p = geo.point(lens, ray, cam);
+            if inside(lens, p) {
+                out[lens] = (1.0, p);
+                out[1 - lens].0 = 0.0;
+                return out;
+            }
+        }
+    } else if total < 1.0 {
+        for o in out.iter_mut() {
+            o.0 /= total;
+        }
+    }
+    out
+}
+
 /// Stitch the dual-fisheye `src` into an `out_w` × `out_w/2` panorama. Source values are
 /// divided by `unit` to give 0…255 (257 for 16-bit). Returns `None` when cancelled.
 pub fn stitch<T: Copy + Into<f32> + Sync>(
     src: &Source<T>,
     unit: f32,
     geo: &Geometry,
+    layout: &Layout,
     out_w: usize,
     cancel: &AtomicBool,
     progress: &(dyn Fn(f32) + Sync),
 ) -> Option<Vec<u8>> {
     let out_h = out_w / 2;
-    let inv = [Inverse::new(geo.poly[0]), Inverse::new(geo.poly[1])];
-    // Sensor → source pixel coordinates (pixel centers).
-    let s = src.w as f32 / RAW_W as f32;
+    if src.rgb.len() < src.w * src.h * 3 {
+        return None;
+    }
+    // Sensor → source pixel coordinates (pixel centers), independently per axis.
+    let sx = src.w as f32 / layout.sensor.0 as f32;
+    let sy = src.h as f32 / layout.sensor.1 as f32;
     let mut out = vec![0u8; out_w * out_h * 3];
     let done = AtomicUsize::new(0);
-    let step = 2.0 * std::f32::consts::PI / out_w as f32;
     out.par_chunks_mut(out_w * 3).enumerate().for_each(|(y, row)| {
         if cancel.load(Ordering::Relaxed) {
             return;
         }
-        // Latitude grows downwards here (x5 convention: y axis points down).
-        let v = (y as f32 + 0.5 - out_w as f32 / 4.0) * step;
-        let (sv, cv) = v.sin_cos();
         for x in 0..out_w {
-            let u = (x as f32 + 0.5) * step;
-            let (su, cu) = u.sin_cos();
-            let ray = [su * cv, sv, cu * cv];
-            let a0 = crate::render::apply(&geo.rot[0], ray);
-            let w0 = (0.5 + 12.0 * a0[2]).clamp(0.0, 1.0);
+            let ray = pixel_ray(x as f32 + 0.5, y as f32 + 0.5, out_w);
             let mut c = [0.0f32; 3];
-            for (lens, wgt) in [(0usize, w0), (1, 1.0 - w0)] {
+            for (wgt, p) in sample_lenses(geo, layout, ray) {
                 if wgt <= 0.0 {
                     continue;
                 }
-                let a = if lens == 0 { a0 } else { crate::render::apply(&geo.rot[1], ray) };
-                let t = a[2].clamp(-1.0, 1.0).acos();
-                let k = LENS_R * inv[lens].radius(t) / t.sin().max(1e-6);
-                let px = geo.center[lens][0] + a[0] * k;
-                let py = geo.center[lens][1] + a[1] * k;
-                let p = src.bilinear((px + 0.5) * s - 0.5, (py + 0.5) * s - 0.5);
+                let s = src.bilinear((p[0] + 0.5) * sx - 0.5, (p[1] + 0.5) * sy - 0.5);
                 for ch in 0..3 {
-                    c[ch] += p[ch] * wgt;
+                    c[ch] += s[ch] * wgt;
                 }
             }
             for ch in 0..3 {
@@ -485,15 +961,52 @@ pub fn stitch<T: Copy + Into<f32> + Sync>(
 
 // ---- Fast preview ---------------------------------------------------------------------------------
 
+/// Camera → linear sRGB matrix with rows summing to 1 (white stays white after white balance),
+/// from the DNG's ColorMatrix1 (XYZ → camera).
+fn srgb_from_camera(cm: &[[f64; 3]; 3]) -> Option<[[f32; 3]; 3]> {
+    const XYZ_FROM_SRGB: [[f64; 3]; 3] = [[0.4124564, 0.3575761, 0.1804375], [0.2126729, 0.7151522, 0.0721750], [0.0193339, 0.1191920, 0.9503041]];
+    let mut cam = mul64(cm, &XYZ_FROM_SRGB);
+    for row in cam.iter_mut() {
+        let s: f64 = row.iter().sum();
+        if s.abs() < 1e-9 {
+            return None;
+        }
+        row.iter_mut().for_each(|v| *v /= s);
+    }
+    let inv = invert3(&cam)?;
+    inv.iter().flatten().all(|v| v.is_finite() && v.abs() < 20.0).then(|| inv.map(|r| r.map(|v| v as f32)))
+}
+
+fn invert3(m: &[[f64; 3]; 3]) -> Option<[[f64; 3]; 3]> {
+    let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+        + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0]);
+    if det.abs() < 1e-12 {
+        return None;
+    }
+    Some([
+        [(m[1][1] * m[2][2] - m[1][2] * m[2][1]) / det, (m[0][2] * m[2][1] - m[0][1] * m[2][2]) / det, (m[0][1] * m[1][2] - m[0][2] * m[1][1]) / det],
+        [(m[1][2] * m[2][0] - m[1][0] * m[2][2]) / det, (m[0][0] * m[2][2] - m[0][2] * m[2][0]) / det, (m[0][2] * m[1][0] - m[0][0] * m[1][2]) / det],
+        [(m[1][0] * m[2][1] - m[1][1] * m[2][0]) / det, (m[0][1] * m[2][0] - m[0][0] * m[2][1]) / det, (m[0][0] * m[1][1] - m[0][1] * m[1][0]) / det],
+    ])
+}
+
+/// Signal range the preview's tone constants were tuned on (X5: black 4096, white 65472).
+const PREVIEW_RANGE: f32 = 61376.0;
+
 /// A quick dual-fisheye RGB image straight from the mosaic (no demosaicing: each output pixel
-/// averages `bin` × `bin` color quads) with the prototype's conservative daylight color model and
-/// tone curve. Only for the preview shown while the full development runs.
+/// averages `bin` × `bin` color quads) with a conservative daylight color model and tone curve.
+/// Only for the preview shown while the full development runs. Covers the whole sensor at
+/// 1 / (2·bin) scale.
 pub fn preview_source(dng: &Dng, d: &[u8], bin: usize) -> (Vec<u8>, usize, usize) {
+    let bin = bin.max(1);
     let (w, h) = (dng.width / (2 * bin), dng.height / (2 * bin));
-    // Camera RGB, black removed, per output pixel; plus the raw green level for highlight fade.
+    // Signal above black per CFA position, scaled to the range the constants below were tuned on.
+    let gain = [0, 1, 2, 3].map(|i| PREVIEW_RANGE / (dng.white - dng.black[i]).max(1.0));
+    // Camera RGB per output pixel, plus the green level (0…1 of the range) for highlight fade.
     let cam: Vec<[f32; 4]> = (0..h)
         .into_par_iter()
         .flat_map_iter(|y| {
+            let gain = &gain;
             (0..w).map(move |x| {
                 let mut sum = [0.0f32; 3];
                 let mut cnt = [0.0f32; 3];
@@ -501,21 +1014,28 @@ pub fn preview_source(dng: &Dng, d: &[u8], bin: usize) -> (Vec<u8>, usize, usize
                     for bx in 0..bin {
                         let (qx, qy) = ((x * bin + bx) * 2, (y * bin + by) * 2);
                         for (i, &col) in dng.cfa.iter().enumerate() {
-                            sum[col as usize] += dng.sample(d, qx + (i & 1), qy + (i >> 1));
+                            let v = dng.sample(d, qx + (i & 1), qy + (i >> 1)) - dng.black[i];
+                            sum[col as usize] += v * gain[i];
                             cnt[col as usize] += 1.0;
                         }
                     }
                 }
                 let g = sum[1] / cnt[1];
-                [sum[0] / cnt[0] - dng.black, g - dng.black, sum[2] / cnt[2] - dng.black, g]
+                [sum[0] / cnt[0], g, sum[2] / cnt[2], g / PREVIEW_RANGE]
             })
         })
         .collect();
-    let base = [[1.58f32, -0.50, -0.08], [-0.17, 1.48, -0.31], [-0.04, -0.48, 1.52]];
+    // The X5 keeps the prototype's tuned daylight matrix; other cameras use their ColorMatrix1.
+    let x5_base = [[1.58f32, -0.50, -0.08], [-0.17, 1.48, -0.31], [-0.04, -0.48, 1.52]];
+    let (base, blue) = if std::ptr::eq(dng.layout, &X5) {
+        (x5_base, 0.92)
+    } else {
+        (dng.color_matrix.as_ref().and_then(srgb_from_camera).unwrap_or(x5_base), 1.0)
+    };
     let mut m = [[0.0f32; 3]; 3];
     for i in 0..3 {
         for j in 0..3 {
-            m[i][j] = base[i][j] / dng.as_shot[j].max(1e-6) * if i == 2 { 0.92 } else { 1.0 };
+            m[i][j] = base[i][j] / dng.as_shot[j].max(1e-6) * if i == 2 { blue } else { 1.0 };
         }
     }
     let luma = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
@@ -540,7 +1060,8 @@ pub fn preview_source(dng: &Dng, d: &[u8], bin: usize) -> (Vec<u8>, usize, usize
             let b = mix(&m, c);
             let lum = luma(b).max(1e-5);
             let mapped = 1.12 * lum / (0.73 + lum);
-            let fade = ((1.0 - mapped) * 4.0).clamp(0.0, 1.0) * ((62000.0 - c[3]) / 19000.0).clamp(0.0, 1.0);
+            // Fade color near clipping (tuned on the X5 as (62000 − 4096) and 19000 of 61376).
+            let fade = ((1.0 - mapped) * 4.0).clamp(0.0, 1.0) * ((0.943_43 - c[3]) / 0.309_57).clamp(0.0, 1.0);
             b.map(|v| {
                 let o = mapped + (v - lum) * (mapped / lum * fade);
                 let e = 1.055 * o.max(0.0).powf(1.0 / 2.4) - 0.055;
@@ -555,6 +1076,20 @@ pub fn preview_source(dng: &Dng, d: &[u8], bin: usize) -> (Vec<u8>, usize, usize
 mod tests {
     use super::*;
 
+    const X2_CAL: &str = "2_1477.600_1533.510_1518.850_0.618_-0.438_179.695_1482.690_1522.230_4558.670_-0.558_-0.605_0.827_3040_6080_";
+    const X5_CAL: &str = "2_2648.275_2696.950_2688.230_0.229_-0.147_89.459_2650.640_8078.360_2699.270_-0.334_-0.208_90.119_10752_5376_";
+    const X5_EXT: &str = "2_2657.555_2696.950_2688.230_0.229_-0.147_89.459_0.000000_0.000000_0.000000_1.00000000_-0.18644059_0.26869521_-0.08785752_10752_5376_113_2661.192_8078.360_2699.270_-0.334_-0.208_90.119_-0.000723_0.000129_-0.032198_1.00000000_-0.18833916_0.27112171_-0.08847088_10752_5376_113_132096";
+
+    fn trailer(records: &[&str]) -> Vec<u8> {
+        let mut t = vec![0u8; 64];
+        for r in records {
+            t.extend_from_slice(r.as_bytes());
+            t.extend_from_slice(b"1137\0\0");
+        }
+        t.extend(std::iter::repeat_n(0u8, 200));
+        t
+    }
+
     #[test]
     fn rotvec_matches_known_rotation() {
         // 90° about y maps z to x.
@@ -564,10 +1099,118 @@ mod tests {
     }
 
     #[test]
-    fn calibration_string_is_parsed() {
-        let s = b"xx2_2657.555_2696.950_2688.230_0.229_-0.147_89.459_0.000000_0.000000_0.000000_1.00000000_-0.18644059_0.26869521_-0.08785752_10752_5376_113_2661.192_8078.360_2699.270_-0.334_-0.208_90.119_-0.000723_0.000129_-0.032198_1.00000000_-0.18833916_0.27112171_-0.08847088_10752_5376_113_132096yy";
-        let c = calibration(s).unwrap();
-        assert_eq!(c, [[2696.950, 2688.230], [8078.360, 2699.270]]);
+    fn identify_accepts_only_validated_layouts() {
+        assert_eq!(identify("Insta360 ONE X2", 3040, 6080).unwrap().short, "ONE X2");
+        assert_eq!(identify("Insta360 X5", 11904, 5952).unwrap().out_w, 11904);
+        for (m, w, h) in [("Insta360 ONE X2", 3040, 3040), ("Insta360 X5", 5888, 2944), ("Insta360 X4", 11904, 5952), ("", 3040, 6080), ("Insta360 X5", 5952, 11904)] {
+            let e = identify(m, w, h).unwrap_err();
+            assert!(e.contains(&format!("{w} × {h}")), "{e}");
+            assert!(e.contains("Insta360 ONE X2 3040 × 6080") && e.contains("Insta360 X5 11904 × 5952"), "{e}");
+        }
+    }
+
+    #[test]
+    fn compact_records_are_parsed_and_validated() {
+        let c = compact_record(&trailer(&[X2_CAL]), &ONE_X2).unwrap();
+        assert_eq!(c.lens[1][2], 4558.670);
+        let c = compact_record(&trailer(&[X5_EXT, X5_CAL]), &X5).unwrap();
+        assert_eq!(c.lens[0][5], 89.459);
+        // Extended records alone, and the other camera's record, never match.
+        assert!(compact_record(&trailer(&[X5_EXT]), &X5).is_none());
+        assert!(compact_record(&trailer(&[X2_CAL]), &X5).is_none());
+        assert!(compact_record(&trailer(&[X5_CAL]), &ONE_X2).is_none());
+        // Corrupt values: wrong field count, non-numbers, swapped lens halves, implausible radius
+        // or roll, overflowing numbers.
+        let bad = [
+            X2_CAL.replacen("_0.618", "", 1),
+            X2_CAL.replacen("1477.600", "1477.6.0", 1),
+            X2_CAL.replacen("1518.850", "4558.670", 1),
+            X2_CAL.replacen("1477.600", "577.600", 1),
+            X2_CAL.replacen("179.695", "90.000", 1),
+            X5_CAL.replacen("2696.950", "8078.360", 1),
+            X2_CAL.replacen("1477.600", &"9".repeat(400), 1),
+        ];
+        for b in &bad {
+            let layout = if b.contains("3040_6080") { &ONE_X2 } else { &X5 };
+            assert!(compact_record(&trailer(&[b]), layout).is_none(), "{b}");
+        }
+        // A record that starts mid-field is ignored.
+        assert!(compact_record(&trailer(&[&format!("7{X2_CAL}")]), &ONE_X2).is_none());
+    }
+
+    #[test]
+    fn geometry_choice_and_fallbacks() {
+        let both = trailer(&[X5_CAL, X5_EXT]);
+        assert_eq!(Geometry::for_capture(&X5, &both, StitchChoice::Classic).unwrap().id(), "x5-72mp-1");
+        assert_eq!(Geometry::for_capture(&X5, &both, StitchChoice::Shared).unwrap().id(), "dual-x5-1");
+        // Files without the compact record keep the classic geometry, and the other way round.
+        assert_eq!(Geometry::for_capture(&X5, &trailer(&[X5_EXT]), StitchChoice::Shared).unwrap().id(), "x5-72mp-1");
+        assert_eq!(Geometry::for_capture(&X5, &trailer(&[X5_CAL]), StitchChoice::Classic).unwrap().id(), "dual-x5-1");
+        let x2 = Geometry::for_capture(&ONE_X2, &trailer(&[X2_CAL]), StitchChoice::Classic).unwrap();
+        assert_eq!(x2.id(), "dual-x2-1");
+        assert!(!x2.leveled());
+        assert!(Geometry::for_capture(&ONE_X2, &trailer(&[]), StitchChoice::Shared).unwrap_err().contains("ONE X2"));
+        assert!(Geometry::for_capture(&X5, &trailer(&["garbage_2_1_2"]), StitchChoice::Classic).is_err());
+        assert_eq!(StitchChoice::parse("Shared"), Some(StitchChoice::Shared));
+        assert_eq!(StitchChoice::parse("x5-72mp-1"), Some(StitchChoice::Classic));
+    }
+
+    /// Reference rays (camera space) and lens coordinates from dual-study/fixtures.json, made
+    /// with dual_render.py's `project` and the pooled profiles.
+    #[test]
+    fn shared_projection_matches_study_fixtures() {
+        let rays = [[1.0, 0.0, 0.0], [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0], [0.6, 0.0, 0.8], [0.6, 0.0, -0.8]];
+        let x2: [[[f64; 2]; 2]; 6] = [
+            [[1540.8094482421875, 147.62606811523438], [1501.2698974609375, 3182.86279296875]],
+            [[1526.222412109375, 2887.842529296875], [1537.51416015625, 5932.31298828125]],
+            [[2906.849609375, 1526.16064453125], [144.16323852539062, 4566.67919921875]],
+            [[166.63320922851562, 1511.57373046875], [2893.545166015625, 4530.48779296875]],
+            [[1536.498291015625, 957.4871826171875], [1488.906494140625, 2371.3369140625]],
+            [[1545.114990234375, -661.196044921875], [1513.649169921875, 3995.430908203125]],
+        ];
+        let x5: [[[f64; 2]; 2]; 6] = [
+            [[5391.51708984375, 2998.9697265625], [6536.03759765625, 2992.088134765625]],
+            [[581.3304443359375, 2953.54931640625], [11350.7265625, 2983.624755859375]],
+            [[2963.1298828125, 5388.65478515625], [8946.6611328125, 5403.13818359375]],
+            [[3008.550048828125, 578.4683227539062], [8938.2060546875, 588.4495849609375]],
+            [[3971.22802734375, 2985.55859375], [5114.8984375, 2994.218994140625]],
+            [[6811.326171875, 3012.376220703125], [7957.65673828125, 2989.956298828125]],
+        ];
+        for (layout, cal, exp) in [(&ONE_X2, X2_CAL, x2), (&X5, X5_CAL, x5)] {
+            let c = compact_record(&trailer(&[cal]), layout).unwrap();
+            let s = Shared::new(layout, &c, None).unwrap();
+            let geo = Geometry::Shared(s.clone());
+            for (ray, e) in rays.iter().zip(&exp) {
+                let w0 = s.weight0([ray[0] as f32, ray[1] as f32, ray[2] as f32]);
+                // In the blend band both lenses count; elsewhere only the contributing one.
+                let lenses: Vec<usize> = (0..2).filter(|&i| if i == 0 { w0 > 0.0 } else { w0 < 1.0 }).collect();
+                assert_eq!(lenses.len(), if ray[2] == 0.0 { 2 } else { 1 }, "{ray:?}");
+                for &i in &lenses {
+                    let p = s.project(i, *ray);
+                    let d = ((p[0] - e[i][0]).powi(2) + (p[1] - e[i][1]).powi(2)).sqrt();
+                    assert!(d < 0.1, "{} lens {i} ray {ray:?}: {p:?} vs {:?}", layout.short, e[i]);
+                }
+                // The common sampler (f32 path, bounds checks) agrees with the f64 projection.
+                let r32 = [ray[0] as f32, ray[1] as f32, ray[2] as f32];
+                for (i, (wgt, p)) in sample_lenses(&geo, layout, r32).into_iter().enumerate() {
+                    if wgt > 0.0 {
+                        assert!(lenses.contains(&i), "{} ray {ray:?}: lens {i} used", layout.short);
+                        let d = ((p[0] as f64 - e[i][0]).powi(2) + (p[1] as f64 - e[i][1]).powi(2)).sqrt();
+                        assert!(d < 0.1, "{} sampler lens {i} ray {ray:?}: {p:?}", layout.short);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn extended_calibration_string_is_parsed() {
+        let mut s = b"xx".to_vec();
+        s.extend_from_slice(X5_EXT.as_bytes());
+        s.extend_from_slice(b"yy");
+        assert_eq!(calibration(&s).unwrap(), [[2696.950, 2688.230], [8078.360, 2699.270]]);
+        // Centers outside their own lens half are rejected.
+        assert!(calibration(X5_EXT.replacen("2696.950", "8078.360", 1).as_bytes()).is_none());
     }
 
     #[test]
@@ -608,9 +1251,9 @@ mod tests {
     }
 
     #[test]
-    fn stitch_blends_two_uniform_lenses() {
+    fn classic_stitch_blends_two_uniform_lenses() {
         // Two solid half-frames (left lens red, right lens blue) at 1/8 scale.
-        let (w, h) = (RAW_W / 8, RAW_H / 8);
+        let (w, h) = (X5.sensor.0 / 8, X5.sensor.1 / 8);
         let mut rgb = vec![0u8; w * h * 3];
         for y in 0..h {
             for x in 0..w {
@@ -618,13 +1261,13 @@ mod tests {
                 if x < w / 2 { rgb[i] = 200 } else { rgb[i + 2] = 200 }
             }
         }
-        let geo = Geometry {
-            center: [[2976.0, 2976.0], [8928.0, 2976.0]],
-            rot: [to32(&rotvec([0.0; 3])), to32(&[[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]])],
-            poly: [[2.11, -0.45, 0.29], [2.11, -0.45, 0.29]],
-            leveled: true,
-        };
-        let out = stitch(&Source { rgb: &rgb, w, h }, 1.0, &geo, 512, &AtomicBool::new(false), &|_| {}).unwrap();
+        let geo = Geometry::Classic(Classic::new(
+            [[2976.0, 2976.0], [8928.0, 2976.0]],
+            [to32(&IDENTITY), to32(&[[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]])],
+            [[2.11, -0.45, 0.29], [2.11, -0.45, 0.29]],
+            true,
+        ));
+        let out = stitch(&Source { rgb: &rgb, w, h }, 1.0, &geo, &X5, 512, &AtomicBool::new(false), &|_| {}).unwrap();
         let px = |x: usize, y: usize| [out[(y * 512 + x) * 3], out[(y * 512 + x) * 3 + 2]];
         // As in x5.py, the left edge (longitude 0) looks along lens 0 and the center along lens 1.
         assert_eq!(px(0, 128), [200, 0]);
@@ -632,5 +1275,191 @@ mod tests {
         // Near 90° (the seam) both contribute.
         let s = px(384, 128);
         assert!((s[0] as i32 + s[1] as i32 - 200).abs() <= 2 && (60..=140).contains(&s[0]), "{s:?}");
+    }
+
+    /// ONE X2 (lenses top / bottom): orientation, output size and preview/full scale parity.
+    #[test]
+    fn shared_stitch_x2_orientation_and_scale_parity() {
+        let geo = Geometry::for_capture(&ONE_X2, &trailer(&[X2_CAL]), StitchChoice::Classic).unwrap();
+        let render = |scale: usize| {
+            let (w, h) = (ONE_X2.sensor.0 / scale, ONE_X2.sensor.1 / scale);
+            let mut rgb = vec![0u8; w * h * 3];
+            for y in 0..h {
+                for x in 0..w {
+                    // Top lens red, bottom lens blue, plus a horizontal ramp in green.
+                    let i = (y * w + x) * 3;
+                    if y < h / 2 { rgb[i] = 200 } else { rgb[i + 2] = 200 }
+                    rgb[i + 1] = (x * 255 / w) as u8;
+                }
+            }
+            stitch(&Source { rgb: &rgb, w, h }, 1.0, &geo, &ONE_X2, 512, &AtomicBool::new(false), &|_| {}).unwrap()
+        };
+        let (a, b) = (render(4), render(8));
+        assert_eq!(a.len(), 512 * 256 * 3);
+        let px = |o: &Vec<u8>, x: usize, y: usize| [o[(y * 512 + x) * 3], o[(y * 512 + x) * 3 + 2]];
+        assert_eq!(px(&a, 0, 128), [200, 0], "left edge looks along the top lens");
+        assert_eq!(px(&a, 256, 128), [0, 200], "center looks along the bottom lens");
+        let diff = a.iter().zip(&b).map(|(p, q)| (*p as i32 - *q as i32).abs()).sum::<i32>() as f64 / a.len() as f64;
+        assert!(diff < 2.0, "quarter and eighth scale sources disagree by {diff:.2} on average");
+    }
+
+    #[test]
+    fn output_sizes_follow_the_layout() {
+        for l in LAYOUTS {
+            assert_eq!(l.out_w % 2, 0);
+            assert_eq!(l.out_w, l.sensor.0.max(l.sensor.1));
+        }
+        assert_eq!(ONE_X2.preview_bin(), 1);
+        assert_eq!(X5.preview_bin(), 2);
+    }
+
+    /// Synthetic DNG: header, raw strip, then the main directory and its values (ONE X2 order).
+    fn fake_dng(model: &str, w: u32, h: u32, cfa: [u8; 4], black: [u32; 4], white: u32, raw: Option<u16>) -> Vec<u8> {
+        let mut d = b"II*\0\0\0\0\0".to_vec();
+        let raw_at = d.len() as u32;
+        if let Some(v) = raw {
+            let px = v.to_le_bytes();
+            d.extend(std::iter::repeat_n(px, (w * h) as usize).flatten());
+        }
+        let rational = |v: &[u32]| -> Vec<u8> { v.iter().flat_map(|b| [b.to_le_bytes(), 1u32.to_le_bytes()].concat()).collect() };
+        let mut entries: Vec<(u16, u16, u32, Vec<u8>)> = vec![
+            (256, 4, 1, w.to_le_bytes().to_vec()),
+            (257, 4, 1, h.to_le_bytes().to_vec()),
+            (258, 3, 1, 16u16.to_le_bytes().to_vec()),
+            (259, 3, 1, 1u16.to_le_bytes().to_vec()),
+            (262, 3, 1, 32803u16.to_le_bytes().to_vec()),
+            (272, 2, model.len() as u32 + 1, [model.as_bytes(), &[0]].concat()),
+            (273, 4, 1, raw_at.to_le_bytes().to_vec()),
+            (274, 3, 1, 1u16.to_le_bytes().to_vec()),
+            (277, 3, 1, 1u16.to_le_bytes().to_vec()),
+            (279, 4, 1, (w * h * 2).to_le_bytes().to_vec()),
+            (306, 2, 20, b"2025:05:03 11:15:14\0".to_vec()),
+            (33421, 3, 2, [2u16.to_le_bytes(), 2u16.to_le_bytes()].concat()),
+            (33422, 1, 4, cfa.to_vec()),
+            (50706, 1, 4, vec![1, 3, 0, 0]),
+            (50713, 3, 2, [2u16.to_le_bytes(), 2u16.to_le_bytes()].concat()),
+            (50714, 5, 4, rational(&black)),
+            (50717, 4, 1, white.to_le_bytes().to_vec()),
+            (50728, 5, 3, rational(&[1, 1, 1])),
+        ];
+        let ifd = d.len() as u32;
+        d[4..8].copy_from_slice(&ifd.to_le_bytes());
+        let extra_at = ifd + 2 + entries.len() as u32 * 12 + 4;
+        let mut extra: Vec<u8> = Vec::new();
+        d.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        for (tag, typ, count, val) in entries.iter_mut() {
+            d.extend_from_slice(&tag.to_le_bytes());
+            d.extend_from_slice(&typ.to_le_bytes());
+            d.extend_from_slice(&count.to_le_bytes());
+            if val.len() <= 4 {
+                val.resize(4, 0);
+                d.extend_from_slice(val);
+            } else {
+                d.extend_from_slice(&(extra_at + extra.len() as u32).to_le_bytes());
+                extra.extend_from_slice(val);
+            }
+        }
+        d.extend_from_slice(&0u32.to_le_bytes());
+        d.extend_from_slice(&extra);
+        d
+    }
+
+    #[test]
+    fn dng_header_reads_layout_levels_and_rejects_bad_files() {
+        let d = fake_dng("Insta360 ONE X2", 3040, 6080, [1, 0, 2, 1], [1026, 1025, 1025, 1026], 16383, Some(2000));
+        let dng = Dng::parse(&d).unwrap();
+        assert_eq!(dng.layout.short, "ONE X2");
+        assert_eq!(dng.black, [1026.0, 1025.0, 1025.0, 1026.0]);
+        assert_eq!(dng.white, 16383.0);
+        assert_eq!(dng.info.taken.as_deref(), Some("2025-05-03T11:15:14"));
+        // Truncated pixel data, unvalidated layouts and a different model.
+        assert!(Dng::parse(&fake_dng("Insta360 ONE X2", 3040, 6080, [1, 0, 2, 1], [1026; 4], 16383, None)).err().unwrap().contains("truncated"));
+        assert!(Dng::parse(&fake_dng("Insta360 ONE X2", 3040, 3040, [1, 0, 2, 1], [1026; 4], 16383, None)).err().unwrap().contains("3040 × 3040"));
+        assert!(Dng::parse(&fake_dng("Insta360 X5", 5888, 2944, [1, 2, 0, 1], [4096; 4], 65472, None)).err().unwrap().contains("5888 × 2944"));
+        assert!(Dng::parse(&fake_dng("Other Cam", 3040, 6080, [1, 0, 2, 1], [0; 4], 16383, None)).err().unwrap().contains("Other Cam"));
+        // Black above white, and a pattern without red.
+        assert!(Dng::parse(&fake_dng("Insta360 ONE X2", 3040, 6080, [1, 0, 2, 1], [16380; 4], 16383, Some(0))).is_err());
+        assert!(Dng::parse(&fake_dng("Insta360 ONE X2", 3040, 6080, [1, 1, 2, 1], [1026; 4], 16383, Some(0))).is_err());
+        // Damaged headers never panic.
+        for n in [0usize, 7, 16, 100, 4000] {
+            let mut g = d[..n.min(d.len())].to_vec();
+            g.extend(std::iter::repeat_n(0xFFu8, 64));
+            assert!(Dng::parse(&g).is_err());
+        }
+    }
+
+    #[test]
+    fn quick_check_reads_header_from_file() {
+        let dir = std::env::temp_dir().join(format!("pano360-x2-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // The name says X5; only the header counts.
+        let p = dir.join("IMG_X5_renamed.dng");
+        let mut d = fake_dng("Insta360 ONE X2", 3040, 6080, [1, 0, 2, 1], [1026; 4], 16383, Some(0));
+        d.extend_from_slice(&trailer(&[X2_CAL]));
+        std::fs::write(&p, &d).unwrap();
+        let ok = quick_check(&p).map(|l| l.short);
+        // Without calibration the check fails before any engine is offered.
+        let mut no_cal = fake_dng("Insta360 ONE X2", 3040, 6080, [1, 0, 2, 1], [1026; 4], 16383, Some(0));
+        no_cal.extend(std::iter::repeat_n(0u8, 1000));
+        std::fs::write(&p, &no_cal).unwrap();
+        let missing = quick_check(&p);
+        std::fs::write(&p, fake_dng("Insta360 ONE X2", 3040, 3040, [1, 0, 2, 1], [1026; 4], 16383, None)).unwrap();
+        let square = quick_check(&p);
+        std::fs::write(&p, b"II*\0\xff\xff\xff\x00").unwrap();
+        let garbage = quick_check(&p);
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(ok, Ok("ONE X2"));
+        assert!(missing.unwrap_err().contains("calibration"));
+        assert!(square.unwrap_err().contains("3040 × 3040"));
+        assert!(garbage.is_err());
+    }
+
+    /// The preview must read each CFA layout correctly: a red scene stays red for GRBG and GBRG.
+    #[test]
+    fn preview_reads_both_cfa_patterns() {
+        for (layout, cfa, black, white) in [(&ONE_X2, [1u8, 0, 2, 1], [1026.0f32, 1025.0, 1025.0, 1026.0], 16383.0f32), (&X5, [1, 2, 0, 1], [4096.0; 4], 65472.0)] {
+            let (w, h) = (64usize, 32usize);
+            let mut d = Vec::with_capacity(w * h * 2);
+            for y in 0..h {
+                for x in 0..w {
+                    let i = (y & 1) * 2 + (x & 1);
+                    let level = match cfa[i] {
+                        0 => 0.30,
+                        1 => 0.05,
+                        _ => 0.02,
+                    };
+                    let v = black[i] + level * (white - black[i]);
+                    d.extend_from_slice(&(v as u16).to_le_bytes());
+                }
+            }
+            let dng = Dng {
+                layout,
+                width: w,
+                height: h,
+                raw_offset: 0,
+                cfa,
+                black,
+                white,
+                as_shot: [1.0; 3],
+                color_matrix: None,
+                make: String::new(),
+                model: String::new(),
+                info: PhotoInfo::default(),
+            };
+            let (rgb, pw, ph) = preview_source(&dng, &d, 1);
+            assert_eq!((pw, ph), (32, 16));
+            let p = &rgb[(8 * pw + 8) * 3..(8 * pw + 8) * 3 + 3];
+            assert!(p[0] > 150 && p[0] as i32 > p[1] as i32 + 60 && p[0] as i32 > p[2] as i32 + 60, "{} {p:?}", layout.short);
+        }
+    }
+
+    #[test]
+    fn color_matrix_keeps_white_neutral() {
+        // A plausible XYZ → camera matrix; camera white must map to sRGB white.
+        let cm = [[0.9, -0.3, -0.1], [-0.4, 1.2, 0.2], [-0.05, 0.15, 0.6]];
+        let m = srgb_from_camera(&cm).unwrap();
+        for row in m {
+            assert!((row.iter().sum::<f32>() - 1.0).abs() < 1e-4, "{row:?}");
+        }
     }
 }

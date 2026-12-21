@@ -207,7 +207,7 @@ pub struct Pano {
     pub placement: Placement,
 }
 
-/// Outside the sphere (crystal ball) and outside partial panoramas: black, as in Insta360 Studio.
+/// Outside the sphere (crystal ball) and outside partial panoramas: black.
 pub const BACKGROUND: Color32 = Color32::BLACK;
 
 /// Where the horizon of a view looking straight down lands, as a share of the half frame width
@@ -407,11 +407,11 @@ mod tests {
         assert!((lat.to_degrees() - 30.0).abs() < 1e-3);
     }
 
-    /// Proportions measured in Insta360 Studio screenshots (1:1 frame, 150° field of view):
+    /// Proportions measured in reference screenshots (1:1 frame, 150° field of view):
     /// distortion 0.95 → planet horizon at ≈0.29 of the half width (attachments/picture-6.png),
     /// distortion 1.04 → whole ball outline at ≈0.938 (picture-8.png: ball radius 416 of 444 px).
     #[test]
-    fn lens_model_matches_insta360_studio() {
+    fn lens_model_matches_reference_proportions() {
         let planet = planet_horizon_ratio(150.0, 0.95);
         assert!((planet - 0.29).abs() < 0.015, "planet {planet}");
         let ball = ball_outline_ratio(150.0, 1.04).unwrap();

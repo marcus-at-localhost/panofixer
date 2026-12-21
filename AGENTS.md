@@ -1,6 +1,7 @@
 # Agent notes – Pano360
 
-Native Windows desktop app (Rust, eframe/egui) for viewing and fixing 360° JPEG panoramas.
+Native Windows desktop app (Rust, eframe/egui) for viewing and fixing 360° JPEG panoramas, and for developing
+Insta360 ONE X2 / X5 RAW (DNG) photos into panoramas (docs/RAW.md).
 Read `README.md` first; `docs/MECHANICS.md` / `mechanics.json` list the numbers behind viewer, editor and saving.
 `mechanics.json` must stay in the app root: Craft Anything reads it from there after each build.
 
@@ -17,6 +18,13 @@ Read `README.md` first; `docs/MECHANICS.md` / `mechanics.json` list the numbers 
 - Keep the two save modes distinct: metadata-only saves are lossless (image data byte for byte); pixel edits
   (turn/tilt/roll) re-encode with the JPEG quality controls ("Same as original" or custom).
 - Use American English only for code, comments, UI text, documentation, and commit messages.
+- Never name other software products, apps or brands in UI text, documentation, changelog, comments or replies
+  (no editors, viewers, competitors' tools or websites). Describe them generically ("video and photo editors", "the
+  camera maker's software", "a metadata viewer"). Exceptions, only where they are needed to work: the supported
+  cameras (Insta360 ONE X2 / X5, to identify files), Google Street View (the publishing target) and RawTherapee
+  (the optional engine Pano360 downloads; its GPL attribution is required).
+- **README stays current:** every new user-visible feature gets a short description in README.md, and whenever the
+  interface changes, take a new app screenshot for the README (`docs/pano360.png`, see Releases).
 
 ## Build and check
 
@@ -43,4 +51,5 @@ If the header icon or accent color changes, regenerate the icon too.
 - Keep changes on main. Use standard headings under Unreleased. Use "### Added" for features, "### Fixed" for fixes, and "### Breaking changes" only for incompatible changes.
 - After user authorization, finish the checks above, commit changes, then run exactly `powershell.exe -NoProfile -File .\publish.ps1 -Publish -NonInteractive` from the app root. Omit -Version unless the user specifies one. Do not manually bump versions, merge, tag, push, switch gh accounts or create a release. The script handles the local release and GitHub Actions builds and publishes. If it fails, inspect the reported problem before retrying.
 - Ship CHANGELOG.md with the executable and use the matching section as GitHub release notes. See README.md for the tag workflow.
-- Refresh docs/pano360.png with the demo screenshot when the interface changes significantly.
+- Refresh docs/pano360.png with a new app screenshot (`pano360.exe --screenshot docs\pano360.png`, check it) whenever
+  the interface changes, and before every release that changed the UI.

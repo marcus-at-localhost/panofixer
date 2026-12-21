@@ -1,0 +1,15 @@
+{
+ "id": "dual-x2-1",
+ "description": "Shared dual-fisheye model, pooled fit on 13 ONE X2 frames (every second sorted frame of every sixth eligible input). Experimental.",
+ "model": "Insta360 ONE X2",
+ "sensor": [3040, 6080],
+ "canvas": [3040, 6080],
+ "radial_base": 0.65,
+ "radial_step": 0.0005,
+ "angle_steps": 1440,
+ "blend_slope": 18.0,
+ "harmonics": [
+  [554.531179590425, 1.5101774241465336, 4.373962526912738],
+  [-0.28737884153928706, 0.47065715917197526, -1.688670884430808]
+ ]
+}

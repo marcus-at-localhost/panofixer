@@ -94,7 +94,7 @@ other than 43.
 
 ## Look (LUT)
 
-**Load .cube…** reads an Adobe/Resolve `.cube` file: a 3D table (2…129 per side), a 1D table (up to
+**Load .cube…** reads a `.cube` file: a 3D table (2…129 per side), a 1D table (up to
 65 536 entries), or both (the 1D shaper runs first). `TITLE`, `DOMAIN_MIN`, `DOMAIN_MAX`,
 `LUT_1D_INPUT_RANGE`, `LUT_3D_INPUT_RANGE` and `#` comments are understood; other keywords are
 ignored. 3D tables use tetrahedral interpolation. Input and output are the photo's sRGB values 0…1,

@@ -28,19 +28,35 @@ fn icon() -> egui::IconData {
     eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon-256.png")).unwrap_or_default()
 }
 
-/// `--develop <photo.dng> <out.jpg> [--engine <rawtherapee-cli.exe>] [--width N] [--cancel-after S]`: develop and stitch without
-/// the window (for testing). Writes `<out.jpg>.json` with the timings or the error.
+/// `--develop <photo.dng> <out.jpg> [--engine <rawtherapee-cli.exe>] [--stitch classic|shared] [--width N] [--cancel-after S]`:
+/// develop and stitch without the window (for testing). The DNG is checked the same way as when it
+/// is dropped into the window. Writes `<out.jpg>.json` with the timings or the error.
 fn develop_cli(args: &[std::ffi::OsString]) -> i32 {
     use std::sync::atomic::AtomicBool;
     let (Some(dng), Some(out)) = (args.first().map(PathBuf::from), args.get(1).map(PathBuf::from)) else {
-        eprintln!("usage: pano360 --develop <photo.dng> <out.jpg> [--engine <rawtherapee-cli.exe>]");
+        eprintln!("usage: pano360 --develop <photo.dng> <out.jpg> [--engine <rawtherapee-cli.exe>] [--stitch classic|shared] [--width N]");
         return 2;
     };
+    let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).and_then(|v| v.to_str());
+    let stitch = match arg("--stitch").map(x5::StitchChoice::parse) {
+        None => x5::StitchChoice::Classic,
+        Some(Some(s)) => s,
+        Some(None) => {
+            eprintln!("--stitch must be classic or shared");
+            return 2;
+        }
+    };
+    // Unsupported files fail here, before any engine is looked at.
+    if let Err(e) = x5::quick_check(&dng) {
+        let report = serde_json::json!({ "ok": false, "error": e });
+        println!("{report}");
+        return 1;
+    }
     let engine = match args.iter().position(|a| a == "--engine").and_then(|i| args.get(i + 1)) {
         Some(p) => rawengine::probe(std::path::Path::new(p)).map(|version| rawengine::Engine { exe: PathBuf::from(p), version, managed: false }),
         None => rawengine::active().ok_or_else(|| "No RawTherapee engine is set up.".to_string()),
     };
-    let width = args.iter().position(|a| a == "--width").and_then(|i| args.get(i + 1)).and_then(|v| v.to_str()?.parse().ok()).unwrap_or(x5::RAW_W);
+    let width = arg("--width").and_then(|v| v.parse().ok());
     let (tx, rx) = std::sync::mpsc::channel();
     let res = engine.and_then(|e| {
         let cancel = Arc::new(AtomicBool::new(false));
@@ -52,7 +68,7 @@ fn develop_cli(args: &[std::ffi::OsString]) -> i32 {
                 c.store(true, std::sync::atomic::Ordering::Relaxed);
             });
         }
-        rawjob::spawn(dng.clone(), e, rawjob::default_profile(), width, cancel, tx, || {});
+        rawjob::spawn(dng.clone(), e, rawjob::default_profile(), rawjob::Options { stitch, width }, cancel, tx, || {});
         let mut last = String::new();
         loop {
             match rx.recv() {
@@ -71,7 +87,7 @@ fn develop_cli(args: &[std::ffi::OsString]) -> i32 {
             let written = std::fs::write(&out, &d.jpeg).map_err(|e| e.to_string());
             serde_json::json!({
                 "ok": written.is_ok(), "error": written.err(), "output": out, "width": d.w, "height": d.h,
-                "engine": d.info.engine, "profile": d.info.profile, "stitch": d.info.stitch, "leveled": d.info.leveled,
+                "engine": d.info.engine, "profile": d.info.profile, "stitch": d.info.stitch, "camera": d.info.camera, "leveled": d.info.leveled,
                 "seconds": d.info.timings.iter().map(|(k, v)| (k.to_string(), *v)).collect::<std::collections::BTreeMap<_, _>>(),
             })
         }

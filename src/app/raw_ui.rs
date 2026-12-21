@@ -1,4 +1,4 @@
-//! RAW (Insta360 X5 DNG) parts of the window: opening a DNG, the development progress card,
+//! RAW (Insta360 ONE X2 / X5 DNG) parts of the window: opening a DNG, the development progress card,
 //! the engine setup dialog and the RAW section of Settings.
 
 use super::*;
@@ -80,7 +80,8 @@ impl App {
         let (tx, rx) = channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let c = ctx.clone();
-        rawjob::spawn(path.clone(), engine, rawjob::default_profile(), x5::RAW_W, cancel.clone(), tx, move || c.request_repaint());
+        let opts = rawjob::Options { stitch: self.settings.x5_stitch, width: None };
+        rawjob::spawn(path.clone(), engine, rawjob::default_profile(), opts, cancel.clone(), tx, move || c.request_repaint());
         self.load_error = None;
         self.develop = Some(DevelopJob {
             path,
@@ -347,7 +348,7 @@ impl App {
             });
             ui.label(
                 RichText::new(
-                    "Pano360 develops Insta360 X5 DNG files with RawTherapee, a free open-source RAW developer. \
+                    "Pano360 develops Insta360 ONE X2 and X5 DNG files with RawTherapee, a free open-source RAW developer. \
                      It is not included with Pano360 and is only needed for DNG files. Your photos stay on this PC.",
                 )
                 .size(13.0)
@@ -462,7 +463,7 @@ impl App {
             });
             ui.add_space(4.0);
             ui.label(RichText::new(format!("{} RAW processing", ic::APERTURE)).size(14.0).strong().color(TEXT));
-            theme::hint(ui, "Only needed for Insta360 X5 DNG files. JPEG panoramas never use it.");
+            theme::hint(ui, "Only needed for Insta360 ONE X2 and X5 DNG files. JPEG panoramas never use it.");
             egui::Frame::new().fill(theme::FIELD).corner_radius(10).inner_margin(Margin::same(12)).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 match &active {
@@ -484,8 +485,17 @@ impl App {
                         theme::hint(ui, "Opening a DNG offers to set it up.");
                     }
                 }
-                ui.label(RichText::new(format!("Profile: {} ({}) – the tested default for the X5", profile.name, profile.revision)).size(12.5).color(TEXT));
+                ui.label(RichText::new(format!("Profile: {} ({}) – the tested default for both cameras", profile.name, profile.revision)).size(12.5).color(TEXT));
             });
+            // X5 stitch geometry (ONE X2 files always use the shared model).
+            ui.label(RichText::new("X5 stitching").size(13.0).strong().color(TEXT));
+            ui.horizontal_wrapped(|ui| {
+                ui.radio_value(&mut self.settings.x5_stitch, x5::StitchChoice::Classic, "Classic (x5-72mp-1, default)")
+                    .on_hover_text("The tested X5 geometry");
+                ui.radio_value(&mut self.settings.x5_stitch, x5::StitchChoice::Shared, "Shared model (dual-x5-1, experimental)")
+                    .on_hover_text("Uses the lens calibration stored in each photo. Tighter seams on most test scenes, worse on some. Files without that calibration use Classic.");
+            });
+            theme::hint(ui, "Applies to the next X5 DNG you open. ONE X2 photos always use the shared model (dual-x2-1).");
             if installing {
                 self.install_progress(ui);
             } else {
@@ -589,9 +599,11 @@ impl App {
             ui.label(RichText::new(format!("{} Quick preview – developing…", ic::HOURGLASS)).size(12.5).color(WARN));
         }
         theme::hint(ui, &format!("{} Developed from the DNG with {} · {}", ic::APERTURE, i.engine, i.profile));
-        theme::hint(ui, &format!("Stitched by Pano360 ({}) – not Insta360's stitch.", i.stitch));
+        let experimental = if i.stitch.starts_with("dual-x5") { ", experimental" } else { "" };
+        theme::hint(ui, &format!("{} · stitched by Pano360 ({}{experimental}), not by the camera maker's software.", i.camera, i.stitch));
         if !i.leveled {
-            ui.label(RichText::new(format!("{} No gravity data in the file: the horizon may tilt – use Recenter & level.", ic::WARNING)).size(12.5).color(WARN));
+            let why = if i.camera.contains("ONE X2") { "Kept as shot (the ONE X2's tilt data is not read yet)" } else { "No gravity data in the file" };
+            ui.label(RichText::new(format!("{} {why}: the horizon may tilt – use Recenter & level.", ic::WARNING)).size(12.5).color(WARN));
         }
         if raw.full {
             theme::hint(ui, "Not saved yet. \"Save as JPEG…\" writes a new file; the DNG is never changed.");

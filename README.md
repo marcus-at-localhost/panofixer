@@ -3,11 +3,12 @@
 Pano360 is a Windows desktop app for viewing and fixing 360° JPEG panoramas.
 If a photo opens as a stretched rectangle in a 360° viewer, its panorama tags may be missing.
 Pano360 can restore those tags and choose where the viewer looks first without recompressing the image.
-Panoramas with a GPS position can be published to Google Street View straight from the app.
+It also turns Insta360 ONE X2 and X5 RAW photos (DNG) into finished panoramas, grades colors, exports flat views
+and tiny planets, and publishes panoramas with a GPS position to Google Street View.
 
 **[Download Pano360 for Windows x64](https://github.com/marcus-at-localhost/panofixer/releases/latest/download/pano360.exe)** · [Release notes and checksums](https://github.com/marcus-at-localhost/panofixer/releases) · [Changelog](CHANGELOG.md)
 
-![Pano360 showing the built-in city panorama with lens controls and a missing 360° metadata warning](docs/pano360.png)
+![Pano360 showing the built-in city panorama in the 360° view, with the Recenter & level and Color sections and the Settings button in the top bar](docs/pano360.png)
 
 ## Fix your first panorama
 
@@ -31,8 +32,8 @@ Panoramas with a GPS position can be published to Google Street View straight fr
 
 - **Lens and framing** (side panel → *View*, or the toolbar in the viewer's corner):
   - Lens presets *Dewarp* (straight lines), *Wide*, *Fisheye* and *Tiny planet* (keys `1`–`4`; tiny planet uses
-    Insta360 Studio's 150° / 0.95 – a small planet with sky around it, scroll to resize). The lens model is the
-    same as Insta360 Studio's (checked against its screenshots), the current look is named under the sliders, and
+    150° / 0.95 – a small planet with sky around it, scroll to resize). The lens model is checked against reference
+    proportions of common 360° editors, the current look is named under the sliders, and
     planets get tips plus one-click *1:1 frame* and *flip to rabbit hole*. Plus free
     *Field of view* (10–170°) and *Distortion* (0 = straight lines, 1 = stereographic / tiny planet, up to 1.5 =
     crystal ball). Zooming out past 120° keeps going by adding distortion; zooming in straightens the lens first.
@@ -44,14 +45,14 @@ Panoramas with a GPS position can be published to Google Street View straight fr
 - **Foldable side panel**: click a section title to fold it; the button at the top right hides the whole panel.
   Folds are remembered.
 - **Add or repair 360° metadata**: writes the Google Photo Sphere XMP tags (`GPano:*`, see
-  <https://developers.google.com/streetview/spherical-metadata>), the same job exiffixer.com does.
+  <https://developers.google.com/streetview/spherical-metadata>).
   Only the GPano tags are touched. EXIF, other XMP (tags, ratings, captions, GPS), the ICC profile and the
   image data stay byte-for-byte the same.
 - **Starting view (lossless)**: "Use current view" writes `InitialViewHeadingDegrees`, `InitialViewPitchDegrees` and
   `InitialHorizontalFOVDegrees`. `PoseHeadingDegrees` (compass heading, which some sites use as the start direction)
   can be edited under "All tags".
 - **Recenter & level (changes pixels)**:
-  - *Turn* (yaw) shifts pixel columns with wrap-around, like Photoshop's Offset filter. There is no resampling, but the
+  - *Turn* (yaw) shifts pixel columns with wrap-around (an offset filter). There is no resampling, but the
     JPEG is encoded again.
   - *Tilt* (pitch) and *Roll* re-project the sphere, which straightens a crooked horizon without stretching the poles.
   - "Center on current view" turns the image so what you are looking at becomes the center.
@@ -89,17 +90,29 @@ Amount slider, and **Save as .cube…** exports the whole grade for other apps. 
 available yet. Details, processing order and a calibration tool:
 [docs/GRADING.md](docs/GRADING.md).
 
-## Insta360 X5 RAW photos (DNG)
+## Insta360 ONE X2 and X5 RAW photos (DNG)
 
-Drop an X5 `.dng` into the window and Pano360 develops and stitches it into a full 11904 × 5952 panorama: a quick
-preview appears first, the full image about 20–30 seconds later, then every editor feature works as with a JPEG.
-**Save as JPEG…** writes `<name>-Natural.jpg` with 360° tags and the camera's date and GPS; the DNG is never changed.
+Drop an original ONE X2 or X5 `.dng` into the window and Pano360 develops and stitches it into a full panorama
+(ONE X2 6080 × 3040, X5 11904 × 5952). A quick preview appears within a second, the full image a few seconds
+(ONE X2) or about 20 seconds (X5) later, then every editor feature works as with a JPEG. **Save as JPEG…** writes
+`<name>-Natural.jpg` with 360° tags and the camera's date and GPS; the DNG is never changed.
+
+| Camera | RAW frame | Panorama | Horizon |
+| --- | --- | --- | --- |
+| Insta360 ONE X2 | 3040 × 6080, lenses top / bottom | 6080 × 3040 | as shot – level it with Recenter & level if needed |
+| Insta360 X5 | 11904 × 5952, lenses side by side | 11904 × 5952 | leveled automatically from the camera's gravity data |
+
+Other modes (ONE X2 3040 × 3040, X5 5888 × 2944) and other cameras are refused right away with the detected model
+and size, before anything is downloaded.
 
 Developing uses [RawTherapee](https://rawtherapee.com) (free, open source, GPL-3.0), which is not included. The first
 DNG asks once: **Download & enable** fetches the tested version from the official release and checks its SHA-256
 checksum (no admin rights), or point Pano360 to an existing installation. Everything runs on your PC; JPEG users never
-need it. The look is RawTherapee "Natural" with no extra sliders; stitching is Pano360's own (not Insta360's).
-Settings (gear icon) shows the engine and lets you switch back or remove it. Details: [docs/RAW.md](docs/RAW.md).
+need it. The look is RawTherapee "Natural" with no extra sliders. Stitching is Pano360's own, not the camera maker's:
+ONE X2 photos use a shared lens model fitted on overlap matches; X5 photos use the tested classic geometry by
+default, and **Settings → X5 stitching → Shared model** switches to the experimental shared one (tighter seams in
+most test scenes, worse in one). Settings (gear icon) also shows the engine and lets you switch back or remove it.
+Details: [docs/RAW.md](docs/RAW.md).
 
 ## Publish to Google Street View
 
@@ -126,8 +139,8 @@ deletes the sign-in there and revokes it at Google.
 After a successful upload Pano360 writes the Street View photo ID into the photo itself, as a metadata-only
 change (image data byte for byte, `.bak` backup per the save setting). The values live in the XMP packet next to the
 360° tags, namespace `http://ns.pano360.app/streetview/1.0/` (`Pano360SV:PhotoId`, `Pano360SV:ShareLink`,
-`Pano360SV:PublishedAt` in UTC); EXIF has no field for an external photo ID. ExifTool shows them with
-`exiftool -XMP:all photo.jpg`. When such a photo is opened, the Street View section shows "On Street View" with the
+`Pano360SV:PublishedAt` in UTC); EXIF has no field for an external photo ID. Any XMP metadata viewer shows them.
+When such a photo is opened, the Street View section shows "On Street View" with the
 Google Maps link and warns before a second upload. Uploads are also listed in
 `%APPDATA%\Pano360\streetview-history.json` as a fallback. Google
 reviews new photos, so they can take a while to appear on the map; remove them in Google Maps under
@@ -201,7 +214,8 @@ show it too (GNU toolchain only; with MSVC the window icon still works).
 
 ## Limits
 
-- JPEG panoramas, plus Insta360 X5 DNG files when RawTherapee is set up. Other RAW cameras are not supported.
+- JPEG panoramas, plus Insta360 ONE X2 (3040 × 6080) and X5 (11904 × 5952) DNG files when RawTherapee is set up.
+  Other RAW cameras and modes are not supported. ONE X2 RAW panoramas are not leveled automatically.
 - After Tilt or Roll, the embedded EXIF thumbnail can still show the old framing.
 - Tilt/Roll need a full 360 × 180° image. Partial panoramas can be viewed and tagged, and turned when they cover
   the full 360° horizontally.

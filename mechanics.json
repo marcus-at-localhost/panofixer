@@ -385,31 +385,31 @@
    "group": "lens",
    "value": 150,
    "unit": "deg",
-   "source": "Insta360 Studio tiny planet (attachments/picture-6.png), src/app.rs LENSES"
+   "source": "reference tiny planet screenshot (attachments/picture-6.png), src/app.rs LENSES"
   },
   {
    "name": "tiny planet preset distortion",
    "group": "lens",
    "value": 0.95,
-   "source": "Insta360 Studio tiny planet (attachments/picture-6.png), src/app.rs LENSES"
+   "source": "reference tiny planet screenshot (attachments/picture-6.png), src/app.rs LENSES"
   },
   {
    "name": "planet horizon share of half width at 150 deg / 0.95",
    "group": "lens",
    "value": 0.282,
-   "source": "src/render.rs planet_horizon_ratio; Insta360 Studio screenshot attachments/picture-6.png measures about 0.29"
+   "source": "src/render.rs planet_horizon_ratio; reference screenshot attachments/picture-6.png measures about 0.29"
   },
   {
    "name": "crystal ball outline share of half width at 150 deg / 1.04",
    "group": "lens",
    "value": 0.937,
-   "source": "src/render.rs ball_outline_ratio; Insta360 Studio screenshot attachments/picture-8.png measures 0.938"
+   "source": "src/render.rs ball_outline_ratio; reference screenshot attachments/picture-8.png measures 0.938"
   },
   {
    "name": "outside the sphere color",
    "group": "rendering",
    "value": "black",
-   "source": "src/render.rs BACKGROUND (as Insta360 Studio, attachments/picture-8.png)"
+   "source": "src/render.rs BACKGROUND (as the reference, attachments/picture-8.png)"
   },
   {
    "name": "tiny planet preset tilt",
@@ -522,7 +522,7 @@
   {
    "name": "RAW look",
    "group": "raw",
-   "value": "Natural (x5-natural.pp3, profile set x5-rt-1)",
+   "value": "Natural (x5-natural.pp3, profile set x5-rt-1), both cameras",
    "source": "src/rawjob.rs PROFILES"
   },
   {
@@ -535,9 +535,9 @@
   {
    "name": "RAW output size",
    "group": "raw",
-   "value": "11904 x 5952",
+   "value": "ONE X2 6080 x 3040, X5 11904 x 5952",
    "unit": "px",
-   "source": "src/x5.rs RAW_W, RAW_H"
+   "source": "src/x5.rs ONE_X2, X5 (Layout::out_w)"
   },
   {
    "name": "RAW output JPEG quality",
@@ -547,24 +547,49 @@
    "source": "src/rawjob.rs OUTPUT_QUALITY"
   },
   {
-   "name": "RAW stitch model",
+   "name": "RAW stitch geometry",
    "group": "raw",
-   "value": "x5-72mp-1",
-   "source": "src/x5.rs STITCH_MODEL"
+   "value": "ONE X2 dual-x2-1; X5 x5-72mp-1 (default) or dual-x5-1 (experimental)",
+   "source": "src/x5.rs Geometry::for_capture, StitchChoice"
   },
   {
    "name": "RAW seam blend slope",
    "group": "raw",
-   "value": 12,
+   "value": "x5-72mp-1: 12; dual-*: 18",
    "unit": "per unit z",
-   "source": "src/x5.rs stitch"
+   "source": "src/x5.rs CLASSIC_SLOPE, assets/raw/geometry/*.json blend_slope"
   },
   {
    "name": "RAW develop time",
    "group": "raw",
-   "value": "16-27",
+   "value": "ONE X2 3-4, X5 12-16",
    "unit": "s (test PC, measured)",
-   "source": "src/rawjob.rs develop"
+   "source": "--develop runs, docs/RAW.md"
+  },
+  {
+   "name": "RAW supported layouts",
+   "group": "raw",
+   "value": "Insta360 ONE X2 3040 x 6080 (top/bottom), Insta360 X5 11904 x 5952 (left/right)",
+   "source": "src/x5.rs LAYOUTS, identify"
+  },
+  {
+   "name": "RAW preview binning",
+   "group": "raw",
+   "value": "ONE X2 1, X5 2 (about 1500 px per lens)",
+   "source": "src/x5.rs Layout::preview_bin"
+  },
+  {
+   "name": "RAW compact calibration radius range",
+   "group": "raw",
+   "value": "0.40-0.60",
+   "unit": "of a lens square",
+   "source": "src/x5.rs validate_compact"
+  },
+  {
+   "name": "RAW leveling",
+   "group": "raw",
+   "value": "X5 from gravity records; ONE X2 none (manual)",
+   "source": "src/x5.rs Geometry::for_capture"
   }
  ]
 }

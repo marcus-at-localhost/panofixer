@@ -4,7 +4,9 @@
 
 ### Added
 
-- **Insta360 X5 RAW (DNG) photos**: drop a `.dng` and Pano360 develops it with RawTherapee's Natural look, stitches both lenses into a leveled 11904 × 5952 panorama and opens it in the editor. A quick preview shows within a second, the full image after about 20–30 seconds, with progress and Cancel. **Save as JPEG…** writes `<name>-Natural.jpg` (quality 95, 360° tags, date and GPS); the DNG is never changed.
+- **Insta360 ONE X2 and X5 RAW (DNG) photos**: drop an original `.dng` and Pano360 develops it with RawTherapee's Natural look, stitches both lenses into a full panorama (ONE X2 6080 × 3040, X5 11904 × 5952, X5 leveled automatically) and opens it in the editor. A quick preview shows within a second, the full image after about 5 seconds (ONE X2) or 15–25 seconds (X5), with progress and Cancel. **Save as JPEG…** writes `<name>-Natural.jpg` (quality 95, 360° tags, date and GPS); the DNG is never changed.
+- Unsupported DNGs (other cameras, ONE X2 3040 × 3040, X5 5888 × 2944) are refused immediately with the detected model and size, before any download is offered.
+- **Settings → X5 stitching**: the tested *Classic* geometry stays the default; the experimental *Shared model* uses the lens calibration stored in each photo (tighter seams in four of five test scenes, worse in one). ONE X2 photos always use the shared model.
 - RawTherapee is optional and not included: the first DNG offers a one-click download of the tested version (official release, SHA-256 checked, no admin rights) or uses an existing installation. **Settings** (gear icon) shows the engine and offers update, switch back, stop using and clean-up. Nothing is uploaded; work files are removed even after a crash.
 
 ### Fixed
@@ -15,20 +17,20 @@
 
 ### Added
 
-- **Look (LUT)** in the Color section: load a `.cube` 3D LUT (from DaVinci Resolve, Premiere, Photoshop and others) as a look with an Amount slider and a bypass switch, and save the whole grade as a 33³ `.cube` for other apps. 1D shapers, `DOMAIN_MIN`/`DOMAIN_MAX` and input ranges are read; values are treated as sRGB.
+- **Look (LUT)** in the Color section: load a `.cube` 3D LUT (from video and photo editors) as a look with an Amount slider and a bypass switch, and save the whole grade as a 33³ `.cube` for other apps. 1D shapers, `DOMAIN_MIN`/`DOMAIN_MAX` and input ranges are read; values are treated as sRGB.
 - The View section names the current look (Dewarp, Wide, Fisheye, Tiny planet, Rabbit hole, Crystal ball) and says what it is good for. Lens buttons show their exact values on hover.
 - Tiny planet tips right where you need them: turn the planet so the subject is on top, use distortion to size it, level the horizon first. One click switches to a square 1:1 frame or flips between tiny planet and rabbit hole (looking up).
 - **Color** section: non-destructive colour grading with presets, a one-slider **Enhance** (shadow lift, highlight roll-off, vibrance) and **Adjust** sliders (Exposure, Highlights, Shadows, Contrast, Brightness, Black point, Saturation, Vibrance, Temperature, Tint). Each group can be bypassed or reset; "Hold to compare" shows the original. The grade appears in the 360° and flat views, flat exports and saves, is part of undo/redo, and also works on partial panoramas. A "Woodland backlight" preset is included. Enhance, Black point, Brightness, Vibrance and Temperature are calibrated against reference exports of one backlit woodland scene (combined-preset error 5.2 levels RMS instead of 11.2); other scenes are untested.
 
 ### Fixed
 
-- Outside the sphere (crystal ball, distortion above 1) and outside partial panoramas is now black, as in Insta360 Studio, instead of dark grey in the view and in exports.
+- Outside the sphere (crystal ball, distortion above 1) and outside partial panoramas is now black instead of dark grey in the view and in exports.
 
 ## [0.3.1] - 2026-12-19
 
 ### Fixed
 
-- **Tiny planet** now looks like Insta360 Studio's: field of view 150° and distortion 0.95 give a small planet with the sky wrapped around it, instead of a planet that filled the whole frame. Zooming in grows the planet without flattening it, zooming out shrinks it.
+- **Tiny planet** now has the classic look: field of view 150° and distortion 0.95 give a small planet with the sky wrapped around it, instead of a planet that filled the whole frame. Zooming in grows the planet without flattening it, zooming out shrinks it.
 - Wide lenses are sharp everywhere: each pixel picks its own detail level, so the stretched sky at the edges is no longer blurry and the squeezed ground in the middle no longer flickers.
 
 ## [0.3.0] - 2026-12-19
