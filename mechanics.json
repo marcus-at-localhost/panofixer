@@ -775,16 +775,16 @@
   {
    "name": "fill context factor",
    "group": "retouch",
-   "value": 1.7,
-   "unit": "x marked radius",
+   "value": 0.5,
+   "unit": "x marked radius, added as a margin",
    "source": "src/retouch.rs CONTEXT_FACTOR"
   },
   {
-   "name": "fill context extra",
+   "name": "fill context margin range",
    "group": "retouch",
-   "value": 3,
+   "value": [4, 15],
    "unit": "deg",
-   "source": "src/retouch.rs CONTEXT_EXTRA_DEG"
+   "source": "src/retouch.rs CONTEXT_MIN_DEG/CONTEXT_EXTRA_MAX_DEG"
   },
   {
    "name": "fill context max",
@@ -796,7 +796,7 @@
   {
    "name": "fill work picture max",
    "group": "retouch",
-   "value": 2048,
+   "value": 3072,
    "unit": "px",
    "source": "src/retouch.rs FILL_MAX_PX"
   },
@@ -811,7 +811,7 @@
    "name": "fill area growth",
    "group": "retouch",
    "value": 0.00333,
-   "unit": "of work picture (min 2 px)",
+   "unit": "of work picture (min 2 px, zero after erasing marks)",
    "source": "src/retouch.rs GROW_SHARE"
   },
   {

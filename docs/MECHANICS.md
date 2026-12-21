@@ -115,11 +115,11 @@ Full description: docs/RAW.md.
 | Brush radius | default 40, range 4–250 screen points (logarithmic slider) | `retouch_ui::BRUSH_*` |
 | Brush stamps | every 0.3 × brush radius along a stroke; stored as sphere directions | `retouch_ui::STAMP_SPACING` |
 | "Mark the nadir" circle | default 20°, range 3–50° from straight down (of the turned/leveled image) | `retouch_ui::NADIR_*` |
-| "Look straight down" | Dewarp lens, 110° field of view, tilt −89.9° | `retouch_ui::LOOK_DOWN_FOV`, `App::look_down` |
+| "Look down" | Dewarp lens, 110° field of view, tilt −89.9° | `retouch_ui::LOOK_DOWN_FOV`, `App::look_down` |
 | Largest area per fix | 65° angular radius (130° across) | `retouch::MAX_AREA_DEG` |
-| Work picture | rectilinear, centered on the marks; Fill half angle = radius × 1.7 + 3° (max 72°), Clone = radius + 1° | `retouch::CONTEXT_*`, `retouch::make_patch` |
-| Work picture size | one panorama pixel per pixel in the middle; Fill max 2048 px, Clone max 3072 px | `retouch::FILL_MAX_PX`, `CLONE_MAX_PX` |
-| Fill area growth / soft edge | 1/300 / 1/250 of the work picture, at least 2 px each | `retouch::GROW_SHARE`, `FEATHER_SHARE` |
+| Work picture | rectilinear, centered on the marks; Texture and AI half angle = radius + clamp(radius × 0.5, 4°, 15°) (max 72°), Clone = radius + 1° | `retouch::CONTEXT_*`, `retouch::make_patch` |
+| Work picture size | one panorama pixel per pixel in the middle; Texture, AI, and Clone max 3072 px | `retouch::FILL_MAX_PX`, `CLONE_MAX_PX` |
+| Fill area growth / soft edge | 1/300 / 1/250 of the work picture, at least 2 px each. An erased selection keeps its refined boundary and only gets the soft edge | `retouch::GROW_SHARE`, `FEATHER_SHARE` |
 | Fill patch size | 7 × 7 px | `retouch::PATCH_RADIUS` |
 | Fill pyramid | halves while the short side stays ≥ 40 px and ≥ 300 source patches remain | `retouch::inpaint` |
 | Fill start (coarsest level) | onion peel: each ring pixel copies the best-matching source patch center | `retouch::inpaint` |
@@ -127,7 +127,7 @@ Full description: docs/RAW.md.
 | Matching | scanline-order patch matching with random search, 16-row strips in parallel, alternating direction | `retouch::inpaint` |
 | Vote weighting | e^(−d / 2σ²), σ² = 25 % quantile of match distances (10 % on the last full-size pass) | `retouch::VOTE_SHARP*` |
 | Clone | copies the sphere rotated by the smallest rotation from the first stroke point to the Alt+click source | `retouch::rotation_between` |
-| History | each fix is one undo step; pending marks are not part of the history | `Snapshot::retouch` |
+| History | each repair is one undo step, including its alternate result. A pending mask has its own stroke undo | `Snapshot::retouch` |
 
 ## Saving – two modes
 

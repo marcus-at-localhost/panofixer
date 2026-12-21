@@ -225,7 +225,11 @@ nadir then looks like a flat photo of the ground), fills it with Pano360's own m
 matching and voting (onion-peel start, scanline-order matching, sharp voting), and blends the result
 back on the sphere with a soft edge. Clone copies the sphere through a rotation. Fixes are stored as
 patches in the edit history and applied to the decoded pixels before Turn/Tilt/Roll and the grade.
-No AI model for now.
+The optional local AI model uses the same patch interface.
 **Why:** Works offline in the single executable without a large model download, is deterministic and
-testable, and keeps pixels outside the fixes untouched. An optional local AI fill can be added later
-behind the same patch interface.
+testable, and keeps pixels outside the feathered repair untouched.
+
+**Selection and comparison:** Ordered sphere strokes paint and erase a shared selection. Remove
+captures its source pixels and mask. The latest repair can replace its top patch using another
+method. Matching history snapshots are amended in place to preserve subsequent color and geometry
+steps. Cached variants can be applied without rerunning inference.

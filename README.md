@@ -83,28 +83,24 @@ returns a failure status when no INSP files are found, a file is refused or the 
 
 </details>
 
-## Retouch: remove the tripod
+## Retouch: remove objects
 
-The **Retouch** section removes the tripod, a selfie stick, your hand or anything else from the panorama.
+Use **Retouch** in the 360° view to remove a tripod, camera rig, person, or small distraction.
 
-![The Retouch section with the nadir marked in red, seen straight down, and the brush circle](docs/retouch.png)
+![The Retouch panel with a pending selection in the 360° view](docs/retouch.png)
 
-1. Click **Look straight down**. The spot under the camera (nadir) appears without lens distortion,
-   like a normal photo of the ground.
-2. Choose **Mark** and paint over the object with the left mouse button (right-drag still looks around,
-   the wheel zooms, **Brush** sets the size). **Mark the nadir** adds a circle around the spot straight
-   down (3–50°, default 20°). Ctrl+Z takes back the last stroke; **Clear** removes all marks.
-3. Click **Remove marked area**. Pano360 rebuilds the area from the texture around it (patch-based
-   content-aware fill, no AI and no download). A 12K panorama takes a few seconds.
-4. For details, choose **Clone**: Alt+click where to copy from, then paint. Each stroke is one fix and keeps
-   the same offset until you Alt+click again.
+1. Choose **Brush** and paint the whole object. Use **Eraser** to refine the selection. Right-drag looks
+   around, the wheel zooms, and Ctrl+Z reverses the last selection stroke.
+2. Click **Remove**. Texture is built in. Choose **Remove with AI** in the options menu to use the
+   optional 30 MB local model.
+3. Use **Before** to view the same area before the repair. **Try AI** and **Try Texture** use the
+   same selection and starting pixels. Once both repairs are ready, choose the result you prefer.
+4. **Look down** shows the nadir. The options menu contains **Mark the nadir**, **Clear selection**,
+   and **Clone**. With Clone, Alt+click where to copy from, then paint.
 
-Marks stay on the scene while you look around, in any lens. Each fix is one undo step (Ctrl+Z / Ctrl+Y).
-Fixes go into the panorama's own pixels, so the next fill can use them, and they work together with Turn,
-Tilt, Roll and Color. Saving encodes the image again with the JPEG quality controls. Areas up to 130° across
-can be fixed at once. Fill works best on ground with repeating texture (grass, gravel, floor). Large areas with
-distinct structure can show repeats; there, fix it in parts or use Clone. A RAW profile change requires
-undoing the fixes first.
+Each repair is one undo step. Saving encodes the image again with the JPEG quality controls. Repairs
+can cover areas up to 130° across. For demanding backgrounds, inspect the result at high zoom. A RAW
+profile change requires undoing the repairs first.
 
 ## Color grading
 
@@ -272,8 +268,7 @@ Automated checks (they open the window without focus, behind other windows, and 
   rating and comment kept. It also checks the Street View list for the demo photo (GPS, heading and date read;
   missing tags and unsaved changes block publishing) and writes a sample Street View ID into a copy of the demo
   (read back, image data and other tags unchanged, photo recognized as published). Finally it presses Ctrl+Z / Ctrl+Y
-  after two edits and checks each step. Retouch: it looks straight down, paints a brush stroke and marks the
-  nadir to remove the demo's dark tripod spot, clones with Alt+click, undoes the clone and saves a copy, checking
+  after two edits and checks each step. Retouch: it looks straight down, stages a brush stroke, erases and undoes the erase, then presses Remove to fix the demo's dark tripod spot, clones with Alt+click, undoes the clone and saves a copy, checking
   that the spot is gone and the rest is unchanged. It then opens a generated ONE X2 360° photo, checks that it is
   stitched without a RAW engine, saves it and checks the saved file and that the photo is unchanged.
   Results go to the JSON file.

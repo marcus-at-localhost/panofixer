@@ -4,13 +4,9 @@
 
 ### Added
 
-- **Retouch: removed on release and optional AI.** Each brush stroke (and Mark the nadir) is removed as soon as you let go; turn off "Remove right after painting" to mark several areas and press Remove. "Remove with: Texture | AI": AI uses an optional 30 MB model (MI-GAN, MIT license), downloaded on request from a pinned address, checksum-verified, run on this PC. "Try again with AI/Texture" redoes the last removal the other way. Long strokes (shadows) no longer get blurry.
-- **Retouch: remove the tripod** (or a selfie stick, your hand, anything else). **Look straight down** shows the
-  nadir without lens distortion; paint over the object with **Mark** (or **Mark the nadir** for a circle around the
-  spot under the camera) and click **Remove marked area**: Pano360 rebuilds it from the surrounding texture with a
-  patch-based content-aware fill, offline and without a download. **Clone** copies another area (Alt+click the
-  source, then paint). Marks stay on the scene while you look around; each fix is one undo step; saving re-encodes
-  the image with the JPEG quality controls and keeps all metadata. The self-test removes the demo's tripod spot.
+- **Retouch:** Brush and Eraser refine the selection before Remove applies a repair. Before previews the
+  original area, and AI and Texture use the same mask and source. Switching results keeps later color
+  and leveling edits and uses one undo step. The optional 30 MB AI model runs on this PC.
 
 ## [0.6.1] - 2026-12-21
 

@@ -51,7 +51,17 @@ pub struct Stamp {
     pub r: f32,
 }
 
-pub type Stroke = Vec<Stamp>;
+#[derive(Clone, Debug, Default)]
+pub struct Stroke {
+    pub stamps: Vec<Stamp>,
+    pub erase: bool,
+}
+
+impl From<Vec<Stamp>> for Stroke {
+    fn from(stamps: Vec<Stamp>) -> Self {
+        Self { stamps, erase: false }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Method {
@@ -96,6 +106,14 @@ impl Stack {
         let mut v: Vec<Arc<Patch>> = self.0.as_ref().clone();
         v.push(p);
         Stack(Arc::new(v))
+    }
+
+    pub fn replacing_last(&self, patch: Arc<Patch>) -> Stack {
+        let mut patches = self.0.as_ref().clone();
+        if let Some(last) = patches.last_mut() {
+            *last = patch;
+        }
+        Stack(Arc::new(patches))
     }
 }
 
@@ -160,7 +178,8 @@ pub fn rotation_between(a: [f32; 3], b: [f32; 3]) -> Mat3 {
 pub fn extent(strokes: &[Stroke]) -> Option<([f32; 3], f32)> {
     let mut s = [0.0f32; 3];
     let mut any = false;
-    for st in strokes.iter().flatten() {
+    let stamps = || strokes.iter().filter(|s| !s.erase).flat_map(|s| &s.stamps);
+    for st in stamps() {
         let w = st.r * st.r;
         for i in 0..3 {
             s[i] += st.dir[i] * w;
@@ -170,8 +189,8 @@ pub fn extent(strokes: &[Stroke]) -> Option<([f32; 3], f32)> {
     if !any {
         return None;
     }
-    let c = if s.iter().all(|v| v.abs() < 1e-9) { strokes.iter().flatten().next()?.dir } else { norm(s) };
-    let r = strokes.iter().flatten().map(|st| angle(c, st.dir) + st.r).fold(0.0f32, f32::max);
+    let c = if s.iter().all(|v| v.abs() < 1e-9) { stamps().next()?.dir } else { norm(s) };
+    let r = stamps().map(|st| angle(c, st.dir) + st.r).fold(0.0f32, f32::max);
     Some((c, r))
 }
 
@@ -205,9 +224,18 @@ impl Grid {
         let mut m = vec![false; n * n];
         let px_per_plane = n as f32 / (2.0 * self.tan_half);
         let t = render::transpose(&self.frame);
-        for st in strokes.iter().flatten() {
+        let stamps = strokes.iter().flat_map(|s| s.stamps.iter().map(move |stamp| (stamp, !s.erase)));
+        for (st, paint) in stamps {
             let l = render::apply(&t, st.dir);
             if l[2] <= 1e-3 {
+                if !paint && l[2].clamp(-1.0, 1.0).acos() < st.r + (self.tan_half * 2.0_f32.sqrt()).atan() {
+                    let cr = st.r.cos();
+                    for (i, marked) in m.iter_mut().enumerate() {
+                        if *marked && dot(self.dir(i % n, i / n), st.dir) >= cr {
+                            *marked = false;
+                        }
+                    }
+                }
                 continue;
             }
             let theta = l[2].clamp(-1.0, 1.0).acos();
@@ -223,8 +251,8 @@ impl Grid {
             for y in y0..y1 {
                 for x in x0..x1 {
                     let i = y * n + x;
-                    if !m[i] && dot(self.dir(x, y), st.dir) >= cr {
-                        m[i] = true;
+                    if m[i] != paint && dot(self.dir(x, y), st.dir) >= cr {
+                        m[i] = paint;
                     }
                 }
             }
@@ -310,7 +338,8 @@ pub fn make_patch(pano: &Pano, job: &Job) -> Result<Patch, String> {
     if !hole.iter().any(|&h| h) {
         return Err("The marked area is too small.".into());
     }
-    let grow = ((n as f32 * GROW_SHARE).round() as usize).max(2);
+    let refined = job.strokes.iter().any(|s| s.erase);
+    let grow = if refined { 0 } else { ((n as f32 * GROW_SHARE).round() as usize).max(2) };
     let feather = ((n as f32 * FEATHER_SHARE).round() as usize).max(2) as f32;
 
     let mut rgb = vec![[0.0f32; 3]; n * n];
@@ -438,19 +467,36 @@ fn ai_fill(rgb: &mut [[f32; 3]], n: usize, hole: &[bool], usable: &[bool]) -> Re
     let m = crate::aimodel::SIZE;
     let small = resample(rgb, n, x0, y0, side, m);
     let k = side as f32 / m as f32;
-    // Keep a model pixel only if its whole footprint is known.
-    let mut keep = vec![true; m * m];
-    for y in 0..side {
-        for x in 0..side {
-            let i = (y0 + y) * n + x0 + x;
-            if !usable[i] {
-                let (sx, sy) = (((x as f32 / k) as usize).min(m - 1), ((y as f32 / k) as usize).min(m - 1));
-                keep[sy * m + sx] = false;
-            }
+    // Test the same source footprint the RGB sampler uses. Scattering the work mask into
+    // model pixels leaves gaps when a small crop is enlarged.
+    let bounds = |i: usize| {
+        if k > 1.0 {
+            ((i as f32 * k) as usize, (((i + 1) as f32 * k).ceil() as usize).min(side))
+        } else {
+            let p = ((i as f32 + 0.5) * k - 0.5).clamp(0.0, (side - 1) as f32);
+            (p.floor() as usize, p.ceil() as usize + 1)
         }
-    }
+    };
+    let keep: Vec<bool> = (0..m * m).map(|i| {
+        let (a, b) = bounds(i % m);
+        let (c, d) = bounds(i / m);
+        (c..d).all(|y| (a..b).all(|x| usable[(y0 + y) * n + x0 + x]))
+    }).collect();
     let small8: Vec<u8> = small.iter().flat_map(|c| [c[0].round().clamp(0.0, 255.0) as u8, c[1].round().clamp(0.0, 255.0) as u8, c[2].round().clamp(0.0, 255.0) as u8]).collect();
-    let out = crate::aimodel::inpaint(&small8, &keep)?;
+    #[cfg(test)]
+    let external = std::env::var_os("PANO360_RETOUCH_AI_OUTPUT").map(|path| -> Result<Vec<u8>, String> {
+        let im = image::open(path).map_err(|e| e.to_string())?.to_rgb8();
+        if im.dimensions() != (m as u32, m as u32) {
+            return Err("Comparison output must have the model input dimensions.".into());
+        }
+        Ok(im.into_raw())
+    }).transpose()?;
+    #[cfg(not(test))]
+    let external: Option<Vec<u8>> = None;
+    let out = match external {
+        Some(rgb) => rgb,
+        None => crate::aimodel::inpaint(&small8, &keep)?,
+    };
     #[cfg(test)]
     if let Some(dir) = std::env::var_os("PANO360_RETOUCH_DEBUG") {
         let d = std::path::Path::new(&dir);
@@ -552,20 +598,26 @@ pub struct MarkMap {
     pub w: usize,
     pub h: usize,
     pub px: Vec<u8>,
+    count: usize,
 }
 
 impl Default for MarkMap {
     fn default() -> Self {
-        MarkMap { w: MARK_MAP_W, h: MARK_MAP_W / 2, px: vec![0; MARK_MAP_W * MARK_MAP_W / 2] }
+        MarkMap { w: MARK_MAP_W, h: MARK_MAP_W / 2, px: vec![0; MARK_MAP_W * MARK_MAP_W / 2], count: 0 }
     }
 }
 
 impl MarkMap {
     pub fn clear(&mut self) {
         self.px.iter_mut().for_each(|v| *v = 0);
+        self.count = 0;
     }
 
-    pub fn stamp(&mut self, s: &Stamp) {
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    pub fn stamp(&mut self, s: &Stamp, erase: bool) {
         let (w, h) = (self.w, self.h);
         let (_, lat) = render::dir_to_lonlat(s.dir);
         let row = |lat: f32| (0.5 - lat / PI) * h as f32;
@@ -576,8 +628,15 @@ impl MarkMap {
             let la = (0.5 - (y as f32 + 0.5) / h as f32) * PI;
             for x in 0..w {
                 let lo = ((x as f32 + 0.5) / w as f32 - 0.5) * 2.0 * PI;
-                if dot(render::lonlat_to_dir(lo, la), s.dir) >= cr {
-                    self.px[y * w + x] = 255;
+                let px = &mut self.px[y * w + x];
+                if (*px == 0) != erase && dot(render::lonlat_to_dir(lo, la), s.dir) >= cr {
+                    if erase {
+                        *px = 0;
+                        self.count -= 1;
+                    } else {
+                        *px = 255;
+                        self.count += 1;
+                    }
                 }
             }
         }
@@ -1134,7 +1193,7 @@ mod tests {
                 [120, 170, 235]
             }
         });
-        let job = Job { method: Method::Fill, strokes: vec![vec![Stamp { dir: [0.0, -1.0, 0.0], r: 15f32.to_radians() }]], clone_rot: None };
+        let job = Job { method: Method::Fill, strokes: vec![vec![Stamp { dir: [0.0, -1.0, 0.0], r: 15f32.to_radians() }].into()], clone_rot: None };
         let patch = make_patch(&pano, &job).unwrap();
         let out = rebuild(&pano, &[Arc::new(patch)]);
         let l = &out.levels[0];
@@ -1160,7 +1219,7 @@ mod tests {
         // Target left of the seam (red), source on the blue half.
         let t = render::lonlat_to_dir(-0.6, 0.0);
         let s = render::lonlat_to_dir(0.6, 0.0);
-        let job = Job { method: Method::Clone, strokes: vec![vec![Stamp { dir: t, r: 0.1 }]], clone_rot: Some(rotation_between(t, s)) };
+        let job = Job { method: Method::Clone, strokes: vec![vec![Stamp { dir: t, r: 0.1 }].into()], clone_rot: Some(rotation_between(t, s)) };
         let patch = make_patch(&pano, &job).unwrap();
         let out = rebuild(&pano, &[Arc::new(patch)]);
         let (lon, _) = (-0.6f32, 0.0f32);
@@ -1181,7 +1240,7 @@ mod tests {
         let placement = Placement { full_w: w as f32, full_h: h as f32, left: 0.0, top: 0.0, crop_w: w as f32, crop_h: h as f32 };
         let pano = Pano::new(Level { w, h, rgb: img.into_raw() }, placement);
         let deg: f32 = std::env::var("PANO360_RETOUCH_DEG").ok().and_then(|v| v.parse().ok()).unwrap_or(20.0);
-        let job = Job { method: Method::Fill, strokes: vec![vec![Stamp { dir: [0.0, -1.0, 0.0], r: deg.to_radians() }]], clone_rot: None };
+        let job = Job { method: Method::Fill, strokes: vec![vec![Stamp { dir: [0.0, -1.0, 0.0], r: deg.to_radians() }].into()], clone_rot: None };
         let t0 = std::time::Instant::now();
         let patch = make_patch(&pano, &job).unwrap();
         let t1 = t0.elapsed();
@@ -1205,7 +1264,7 @@ mod tests {
         let placement = Placement { full_w: w as f32, full_h: h as f32, left: 0.0, top: 0.0, crop_w: w as f32, crop_h: h as f32 };
         let pano = Pano::new(Level { w, h, rgb: img.into_raw() }, placement);
         let t = 55f32.to_radians().tan();
-        let stroke: Stroke = marks
+        let stamps: Vec<Stamp> = marks
             .split(';')
             .filter(|m| !m.is_empty())
             .map(|m| {
@@ -1215,7 +1274,7 @@ mod tests {
                 Stamp { dir: norm([u, -1.0, z]), r: v[2].to_radians() }
             })
             .collect();
-        let job = Job { method, strokes: vec![stroke], clone_rot: None };
+        let job = Job { method, strokes: vec![stamps.into()], clone_rot: None };
         let t0 = std::time::Instant::now();
         let patch = make_patch(&pano, &job).unwrap();
         println!("{method:?} {:.2} s", t0.elapsed().as_secs_f32());
@@ -1259,4 +1318,27 @@ mod tests {
         }
     }
 
+
+    #[test]
+    fn eraser_and_repaint_match_the_overlay_at_the_seam_and_nadir() {
+        for dir in [[0.0, 0.0, -1.0], [0.0, -1.0, 0.0]] {
+            let brush = Stroke::from(vec![Stamp { dir, r: 0.2 }]);
+            let erase = Stroke { stamps: vec![Stamp { dir, r: 0.1 }], erase: true };
+            let repaint = Stroke::from(vec![Stamp { dir, r: 0.025 }]);
+            let grid = Grid { frame: frame_for(dir), tan_half: 0.3, n: 101 };
+            let mut overlay = MarkMap::default();
+            let mut strokes = Vec::new();
+            for (stroke, expected) in [(brush, true), (erase, false), (repaint, true)] {
+                for stamp in &stroke.stamps {
+                    overlay.stamp(stamp, stroke.erase);
+                }
+                strokes.push(stroke);
+                let mask = grid.mask(&strokes);
+                assert_eq!(mask[50 * 101 + 50], expected);
+                assert_eq!(overlay.at(dir), expected);
+                assert!(mask[50 * 101 + 75]);
+                assert!(overlay.at(grid.dir(75, 50)));
+            }
+        }
+    }
 }

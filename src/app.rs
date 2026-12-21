@@ -45,8 +45,6 @@ struct Settings {
     x5_stitch: x5::StitchChoice,
     /// Improve seams with optical flow (experimental) for the next DNG or INSP opened.
     seam_flow: bool,
-    /// Retouch: remove each brush stroke right after it is painted.
-    retouch_auto: bool,
     /// Retouch: remove with the optional AI model (when installed) instead of texture.
     retouch_ai: bool,
 }
@@ -67,7 +65,6 @@ impl Default for Settings {
             export_dir: None,
             x5_stitch: x5::StitchChoice::Classic,
             seam_flow: false,
-            retouch_auto: true,
             retouch_ai: false,
         }
     }
@@ -338,6 +335,16 @@ struct History {
     redo: Vec<Snapshot>,
     /// The state the last step ended in.
     base: Snapshot,
+}
+
+impl History {
+    fn replace_retouch(&mut self, old: &retouch::Stack, new: &retouch::Stack) {
+        for snapshot in self.undo.iter_mut().chain(&mut self.redo).chain(std::iter::once(&mut self.base)) {
+            if snapshot.retouch == *old {
+                snapshot.retouch = new.clone();
+            }
+        }
+    }
 }
 
 /// Steps kept per photo.
@@ -778,6 +785,7 @@ impl App {
     }
 
     fn restore(&mut self, s: Snapshot) {
+        self.set_retouch_before(false);
         self.e_yaw = s.e_yaw;
         self.e_pitch = s.e_pitch;
         self.e_roll = s.e_roll;
@@ -1419,6 +1427,7 @@ impl App {
         let [o, s, f, g, r, next, prev, z, y, e, f11, k1, k2, k3, k4, esc] = keys;
         if esc && self.rt.tool != retouch_ui::Tool::Look {
             self.rt.tool = retouch_ui::Tool::Look;
+            self.set_retouch_before(false);
         }
         let shift = ctx.input(|i| i.modifiers.shift);
         if f11 {
@@ -1596,7 +1605,11 @@ impl App {
             if self.doc.is_some() {
                 match self.mode {
                     Mode::Sphere if self.retouch_painting() => {
-                        let t = if self.rt.tool == retouch_ui::Tool::Clone { "Alt+click: copy from · paint to clone" } else { "Paint over what should go" };
+                        let t = match self.rt.tool {
+                            retouch_ui::Tool::Clone => "Alt+click: copy from · paint to clone",
+                            retouch_ui::Tool::Erase => "Erase from the selection",
+                            _ => "Paint over what should go",
+                        };
                         hint(ui, ic::PAINT_BRUSH, t);
                         hint(ui, ic::HAND_GRABBING, "Right-drag to look around · Esc ends the brush");
                     }
@@ -2929,7 +2942,11 @@ impl App {
         let dt = ctx.input(|i| i.stable_dt).min(0.05);
 
         let alt = self.profile_compare == Some(true) && self.prev.is_some();
-        let shown = if alt { self.prev.as_ref().map(|p| p.preview.clone()) } else { self.doc.as_ref().map(|d| d.pano.clone()) };
+        let shown = if alt {
+            self.prev.as_ref().map(|p| p.preview.clone())
+        } else {
+            self.retouch_before().or_else(|| self.doc.as_ref().map(|d| d.pano.clone()))
+        };
         if let Some(pano) = shown {
             let ppp = ctx.pixels_per_point();
             match self.mode {
@@ -3716,8 +3733,6 @@ impl App {
                     f.retouch = true;
                     self.look_down(ctx.input(|i| i.time));
                     self.rt.tool = retouch_ui::Tool::Mark;
-                    // Keep the marks on screen: show the "Remove marked area" button instead.
-                    self.settings.retouch_auto = false;
                     self.rt.nadir_deg = 14.0;
                     self.mark_nadir();
                     let c = self.frame_rect(self.viewer_rect).center();
@@ -4530,6 +4545,38 @@ impl eframe::App for App {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replacing_retouch_variant_preserves_other_history_steps() {
+        let patch = |method| Arc::new(retouch::Patch {
+            method,
+            frame: render::edit_matrix(0.0, 0.0, 0.0),
+            tan_half: 1.0,
+            n: 1,
+            rgb: vec![0; 3],
+            alpha: vec![255],
+            reach: 0.1,
+        });
+        let initial = Snapshot::default();
+        let old = initial.retouch.with(patch(retouch::Method::Fill));
+        let new = old.replacing_last(patch(retouch::Method::Ai));
+        let repaired = Snapshot { retouch: old.clone(), ..initial.clone() };
+        let turned = Snapshot { e_yaw: 33.0, ..repaired.clone() };
+        let leveled = Snapshot { e_pitch: -4.0, ..turned.clone() };
+        let mut history = History {
+            undo: vec![initial, repaired],
+            redo: vec![leveled],
+            base: turned,
+        };
+        history.replace_retouch(&old, &new);
+        assert_eq!(history.undo.len(), 2);
+        assert!(history.undo[0].retouch.is_empty());
+        assert!(history.undo[1].retouch == new);
+        assert!(history.base.retouch == new);
+        assert_eq!(history.base.e_yaw, 33.0);
+        assert!(history.redo[0].retouch == new);
+        assert_eq!(history.redo[0].e_pitch, -4.0);
+    }
 
     #[test]
     fn browse_by_source_format() {

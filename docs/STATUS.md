@@ -1,21 +1,18 @@
 # Status
 
-_Last updated: 2026-12-21, after reviewing the Retouch tool (tripod/nadir removal). Update this file after
+_Last updated: 2026-12-21, after adding staged Retouch and result comparison. Update this file after
 every completed task._
 
-**Retouch AI (unreleased):** marks are removed on release; optional MI-GAN AI method (30 MB, on demand, pure-Rust inference, about 1 s). On the person's sand and leaf nadir samples texture looked cleaner than AI; AI is softer on large areas. Texture fill now caps the work picture at 3072 px with a margin-based context, which fixed the blurry long-shadow result.
+**Retouch (unreleased):** Brush and Eraser stage an editable selection. Remove applies Texture or the
+optional local 30 MB AI model. Before shows the pre-repair pixels. Once both result patches are ready,
+switching between them uses the same source and mask and retains the other edit history. The Options
+menu holds Clone, Mark the nadir, method selection, and AI model setup. Applying a patch rebuilds the
+panorama pyramid. RAW profile selection comes before Retouch because repairs depend on the development
+they were sampled from.
 
-**Retouch (unreleased):** Mark / Mark the nadir + Remove marked area (patch-based content-aware fill,
-no AI) and a Clone brush. Checked by the self-test on the demo and on one real 11968 × 5984 photo
-(20° nadir disk filled in about 3 s; plausible texture with some repetition). Not yet checked on the
-person's own tripod shots.
-
-The review reran the unit suite and all 16 desktop self-test steps successfully. The saved real-photo
-crop shows broken stonework through the filled area. Before expanding Retouch, test small and large
-tripod masks on textured and structured ground, and measure full-resolution memory across fill, Clone,
-and undo. Applying a local patch currently rebuilds the full panorama pyramid while retaining the
-original pyramid. RAW profile selection comes before Retouch because saved patches depend on the
-development they were sampled from.
+Verification: 108 release unit tests and all 16 desktop self-test checks passed. The desktop check
+stages a brush selection, verifies the erase stroke and its undo, applies Texture, checks Clone and
+undo, and verifies the saved JPEG.
 
 The architecture review found two distinct image-quality gaps. Flow can improve overlap agreement
 while bending visible edges. RAW tone and color are applied to the dual-fisheye frame before the
@@ -85,7 +82,7 @@ Feature detail is in [README.md](../README.md), [MECHANICS.md](MECHANICS.md),
 
 ## Known limitations
 
-- **Retouch:** non-AI fill; large areas with distinct structure (stones, walls, lines) can show repeats
+- **Retouch:** Texture fill can repeat detail on large areas with distinct structure (stones, walls, lines)
   or broken lines. One fix covers at most 65° from its center. Fixes are baked pixels: a RAW profile
   change requires undoing them first.
 - **Inputs:** JPEG panoramas, ONE X2 INSP photos (6080 × 3040), ONE X2 DNGs (3040 × 6080) and X5 DNGs
