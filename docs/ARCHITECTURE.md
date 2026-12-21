@@ -52,7 +52,8 @@ never change the person's settings.
 | `src/main.rs` | Argument parsing, CLI modes (`--develop`, `--stitch`, `--raw-engine`), window setup, exclusive output creation (`create_new`). |
 | `src/app.rs` | `App` state, `update`, input and shortcuts, top/status bars, side panel cards (file, view, 360° metadata, starting view, recenter & level, color, export, Street View, settings), save/export orchestration, undo/redo history, self-test scripts. |
 | `src/app/retouch_ui.rs` | Retouch card, brush input and marks overlay in the 360° view, background fixes and rebuilds, retouch self-test phases. |
-| `src/retouch.rs` | Retouch engine: brush stamps on the sphere, rectilinear work picture, content-aware fill (multi-scale patch matching + voting), clone, blending fixes into the equirectangular pixels, marks map. |
+| `src/retouch.rs` | Retouch engine: brush stamps on the sphere, rectilinear work picture, content-aware fill (multi-scale patch matching + voting), AI fill crop/resample, clone, blending fixes into the equirectangular pixels, marks map. |
+| `src/aimodel.rs` | Optional Retouch AI fill: LaMa ONNX model (208 MB, fixed 512 × 512 input), pinned download URL, SHA-256 check, pure-Rust tract inference. |
 | `src/app/raw_ui.rs` | RAW development card (Balanced, profile switching, compare), engine setup dialog, RAW progress UI. |
 | `src/auto.rs` | Event queue, frame counting, screenshot capture and report writing for `--screenshot` and `--self-test`. |
 | `src/render.rs` | Direction/camera math, equirectangular sampling with image pyramid, perspective lens rendering, full-sphere re-projection (Turn column shift; Tilt/Roll sphere re-projection). |
@@ -110,7 +111,10 @@ history. `Doc::base` keeps the decoded pixels; `Doc::pano` is `base` with the fi
 A new fix runs `retouch::make_patch` on the current `Doc::pano` in the background and blends it in;
 after undo/redo `App::retouch_sync` rebuilds from `base`. Saving, exporting and fixes wait until
 `applied` matches the history. Saves then use `Doc::pano` as the source pixels (before Turn/Tilt/Roll
-and the grade).
+and the grade). The Retouch card exposes Move, Brush, Eraser, and Clone; while a paint tool is active,
+Space+drag or right/middle-drag moves the view, and the tool returns to Move after a repair or Mark
+the nadir. Remove runs Texture (built in) or AI (`aimodel`: optional LaMa 208 MB ONNX model downloaded
+from a pinned URL, SHA-256 verified, run through tract); both produce `Patch`es on the same selection.
 
 **Color.** `Grade` is part of the edit snapshot and undo history. `effective_grade` inserts the
 Balanced table first (RAW only) and the view/export/save paths all use the same prepared tables.
@@ -132,6 +136,7 @@ so "Switch back" and "Compare" are instant.
 | --- | --- |
 | Window and app settings (eframe storage) | eframe's per-user storage under app id `pano360` |
 | RawTherapee engine and state | `PANO360_DATA` if set; else `Pano360-data` next to the exe if that folder exists (portable mode); else `%LOCALAPPDATA%\Pano360` (`rawengine::data_dir`) |
+| Optional LaMa Retouch AI model | `<data dir>\models\retouch-lama-512.onnx` (downloaded on request, SHA-256 checked) |
 | Street View OAuth client + token | `%APPDATA%\Pano360\google-account.json` |
 | Street View upload history fallback | `%APPDATA%\Pano360\streetview-history.json` |
 | Demo panorama for automated runs | `%TEMP%\pano360-auto` |

@@ -23,11 +23,11 @@ Check in the person's target 360° viewer or publishing site whether
 
 ## 2b. Retouch
 
-- Check the fill on the person's own tripod and selfie-stick shots; tune context size, patch size and
-  voting from what they show.
-- Optional local AI fill behind the same patch interface (model download on first use, like the RAW
-  engine), offered next to the built-in fill.
-- Reduce visible repeats on large fills (penalize reusing the same source area).
+- Check Texture and LaMa AI fills on the person's own tripod, selfie-stick, and shadow shots; tune
+  context size, patch size, and voting from what they show.
+- Validate the LaMa AI option (208 MB, on-demand download) on more real photos at inspection zoom;
+  keep Texture as the fast default and compare both results on the same selection.
+- Reduce visible repeats on large Texture fills (penalize reusing the same source area).
 
 ## 3. Color tools
 

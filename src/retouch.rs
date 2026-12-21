@@ -6,9 +6,11 @@
 //! the result as a [`Patch`]. Patches are blended back into the equirectangular pixels, in order,
 //! on the original pixel grid; the original pixels outside the patches never change.
 //!
-//! Two methods:
+//! Three methods:
 //! - **Fill** (content-aware): multi-scale patch matching (randomized nearest-neighbor search with
 //!   propagation) plus weighted voting rebuilds the marked area from texture around it.
+//! - **AI** (optional LaMa model, about 208 MB downloaded on demand): fills a 512 x 512 crop around
+//!   the hole with a pure-Rust ONNX inference engine and enlarges the result back into the hole.
 //! - **Clone**: copies another part of the sphere (rotated so the brush offset is kept).
 
 use crate::render::{self, Level, Mat3, Pano, Placement};
@@ -68,7 +70,7 @@ pub enum Method {
     /// Content-aware fill from texture around the area (built in).
     Fill,
     Clone,
-    /// AI fill (optional model), refined with texture from around the area.
+    /// AI fill with the optional LaMa model (about 208 MB, downloaded on demand).
     Ai,
 }
 

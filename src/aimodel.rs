@@ -1,7 +1,8 @@
-//! Optional AI fill for Retouch: a small image inpainting model (about 30 MB), downloaded on demand
-//! from a pinned address, checked against its SHA-256 checksum, and run on the CPU with a
-//! pure-Rust inference engine (no extra runtime to install). Nothing is downloaded until the person
-//! asks for it; the model stays in Pano360's private data folder and can be removed again.
+//! Optional AI fill for Retouch: the LaMa inpainting model (about 208 MB, fixed 512 x 512 input),
+//! downloaded on demand from a pinned address, checked against its SHA-256 checksum, and run on
+//! the CPU with a pure-Rust inference engine (no extra runtime to install). Nothing is downloaded
+//! until the person asks for it; the model stays in Pano360's private data folder and can be
+//! removed again.
 
 use crate::rawengine;
 use sha2::{Digest, Sha256};
@@ -12,16 +13,21 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tract_onnx::prelude::*;
 
-/// Model credit shown in the app (MIT license requires the copyright notice).
-pub const MODEL_CREDIT: &str = "MI-GAN inpainting model · MIT License · Copyright (c) 2024 Picsart AI Research (PAIR)";
+/// Model credit shown in the app (Apache License 2.0 attribution).
+pub const MODEL_CREDIT: &str = "LaMa inpainting model (Big-LaMa; ONNX port by Carve-Photos) · Apache License 2.0";
 /// Pinned revision of the published model file.
-pub const MODEL_URL: &str = "https://huggingface.co/andraniksargsyan/migan/resolve/406830d0fa60666da0071c342ad2fbc8f30c5c64/migan.onnx";
-pub const MODEL_BYTES: u64 = 29_546_882;
-pub const MODEL_SHA256: &str = "593eba0b7e04730f1b61c0a3cbca68d97d8d6a7ff5c6a44a7b9d7fcd880fc5ae";
+pub const MODEL_URL: &str = "https://huggingface.co/Carve/LaMa-ONNX/resolve/c3c0c9e468934d62e79c329e35d82dd09ff8c444/lama_fp32.onnx";
+pub const MODEL_BYTES: u64 = 208_044_816;
+pub const MODEL_SHA256: &str = "1faef5301d78db7dda502fe59966957ec4b79dd64e16f03ed96913c7a4eb68d6";
 /// The model works on square pictures of this size.
 pub const SIZE: usize = 512;
 
 pub fn path() -> PathBuf {
+    rawengine::data_root().join("models").join("retouch-lama-512.onnx")
+}
+
+/// The earlier 30 MB MI-GAN file; removed when the LaMa model is installed or removed.
+fn legacy_path() -> PathBuf {
     rawengine::data_root().join("models").join("retouch-migan-512.onnx")
 }
 
@@ -85,12 +91,15 @@ pub fn install(progress: &dyn Fn(u64, u64), cancel: &AtomicBool) -> Result<(), S
     })();
     if res.is_err() {
         let _ = std::fs::remove_file(&part);
+    } else {
+        let _ = std::fs::remove_file(legacy_path());
     }
     res
 }
 
 pub fn remove() -> Result<(), String> {
     *LOADED.lock().unwrap() = None;
+    let _ = std::fs::remove_file(legacy_path());
     match std::fs::remove_file(path()) {
         Ok(()) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -108,50 +117,53 @@ fn load() -> Result<Plan, String> {
         return Ok(p.clone());
     }
     let p = path();
-    let bytes = std::fs::read(&p).map_err(|_| "The AI model is not installed. Download it in the Retouch section.".to_string())?;
+    let bytes = std::fs::read(&p).map_err(|_| "The LaMa AI model is not installed. Download it in the Retouch section.".to_string())?;
     let digest: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
     if !digest.eq_ignore_ascii_case(MODEL_SHA256) {
-        return Err("The AI model file is damaged. Remove it and download it again.".into());
+        return Err("The LaMa AI model file is damaged. Remove it and download it again.".into());
     }
     let plan = tract_onnx::onnx()
         .model_for_read(&mut std::io::Cursor::new(bytes))
-        .and_then(|m| m.with_input_fact(0, u8::fact([1, 3, SIZE, SIZE]).into()))
-        .and_then(|m| m.with_input_fact(1, u8::fact([1, 1, SIZE, SIZE]).into()))
+        .and_then(|m| m.with_input_fact(0, f32::fact([1, 3, SIZE, SIZE]).into()))
+        .and_then(|m| m.with_input_fact(1, f32::fact([1, 1, SIZE, SIZE]).into()))
         .and_then(|m| m.into_optimized())
         .and_then(|m| m.into_runnable())
-        .map_err(|e| format!("The AI model could not be prepared: {e}"))?;
+        .map_err(|e| format!("The LaMa AI model could not be prepared: {e}"))?;
     let plan: Plan = plan;
     *LOADED.lock().unwrap() = Some(plan.clone());
     Ok(plan)
 }
 
 /// Fill a SIZE × SIZE RGB picture: `keep` marks the pixels to keep (false = fill).
+/// LaMa takes RGB in 0..1 (NCHW) and a float mask where 1 marks the hole; it returns 0..255 RGB.
 pub fn inpaint(rgb: &[u8], keep: &[bool]) -> Result<Vec<u8>, String> {
     let n = SIZE * SIZE;
     if rgb.len() != n * 3 || keep.len() != n {
         return Err("internal: wrong picture size for the AI model".into());
     }
     let plan = load()?;
-    let mut planar = vec![0u8; n * 3];
+    let mut planar = vec![0f32; n * 3];
     for i in 0..n {
         for c in 0..3 {
-            planar[c * n + i] = rgb[i * 3 + c];
+            planar[c * n + i] = rgb[i * 3 + c] as f32 / 255.0;
         }
     }
-    let mask: Vec<u8> = keep.iter().map(|&k| if k { 255 } else { 0 }).collect();
-    let image = Tensor::from_shape::<u8>(&[1, 3, SIZE, SIZE], &planar).map_err(|e| e.to_string())?;
-    let mask = Tensor::from_shape::<u8>(&[1, 1, SIZE, SIZE], &mask).map_err(|e| e.to_string())?;
+    let mask: Vec<f32> = keep.iter().map(|&k| if k { 0.0 } else { 1.0 }).collect();
+    let image = Tensor::from_shape(&[1, 3, SIZE, SIZE], &planar).map_err(|e| e.to_string())?;
+    let mask = Tensor::from_shape(&[1, 1, SIZE, SIZE], &mask).map_err(|e| e.to_string())?;
     let out = plan.run(tvec!(image.into(), mask.into())).map_err(|e| format!("The AI fill failed: {e}"))?;
     let t = out[0].clone().into_tensor();
-    let v = t.to_plain_array_view::<u8>().map_err(|e| e.to_string())?;
+    let v = t.to_plain_array_view::<f32>().map_err(|e| e.to_string())?;
     let o = v.as_slice().ok_or("internal: unexpected AI output layout")?;
     if o.len() != n * 3 {
         return Err("internal: unexpected AI output size".into());
     }
+    // Some exports return 0..1 instead of 0..255; handle both.
+    let scale = if o.iter().cloned().fold(f32::MIN, f32::max) <= 1.5 { 255.0 } else { 1.0 };
     let mut res = vec![0u8; n * 3];
     for i in 0..n {
         for c in 0..3 {
-            res[i * 3 + c] = o[c * n + i];
+            res[i * 3 + c] = (o[c * n + i] * scale).round().clamp(0.0, 255.0) as u8;
         }
     }
     Ok(res)

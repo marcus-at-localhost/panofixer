@@ -849,8 +849,34 @@
   {
    "name": "retouch brush buttons",
    "group": "controls",
-   "value": "left paints, right-drag looks, Alt+click clone source, Esc ends",
-   "source": "src/app/retouch_ui.rs App::retouch_view"
+   "value": "left paints or clones, Move / Space+drag / right-drag looks around, Alt+click picks clone source, Esc ends",
+   "source": "src/app/retouch_ui.rs App::retouch_view; src/app.rs App::viewer"
+  },
+  {
+   "name": "retouch tool after repair or nadir mark",
+   "group": "controls",
+   "value": "returns to Move",
+   "source": "src/app/retouch_ui.rs App::finish_fix, App::retouch_card"
+  },
+  {
+   "name": "LaMa AI model bytes",
+   "group": "retouch",
+   "value": 208044816,
+   "unit": "bytes",
+   "source": "src/aimodel.rs MODEL_BYTES"
+  },
+  {
+   "name": "LaMa AI model input size",
+   "group": "retouch",
+   "value": 512,
+   "unit": "px",
+   "source": "src/aimodel.rs SIZE"
+  },
+  {
+   "name": "LaMa AI fill time",
+   "group": "retouch",
+   "value": "about 12-15 s per 512 px crop after about 7 s first load (measured on this PC)",
+   "source": "docs/STATUS.md model evaluation"
   },
   {
    "name": "retouch save mode",

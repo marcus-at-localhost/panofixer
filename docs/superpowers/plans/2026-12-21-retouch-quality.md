@@ -44,3 +44,8 @@
 ### Task 4. Correct cast shadows
 
 - [ ] Use the shared mask for a separate shadow action. Apply a local gain with a soft transition to original pixels. Validate the field and pavement examples before choosing the automatic reference policy, and provide a strength or lit-reference control in context.
+
+### Task 5. Re-evaluate LaMa and simplify the Retouch card
+
+- [x] Re-measure the 208 MB Big LaMa export against the 30 MB model on the same tripod mask; adopt LaMa as the optional AI fill, keep Texture as the fresh-install default, and update docs, README, mechanics and screenshots.
+- [x] Expose Move, Brush, Eraser, Clone, Look down, Mark the nadir, the nadir radius, the method choice, model state, Clear, and the result comparison directly in the card. Allow Space+drag and right/middle-drag while painting, return to Move after a repair or nadir mark, and cover the navigation in `--self-test`.

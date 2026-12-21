@@ -50,8 +50,8 @@ other documents hold their own topic.
   generically ("video and photo editors", "the camera maker's software", "a metadata viewer").
   Exceptions only where needed to work: the supported cameras (Insta360 ONE X2 / X5, to identify
   files), Google Street View (the publishing target) and RawTherapee (the optional engine Pano360
-  downloads; its GPL attribution is required) and the MI-GAN model credit (optional Retouch AI
-  model; its MIT copyright notice is required).
+  downloads; its GPL attribution is required) and the LaMa model credit (optional Retouch AI
+  model; its Apache License 2.0 attribution is required).
 - **README stays current.** Every new user-visible feature gets a short description in `README.md`.
   Whenever the interface changes, refresh `docs/pano360.png` with a new app screenshot
   (`pano360.exe --screenshot docs\pano360.png`) and check it.

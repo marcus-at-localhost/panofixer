@@ -127,6 +127,8 @@ Full description: docs/RAW.md.
 | Matching | scanline-order patch matching with random search, 16-row strips in parallel, alternating direction | `retouch::inpaint` |
 | Vote weighting | e^(−d / 2σ²), σ² = 25 % quantile of match distances (10 % on the last full-size pass) | `retouch::VOTE_SHARP*` |
 | Clone | copies the sphere rotated by the smallest rotation from the first stroke point to the Alt+click source | `retouch::rotation_between` |
+| Retouch view while painting | Move tool, Space+drag, or right/middle-drag; the tool returns to Move after a repair or Mark the nadir | `App::retouch_card`, `App::viewer` |
+| LaMa AI model | 208 044 816 bytes, 512 × 512 input, pinned SHA-256; about 12–15 s per fill after about 7 s first load (measured on this PC, pure-Rust engine) | `aimodel::MODEL_*`, `aimodel::SIZE` |
 | History | each repair is one undo step, including its alternate result. A pending mask has its own stroke undo | `Snapshot::retouch` |
 
 ## Saving – two modes
@@ -164,7 +166,7 @@ Full description: docs/RAW.md.
 | `1`–`4` | lens presets |
 | `F` | 360° ↔ flat |
 | Ctrl+E | export |
-| Retouch: left mouse / right-drag / Alt+click / Esc | paint / look around / clone source / end brush |
+| Retouch: left mouse / Move / Space+drag or right-drag / Alt+click / Esc | paint or clone / look around / look around while painting / clone source / end brush |
 | F11 | full screen |
 | `G` | horizon guides |
 | `R` | reset the view |

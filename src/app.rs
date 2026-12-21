@@ -1611,7 +1611,7 @@ impl App {
                             _ => "Paint over what should go",
                         };
                         hint(ui, ic::PAINT_BRUSH, t);
-                        hint(ui, ic::HAND_GRABBING, "Right-drag to look around · Esc ends the brush");
+                        hint(ui, ic::HAND_GRABBING, "Space+drag or right-drag moves the view · Esc ends the brush");
                     }
                     Mode::Sphere => {
                         hint(ui, ic::HAND_GRABBING, "Drag to look around");
@@ -2955,8 +2955,10 @@ impl App {
                     let over_toolbar = ctx.pointer_hover_pos().map(|p| self.toolbar_rect.contains(p)).unwrap_or(false);
                     // Lens distortion magnifies the center, so drag a little faster to keep it under the cursor.
                     let deg_per_pt = self.fov / frame.width().max(1.0) * (1.0 + self.dist);
-                    // Retouch brush: the left button paints, the right button still looks around.
-                    let painting = self.retouch_painting() && !alt;
+                    // Retouch brush: the left button paints. Hold Space, or drag with the right or
+                    // middle button, to move the view while a paint tool is selected.
+                    let space = ctx.input(|i| i.key_down(Key::Space));
+                    let painting = self.retouch_painting() && !alt && !space;
                     let paint_drag = painting && resp.dragged_by(egui::PointerButton::Primary);
                     if resp.drag_started() {
                         self.velocity = Vec2::ZERO;
@@ -3725,8 +3727,10 @@ impl App {
         let limit = if self.develop.is_some() { 30_000 } else { 900 };
         match a.kind.clone() {
             auto::Kind::Screenshot(path) => {
-                // PANO360_SCREENSHOT_SCENE=retouch: the Retouch card with the nadir marked (for docs).
-                if ready && a.phase == 0 && a.frame >= 10 && std::env::var("PANO360_SCREENSHOT_SCENE").as_deref() == Ok("retouch") {
+                // PANO360_SCREENSHOT_SCENE=retouch (or retouch_ai): the Retouch card with the nadir
+                // marked and, for retouch_ai, the LaMa AI method selected (for docs).
+                let scene = std::env::var("PANO360_SCREENSHOT_SCENE").unwrap_or_default();
+                if ready && a.phase == 0 && a.frame >= 10 && (scene == "retouch" || scene == "retouch_ai") {
                     a.phase = 1;
                     let f = &mut self.settings.folds;
                     (f.view, f.meta, f.start, f.recenter) = (false, false, false, false);
@@ -3734,6 +3738,9 @@ impl App {
                     self.look_down(ctx.input(|i| i.time));
                     self.rt.tool = retouch_ui::Tool::Mark;
                     self.rt.nadir_deg = 14.0;
+                    if scene == "retouch_ai" {
+                        self.rt.method_choice = Some(retouch::Method::Ai);
+                    }
                     self.mark_nadir();
                     let c = self.frame_rect(self.viewer_rect).center();
                     a.pointer_move(c + Vec2::new(260.0, 120.0));

@@ -6,7 +6,22 @@
 
 - **Retouch:** Brush and Eraser refine the selection before Remove applies a repair. Before previews the
   original area, and AI and Texture use the same mask and source. Switching results keeps later color
-  and leveling edits and uses one undo step. The optional 30 MB AI model runs on this PC.
+  and leveling edits and uses one undo step. The optional AI fill now uses the LaMa model (208 MB,
+  downloaded once on request, runs on this PC) and continues lines, edges, and structures more cleanly
+  than the earlier 30 MB model.
+
+### Changed
+
+- **Retouch card:** Move, Brush, Eraser, and Clone are visible tool buttons. The method (Texture or
+  LaMa AI), its model status and download, Look down, Mark the nadir, the nadir radius, Clear, and the
+  result comparison are no longer hidden in a menu. After a repair or Mark the nadir, the tool returns
+  to Move.
+
+### Fixed
+
+- **Retouch navigation:** The view is no longer locked while a paint tool is selected. Pick Move, hold
+  Space and drag, or drag with the right mouse button to look around without painting marks. A running
+  repair no longer locks the left button either.
 
 ## [0.6.1] - 2026-12-21
 

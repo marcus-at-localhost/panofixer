@@ -56,6 +56,8 @@ pub struct Auto {
     pub raw_expected: Vec<u8>,
     /// Pixels kept between phases (retouch check).
     pub scratch: Vec<u8>,
+    /// Numbers kept between phases (retouch view check).
+    pub scratch_f: Vec<f32>,
     /// Hold Alt (Alt+click).
     pub alt: bool,
     pub alt_sent: bool,
@@ -84,6 +86,7 @@ impl Auto {
             raw_notes: Vec::new(),
             raw_expected: Vec::new(),
             scratch: Vec::new(),
+            scratch_f: Vec::new(),
             alt: false,
             alt_sent: false,
         }
@@ -117,7 +120,11 @@ impl Auto {
     }
 
     pub fn pointer_button(&mut self, pos: Pos2, pressed: bool) {
-        self.events.push(Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        self.pointer_button_with(pos, PointerButton::Primary, pressed);
+    }
+
+    pub fn pointer_button_with(&mut self, pos: Pos2, button: PointerButton, pressed: bool) {
+        self.events.push(Event::PointerButton { pos, button, pressed, modifiers: Modifiers::NONE });
     }
 
     pub fn record(&mut self, step: &str, passed: bool, detail: impl Into<String>) {

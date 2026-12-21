@@ -30,7 +30,7 @@ returns a failure status when no INSP files are found, a file is refused or the 
 | Repair tags or change the opening view | 360° metadata, Starting view | Lossless. The compressed image data stays byte-for-byte identical. |
 | Move the seam or level the horizon | Turn, Tilt, Roll | Re-encodes the panorama. Even **Same as original** involves JPEG compression. |
 | Change colors and light | Color: Enhance, Adjust, presets | Re-encodes the panorama on save, like Turn. Bypassed or all-zero groups keep the lossless path. |
-| Remove the tripod or other objects | Retouch: Mark + Remove marked area, or Clone | Re-encodes the panorama on save. Pixels outside the fixed areas keep their values before encoding. |
+| Remove the tripod or other objects | Retouch: Brush + Remove marked area (Texture or LaMa AI), Mark the nadir, or Clone | Re-encodes the panorama on save. Pixels outside the fixed areas keep their values before encoding. |
 | Make a regular picture from the scene | Choose a lens and frame, then press Ctrl+E | Exports a separate flat JPEG without 360° tags. |
 
 <details>
@@ -89,18 +89,26 @@ Use **Retouch** in the 360° view to remove a tripod, camera rig, person, or sma
 
 ![The Retouch panel with a pending selection in the 360° view](docs/retouch.png)
 
-1. Choose **Brush** and paint the whole object. Use **Eraser** to refine the selection. Right-drag looks
-   around, the wheel zooms, and Ctrl+Z reverses the last selection stroke.
-2. Click **Remove**. Texture is built in. Choose **Remove with AI** in the options menu to use the
-   optional 30 MB local model.
-3. Use **Before** to view the same area before the repair. **Try AI** and **Try Texture** use the
-   same selection and starting pixels. Once both repairs are ready, choose the result you prefer.
-4. **Look down** shows the nadir. The options menu contains **Mark the nadir**, **Clear selection**,
-   and **Clone**. With Clone, Alt+click where to copy from, then paint.
+1. Pick a tool in the Retouch card: **Move** drags the picture, **Brush** paints over what should go,
+   **Eraser** takes marks back, and **Clone** copies a clean area. While Brush, Eraser, or Clone is
+   selected, hold **Space** and drag, or drag with the right mouse button, to move the view; the wheel
+   zooms. Ctrl+Z takes back the last brush stroke.
+2. Under **Remove with**, choose **Texture** (built in, instant, best for grass, sand, and fine
+   texture) or **LaMa AI** (optional 208 MB model downloaded once, better at continuing lines, edges,
+   and structures, about 15 s per removal). Then click **Remove marked area**. If LaMa AI still needs
+   its model, the main button offers **Download LaMa model (208 MB)** first; the selection stays until
+   you remove it after the download.
+3. Use **Before** to view the same area before the repair. **Try Texture instead** / **Try LaMa AI
+   instead** use the same selection and starting pixels. Once both repairs are ready, switch between
+   them; your other edits and one undo step stay intact.
+4. **Look down** shows the nadir and **Mark the nadir** marks a circle of the chosen size around the
+   ground under the camera. With Clone, Alt+click where to copy from, then paint. After a repair or
+   Mark the nadir, the tool returns to Move so the result can be dragged right away.
 
 Each repair is one undo step. Saving encodes the image again with the JPEG quality controls. Repairs
-can cover areas up to 130° across. For demanding backgrounds, inspect the result at high zoom. A RAW
-profile change requires undoing the repairs first.
+can cover areas up to 130° across. Texture fill can repeat detail on large structured areas; the AI
+model works on a 512-pixel crop, so long repairs can look soft at high zoom. For demanding
+backgrounds, inspect the result at high zoom. A RAW profile change requires undoing the repairs first.
 
 ## Color grading
 
@@ -230,7 +238,7 @@ opened the same way.
 | Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z) | Undo / Redo edits (tags, starting view, Turn/Tilt/Roll – up to 100 steps per photo) |
 | Ctrl+C / Ctrl+X / Ctrl+V / Ctrl+A | Copy, cut, paste, select all in any input field (also on right-click) |
 | Ctrl+E | Export (flat photo of the view, or 360° copy) |
-| Retouch: left mouse / right-drag | Paint marks or clone / look around while the brush is on |
+| Retouch: left mouse / Move / Space+drag or right-drag / Alt+click | Paint marks or clone / look around / look around while painting / pick clone source |
 | Retouch: Alt+click | Clone: pick where to copy from |
 | Retouch: Ctrl+Z | Take back the last brush stroke (with marks pending), else undo the last fix |
 | Esc | End the retouch brush |
@@ -268,8 +276,11 @@ Automated checks (they open the window without focus, behind other windows, and 
   rating and comment kept. It also checks the Street View list for the demo photo (GPS, heading and date read;
   missing tags and unsaved changes block publishing) and writes a sample Street View ID into a copy of the demo
   (read back, image data and other tags unchanged, photo recognized as published). Finally it presses Ctrl+Z / Ctrl+Y
-  after two edits and checks each step. Retouch: it looks straight down, stages a brush stroke, erases and undoes the erase, then presses Remove to fix the demo's dark tripod spot, clones with Alt+click, undoes the clone and saves a copy, checking
-  that the spot is gone and the rest is unchanged. It then opens a generated ONE X2 360° photo, checks that it is
+  after two edits and checks each step. Retouch: it looks straight down, stages a brush stroke, checks
+  that Space+drag and right-drag turn the view while Brush is selected without adding marks, erases and
+  undoes the erase, then presses Remove to fix the demo's dark tripod spot, clones with Alt+click, undoes
+  the clone and saves a copy, checking that the spot is gone and the rest is unchanged. It then opens a
+  generated ONE X2 360° photo, checks that it is
   stitched without a RAW engine, saves it and checks the saved file and that the photo is unchanged.
   Results go to the JSON file.
 

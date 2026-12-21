@@ -225,11 +225,27 @@ nadir then looks like a flat photo of the ground), fills it with Pano360's own m
 matching and voting (onion-peel start, scanline-order matching, sharp voting), and blends the result
 back on the sphere with a soft edge. Clone copies the sphere through a rotation. Fixes are stored as
 patches in the edit history and applied to the decoded pixels before Turn/Tilt/Roll and the grade.
-The optional local AI model uses the same patch interface.
-**Why:** Works offline in the single executable without a large model download, is deterministic and
-testable, and keeps pixels outside the feathered repair untouched.
+The optional local AI model (LaMa, 208 MB fixed-size 512 px ONNX export, Apache-2.0, SHA-256 pinned,
+downloaded on demand) uses the same patch interface and replaces the earlier 30 MB model after
+re-evaluation: on the reference tripod photo it removed the person cleanly and continued the stone
+wall, while the 30 MB model left blur and color artifacts; it takes about 12–15 s per crop in the
+pure-Rust engine. Texture remains the fresh-install default because it is instant and keeps more
+high-zoom detail on grass and sand.
+**Why:** Works offline in the single executable without a mandatory model download, is deterministic
+and testable, and keeps pixels outside the feathered repair untouched. The larger optional AI model
+is clearly better on structured scenes while Texture stays fastest on fine texture.
 
 **Selection and comparison:** Ordered sphere strokes paint and erase a shared selection. Remove
 captures its source pixels and mask. The latest repair can replace its top patch using another
 method. Matching history snapshots are amended in place to preserve subsequent color and geometry
 steps. Cached variants can be applied without rerunning inference.
+
+## D23 – Retouch navigation is never locked by a paint tool
+
+**Decision:** The Retouch card exposes Move, Brush, Eraser, and Clone directly. While a paint tool is
+selected, holding Space and dragging with the left button, or dragging with the right or middle
+button, moves the view without painting; a running repair or RAW switch also returns the left button
+to navigation. After a repair or Mark the nadir, the tool switches back to Move.
+**Why:** People who picked Brush could not tell how to drag the picture and accidentally painted
+marks when trying. A visible Move tool plus two familiar drag gestures keeps the view reachable at
+all times.
