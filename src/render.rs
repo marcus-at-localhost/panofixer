@@ -219,6 +219,7 @@ pub fn planet_horizon_ratio(hfov_deg: f32, dist: f32) -> f32 {
 
 /// Size of the whole sphere's outline seen from outside (distortion > 1), as a share of the
 /// half frame width; values below 1 mean the ball floats inside the frame.
+#[cfg(test)]
 pub fn ball_outline_ratio(hfov_deg: f32, dist: f32) -> Option<f32> {
     if dist <= 1.0 {
         return None;

@@ -155,19 +155,6 @@ pub struct EncodeChoice {
     pub full_color: bool,
 }
 
-impl EncodeChoice {
-    /// What will actually be used for a file, in plain words.
-    pub fn describe(&self, src: &SourceInfo) -> String {
-        if self.same_as_original && src.reusable() {
-            let q = src.quality.map(|q| format!("quality ≈{q}, ")).unwrap_or_default();
-            format!("Same compression as the original ({q}{})", src.subsampling_label())
-        } else {
-            let sub = if src.components == 1 { "grayscale" } else if self.full_color { "4:4:4" } else { "4:2:0" };
-            format!("Quality {}, {sub}", self.quality)
-        }
-    }
-}
-
 /// Encode 8-bit RGB pixels as a JPEG (without any metadata segments).
 pub fn encode(rgb: &[u8], w: usize, h: usize, choice: &EncodeChoice, src: &SourceInfo) -> Result<Vec<u8>, String> {
     if w > u16::MAX as usize || h > u16::MAX as usize {

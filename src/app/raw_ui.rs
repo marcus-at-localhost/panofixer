@@ -5,6 +5,7 @@
 use super::*;
 use crate::rawengine::{Engine, Manifest, Progress};
 use crate::rawjob::Profile;
+use crate::aimodel::Model;
 use crate::seam;
 use rayon::prelude::*;
 use std::sync::mpsc::Sender;
@@ -43,7 +44,6 @@ pub(super) struct Install {
     rx: Receiver<InstallMsg>,
     cancel: Arc<AtomicBool>,
     progress: Option<Progress>,
-    manifest: Manifest,
 }
 
 enum InstallMsg {
@@ -60,7 +60,7 @@ impl App {
     pub(super) fn open_dng(&mut self, ctx: &egui::Context, path: PathBuf) {
         if let Err(e) = x5::quick_check(&path) {
             self.load_error = Some(format!("{}: {e}", file_name(&path)));
-            self.toast(ctx, format!("{} {e}", ic::WARNING_CIRCLE), true);
+            self.toast(ctx, e, true);
             return;
         }
         match rawengine::active() {
@@ -82,7 +82,7 @@ impl App {
         let checked = std::fs::read(&path).map_err(|e| format!("Could not read the photo: {e}")).and_then(|b| x5::Insp::parse(&b).map(|_| ()));
         if let Err(e) = checked {
             self.load_error = Some(format!("{}: {e}", file_name(&path)));
-            self.toast(ctx, format!("{} {e}", ic::WARNING_CIRCLE), true);
+            self.toast(ctx, e, true);
             return;
         }
         if let Some(dir) = path.parent() {
@@ -149,7 +149,7 @@ impl App {
                         Ok(doc) => {
                             self.show_developed(doc);
                             let verb = if photo { "Stitched" } else { "Developed" };
-                            self.toast(ctx, format!("{} {verb} {} in {secs:.0} s", ic::CHECK_CIRCLE, file_name(&job.path)), false);
+                            self.toast(ctx, format!("{verb} {} in {secs:.0} s", file_name(&job.path)), false);
                         }
                         Err(e) => {
                             // Don't leave the quick preview around as if it were a result.
@@ -158,10 +158,10 @@ impl App {
                                 self.doc_serial += 1;
                             }
                             if e == "Canceled." {
-                                self.toast(ctx, format!("{} Canceled – nothing was saved", ic::X_CIRCLE), false);
+                                self.toast(ctx, "Canceled. Nothing was saved", false);
                             } else {
                                 self.load_error = Some(format!("{}: {e}", file_name(&job.path)));
-                                self.toast(ctx, format!("{} {e}", ic::WARNING_CIRCLE), true);
+                                self.toast(ctx, e, true);
                             }
                         }
                     }
@@ -190,7 +190,7 @@ impl App {
     pub(super) fn cancel_develop(&mut self) {
         if let Some(j) = &mut self.develop {
             j.cancel.store(true, Ordering::Relaxed);
-            j.stage = "Cancelling – removing work files…".into();
+            j.stage = "Canceling…".into();
             j.fraction = None;
         }
     }
@@ -198,45 +198,12 @@ impl App {
     /// Progress card at the bottom of the view while a DNG develops.
     pub(super) fn develop_card(&mut self, ui: &mut Ui, rect: Rect) {
         let Some(job) = &self.develop else { return };
-        let now = ui.ctx().input(|i| i.time);
-        let preview = self.doc.as_ref().map(|d| d.path == job.path).unwrap_or(false);
-        let size = Vec2::new(420.0, 92.0);
-        let center = if preview { Pos2::new(rect.center().x, rect.max.y - 70.0) } else { rect.center() };
-        let r = Rect::from_center_size(center, size);
+        let preview = self.doc.as_ref().is_some_and(|d| d.path == job.path);
+        let at = if preview { rect.center_bottom() - Vec2::new(0.0, 60.0) } else { rect.center() };
+        let canceling = job.cancel.load(Ordering::Relaxed);
+        let (text, fraction) = if canceling { ("Canceling…".to_string(), None) } else { (job.stage.clone(), job.fraction) };
         let mut cancel = false;
-        let cancelling = job.cancel.load(Ordering::Relaxed);
-        let (stage, fraction, name) = (job.stage.clone(), job.fraction, file_name(&job.path));
-        ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| {
-            egui::Frame::new()
-                .fill(theme::CARD)
-                .corner_radius(14)
-                .stroke(Stroke::new(1.0, BORDER))
-                .inner_margin(Margin::symmetric(16, 12))
-                .show(ui, |ui| {
-                    ui.set_width(size.x - 32.0);
-                    ui.horizontal(|ui| {
-                        ui.label(RichText::new(ic::APERTURE).size(18.0).color(ACCENT));
-                        ui.label(RichText::new(format!("{} {}", ic::APERTURE, if x5::is_insp(&job.path) { format!("Stitching {name}") } else { format!("Developing {name}") })).size(13.5).strong().color(TEXT));
-                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                            let b = egui::Button::new(RichText::new(if cancelling { "Cancelling…" } else { "Cancel" }).size(12.5));
-                            if ui.add_enabled(!cancelling, b).on_hover_text("Stop and discard the work (the original file is not changed)").clicked() {
-                                cancel = true;
-                            }
-                        });
-                    });
-                    ui.label(RichText::new(&stage).size(12.5).color(WEAK));
-                    let bar = match fraction {
-                        Some(f) => egui::ProgressBar::new(f).desired_height(6.0),
-                        // Indeterminate: a slow sweep.
-                        None => egui::ProgressBar::new(((now * 0.35).fract()) as f32).desired_height(6.0),
-                    };
-                    ui.add(bar.fill(ACCENT));
-                    if preview {
-                        theme::hint(ui, "Quick preview – look around while the full-quality panorama is made.");
-                    }
-                });
-        });
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+        w::float(ui, at, |ui| cancel = w::progress(ui, &text, fraction, !canceling));
         if cancel {
             self.cancel_develop();
         }
@@ -290,7 +257,7 @@ impl App {
             c.request_repaint();
         });
         self.install_error = None;
-        self.install = Some(Install { rx, cancel, progress: None, manifest: m });
+        self.install = Some(Install { rx, cancel, progress: None });
     }
 
     pub(super) fn poll_install(&mut self, ctx: &egui::Context) {
@@ -314,7 +281,7 @@ impl App {
     /// An engine was selected: continue with the waiting DNG, if any.
     fn engine_ready(&mut self, ctx: &egui::Context, e: Engine) {
         self.install_error = None;
-        self.toast(ctx, format!("{} RawTherapee {} is ready", ic::CHECK_CIRCLE, e.version), false);
+        self.toast(ctx, format!("RawTherapee {} is ready", e.version), false);
         if let Some(d) = self.engine_dialog.take() {
             if let Some(p) = d.pending {
                 if !self.busy() {
@@ -354,21 +321,21 @@ impl App {
             Some(Progress::Downloading { done, total }) => {
                 (format!("Downloading {:.1} of {:.1} MB", mb(*done), mb(*total)), Some(*done as f32 / (*total).max(1) as f32))
             }
-            Some(Progress::Verifying) => ("Checking the SHA-256 checksum…".into(), None),
+            Some(Progress::Verifying) => ("Checking the download…".into(), None),
             Some(Progress::Extracting { done, total }) => {
                 (format!("Unpacking {:.0} of {:.0} MB", mb(*done), mb(*total)), Some(*done as f32 / (*total).max(1) as f32))
             }
             Some(Progress::Testing) => ("Testing the engine…".into(), None),
         };
-        let now = ui.ctx().input(|i| i.time);
-        ui.label(RichText::new(format!("{} RawTherapee {}", ic::DOWNLOAD_SIMPLE, inst.manifest.version)).size(13.0).strong().color(TEXT));
-        ui.label(RichText::new(text).size(12.5).color(WEAK));
-        ui.add(egui::ProgressBar::new(f.unwrap_or(((now * 0.35).fract()) as f32)).desired_height(6.0).fill(ACCENT));
-        let cancelling = inst.cancel.load(Ordering::Relaxed);
-        if ui.add_enabled(!cancelling, egui::Button::new(if cancelling { "Cancelling…" } else { "Cancel download" })).clicked() {
+        let canceling = inst.cancel.load(Ordering::Relaxed);
+        if w::progress(ui, if canceling { "Canceling…" } else { &text }, f, !canceling) {
             inst.cancel.store(true, Ordering::Relaxed);
         }
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+    }
+
+    /// The engine window without a waiting DNG, for the self-test and screenshots.
+    pub(super) fn open_engine_dialog(&mut self, ctx: &egui::Context) {
+        self.engine_dialog = Some(EngineDialog::new(None, ctx));
     }
 
     /// First DNG without an engine: Download & Enable / Use existing installation / Cancel.
@@ -387,93 +354,48 @@ impl App {
         let installing = self.install.is_some();
         let mut action: Option<u8> = None;
         let mut use_path: Option<PathBuf> = None;
-        let frame = egui::Frame::new().fill(theme::CARD).corner_radius(12).stroke(Stroke::new(1.0, BORDER)).inner_margin(Margin::same(20));
-        egui::Modal::new(egui::Id::unique("pano360-raw-engine")).frame(frame).show(ctx, |ui| {
-            ui.set_width(470.0);
-            ui.spacing_mut().item_spacing.y = 6.0;
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(ic::APERTURE).size(22.0).color(ACCENT));
-                ui.label(RichText::new("Develop RAW photos").size(17.0).strong().color(TEXT));
-            });
-            ui.label(
-                RichText::new(
-                    "Pano360 develops Insta360 ONE X2 and X5 DNG files with RawTherapee, a free open-source RAW developer. \
-                     It is not included with Pano360 and is only needed for DNG files. Your photos stay on this PC.",
-                )
-                .size(13.0)
-                .color(WEAK),
-            );
-            ui.add_space(6.0);
+        let esc = w::dialog(ctx, "raw-engine", "Develop RAW photos", 420.0, |ui| {
+            w::text(ui, "DNG files need RawTherapee, a free RAW developer. It is separate GPL-3.0 software and not part of Pano360.");
+            w::link(ui, "RawTherapee source code", &m.source);
             if installing {
                 self.install_progress(ui);
                 return;
             }
-            // Option 1: download (recommended).
-            egui::Frame::new().fill(theme::FIELD).corner_radius(10).inner_margin(Margin::same(12)).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("{} Download & enable", ic::DOWNLOAD_SIMPLE)).size(14.0).strong().color(TEXT));
-                    theme::badge(ui, ic::STAR, "Recommended", OK);
-                });
-                theme::hint(
-                    ui,
-                    &format!(
-                        "RawTherapee {} for Windows x64 from the official GitHub release · {:.0} MB download, {:.0} MB on disk · \
-                         checked against a pinned SHA-256 checksum · no administrator rights needed.",
-                        m.version,
-                        mb(m.archive_bytes),
-                        mb(m.unpacked_bytes)
-                    ),
-                );
-                if theme::primary(ui, true, format!("{}  Download & enable", ic::DOWNLOAD_SIMPLE), ui.available_width()).clicked() {
-                    action = Some(0);
-                }
-            });
-            // Option 2: an existing installation.
-            egui::Frame::new().fill(theme::FIELD).corner_radius(10).inner_margin(Margin::same(12)).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.label(RichText::new(format!("{} Use existing installation", ic::FOLDER_OPEN)).size(14.0).strong().color(TEXT));
+            w::section(ui, Some("On this PC"), |ui| {
                 match &existing {
-                    None if scanning => theme::hint(ui, "Looking for RawTherapee on this PC…"),
                     Some(list) if !list.is_empty() => {
                         for (p, v) in list {
-                            ui.horizontal(|ui| {
-                                let tested = rawengine::approved().iter().any(|a| &a.version == v);
-                                let t = format!("RawTherapee {v}{}", if tested { "" } else { " (untested version)" });
-                                ui.label(RichText::new(t).size(12.5).color(if tested { TEXT } else { WARN }))
-                                    .on_hover_text(p.display().to_string());
-                                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                    if ui.button("Use").clicked() {
-                                        use_path = Some(p.clone());
-                                    }
-                                });
+                            let tested = rawengine::approved().iter().any(|a| &a.version == v);
+                            w::row(ui, &format!("RawTherapee {v}{}", if tested { "" } else { ", untested" }), |ui| {
+                                if w::button(ui, w::Kind::Secondary, "Use", 0.0, &p.display().to_string(), None).clicked() {
+                                    use_path = Some(p.clone());
+                                }
                             });
                         }
                     }
-                    _ => theme::hint(ui, "No installation found in the usual folders."),
+                    _ => w::note(ui, if scanning { "Looking for RawTherapee…" } else { "Not found." }),
                 }
-                theme::hint(ui, "Pano360 only runs it; it never changes, updates or removes your installation or its settings.");
-                if theme::secondary(ui, true, format!("{}  Locate rawtherapee-cli.exe…", ic::MAGNIFYING_GLASS), ui.available_width()).clicked() {
+                if w::button(ui, w::Kind::Quiet, "Locate…", 0.0, "Choose rawtherapee-cli.exe", None).clicked() {
                     action = Some(1);
                 }
             });
             if let Some(e) = dialog_error.as_ref().or(self.install_error.as_ref()) {
-                ui.label(RichText::new(format!("{} {e}", ic::WARNING_CIRCLE)).size(12.5).color(BAD));
+                w::status(ui, w::State::Bad, e, None);
             }
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                theme::hint(ui, "RawTherapee is GPL-3.0 software by the RawTherapee project.");
-                ui.hyperlink_to(RichText::new("Source").size(12.0), &m.source);
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add(egui::Button::new("Cancel").min_size(Vec2::new(80.0, 30.0))).clicked() {
-                        action = Some(2);
-                    }
-                });
+            w::actions(ui, |ui| {
+                let text = format!("Download ({:.0} MB)", mb(m.archive_bytes));
+                let tip = format!("RawTherapee {}, needs {:.0} MB on disk", m.version, mb(m.unpacked_bytes));
+                if w::button(ui, w::Kind::Primary, &text, 0.0, &tip, None).clicked() {
+                    action = Some(0);
+                }
+                if w::button(ui, w::Kind::Secondary, "Cancel", 0.0, "", None).clicked() {
+                    action = Some(2);
+                }
             });
-            if ui.input(|i| i.key_pressed(Key::Escape)) {
-                action = Some(2);
-            }
         });
+        if esc {
+            action = Some(2);
+        }
         if let Some(p) = use_path {
             self.use_external_path(ctx, &p);
         }
@@ -483,7 +405,6 @@ impl App {
             Some(2) => {
                 self.engine_dialog = None;
                 self.install_error = None;
-                self.toast(ctx, format!("{} RAW development not set up – JPEG panoramas work as before", ic::INFO), false);
             }
             _ => {}
         }
@@ -498,122 +419,76 @@ impl App {
         let previous = rawengine::previous();
         let update = rawengine::update_available();
         let m = rawengine::recommended();
-        let profile = rawjob::default_profile();
         let installing = self.install.is_some();
         let mut close = false;
         let mut act: Option<&'static str> = None;
-        let frame = egui::Frame::new().fill(theme::CARD).corner_radius(12).stroke(Stroke::new(1.0, BORDER)).inner_margin(Margin::same(20));
-        egui::Modal::new(egui::Id::unique("pano360-settings")).frame(frame).show(ctx, |ui| {
-            ui.set_width(480.0);
-            ui.spacing_mut().item_spacing.y = 6.0;
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(ic::GEAR_SIX).size(22.0).color(ACCENT));
-                ui.label(RichText::new("Settings").size(17.0).strong().color(TEXT));
-            });
-            ui.add_space(4.0);
-            ui.label(RichText::new(format!("{} RAW processing", ic::APERTURE)).size(14.0).strong().color(TEXT));
-            theme::hint(ui, "Only needed for Insta360 ONE X2 and X5 DNG files. JPEG panoramas never use it.");
-            egui::Frame::new().fill(theme::FIELD).corner_radius(10).inner_margin(Margin::same(12)).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                match &active {
-                    Some(e) => {
-                        ui.horizontal(|ui| {
-                            ui.label(RichText::new(format!("{} RawTherapee {}", ic::CHECK_CIRCLE, e.version)).size(13.5).strong().color(OK));
-                            let who = if e.managed { "downloaded by Pano360" } else { "your installation" };
-                            theme::hint(ui, who);
-                            if e.tested() {
-                                theme::badge(ui, ic::SEAL_CHECK, "Tested", OK);
-                            } else {
-                                theme::badge(ui, ic::WARNING, "Untested version", WARN);
-                            }
-                        });
-                        ui.add(egui::Label::new(RichText::new(e.exe.display().to_string()).size(11.5).color(WEAK)).wrap());
-                    }
-                    None => {
-                        ui.label(RichText::new(format!("{} Not set up", ic::CIRCLE_DASHED)).size(13.5).color(WEAK));
-                        theme::hint(ui, "Opening a DNG offers to set it up.");
-                    }
-                }
-                ui.label(RichText::new(format!("Default profile: {} ({}) for both cameras", profile.name, profile.revision)).size(12.5).color(TEXT));
-                theme::hint(ui, "Every DNG opens with Natural. Change the profile or try Balanced per photo in the RAW development card.");
-            });
-            // Stitching: the X5 geometry and the optional seam alignment (no engine needed).
-            ui.label(RichText::new("Stitching").size(13.0).strong().color(TEXT));
-            ui.label(RichText::new("X5 geometry").size(12.5).color(TEXT));
-            ui.horizontal_wrapped(|ui| {
-                ui.radio_value(&mut self.settings.x5_stitch, x5::StitchChoice::Classic, "Classic (x5-72mp-1, default)")
-                    .on_hover_text("The tested X5 geometry");
-                ui.radio_value(&mut self.settings.x5_stitch, x5::StitchChoice::Shared, "Shared model (dual-x5-1, experimental)")
-                    .on_hover_text("Uses the lens calibration stored in each photo. Tighter seams on most test scenes, worse on some. Files without that calibration use Classic.");
-            });
-            theme::hint(ui, "Applies to the next X5 DNG you open. ONE X2 photos always use the shared model (dual-x2-1).");
-            ui.checkbox(&mut self.settings.seam_flow, "Improve seams with optical flow (experimental)")
-                .on_hover_text("Matches detail across the seam and moves both lenses half way. Off by default.");
-            theme::hint(ui, "Applies to the next supported DNG or INSP you open, ONE X2 and X5, with any geometry. May reduce double edges near the seam. Check fine lines and branches. Reopen the photo to change it.");
-            if installing {
-                self.install_progress(ui);
-            } else {
-                ui.horizontal_wrapped(|ui| {
-                    let managed_ok = active.as_ref().map(|e| e.managed && e.version == m.version).unwrap_or(false);
-                    if let Some(u) = &update {
-                        if ui.button(format!("{} Update to RawTherapee {}", ic::ARROW_CIRCLE_UP, u.version)).on_hover_text("Installed next to the current version; you can switch back").clicked() {
-                            act = Some("install");
+        let esc = w::dialog(ctx, "settings", "Settings", 420.0, |ui| {
+            w::scroll(ui, |ui| {
+                w::section(ui, Some("RAW processing"), |ui| {
+                    match &active {
+                        Some(e) => {
+                            w::value_row(ui, "RawTherapee", &format!("{}{}", e.version, if e.tested() { "" } else { ", untested" }));
+                            w::value_row(ui, "Location", &e.exe.display().to_string());
                         }
-                    } else if !managed_ok
-                        && ui
-                            .button(format!("{} Download RawTherapee {}", ic::DOWNLOAD_SIMPLE, m.version))
-                            .on_hover_text(format!("{:.0} MB from the official GitHub release, SHA-256 checked", mb(m.archive_bytes)))
-                            .clicked()
-                    {
-                        act = Some("install");
+                        None => w::value_row(ui, "RawTherapee", "Not set up"),
                     }
-                    if ui.button(format!("{} Use existing installation…", ic::FOLDER_OPEN)).clicked() {
-                        act = Some("browse");
-                    }
-                    if let Some(p) = &previous {
-                        if ui.button(format!("{} Switch back to RawTherapee {}", ic::ARROW_COUNTER_CLOCKWISE, p.version)).clicked() {
-                            act = Some("rollback");
+                    if installing {
+                        self.install_progress(ui);
+                    } else {
+                        let managed_ok = active.as_ref().is_some_and(|e| e.managed && e.version == m.version);
+                        let has_old = !rawengine::installed_versions().is_empty();
+                        let new = update.as_ref().map(|u| format!("Update to {}", u.version));
+                        let new = new.or((!managed_ok).then(|| format!("Download ({:.0} MB)", mb(m.archive_bytes))));
+                        let back = previous.as_ref().map(|p| format!("Back to {}", p.version));
+                        let actions: Vec<_> = [
+                            (new.as_deref(), "Installed next to the current version", "install"),
+                            (Some("Use existing…"), "Choose rawtherapee-cli.exe", "browse"),
+                            (back.as_deref(), "Use the previous version again", "rollback"),
+                            (active.is_some().then_some("Stop using"), "The files stay. Opening a DNG asks again", "off"),
+                            (Some("Open folder"), "Where downloaded versions are", "folder"),
+                            (has_old.then_some("Remove unused"), "Keeps the active and the previous version", "clean"),
+                        ]
+                        .into_iter()
+                        .filter_map(|(text, tip, name)| Some((text?, tip, name)))
+                        .collect();
+                        for line in actions.chunks(3) {
+                            ui.horizontal(|ui| {
+                                for &(text, tip, name) in line {
+                                    if w::button(ui, w::Kind::Secondary, text, 0.0, tip, None).clicked() {
+                                        act = Some(name);
+                                    }
+                                }
+                            });
                         }
                     }
-                    if active.is_some() && ui.button(format!("{} Stop using it", ic::PROHIBIT)).on_hover_text("Files stay on disk; opening a DNG asks again").clicked() {
-                        act = Some("off");
-                    }
-                    if ui.button(format!("{} Open engine folder", ic::FOLDER_SIMPLE)).clicked() {
-                        act = Some("folder");
-                    }
-                    if !rawengine::installed_versions().is_empty()
-                        && ui.button(format!("{} Remove unused downloads", ic::TRASH)).on_hover_text("Keeps the active and the previous version").clicked()
-                    {
-                        act = Some("clean");
+                    if let Some(e) = &self.install_error {
+                        w::status(ui, w::State::Bad, e, None);
                     }
                 });
-            }
-            if let Some(e) = &self.install_error {
-                ui.label(RichText::new(format!("{} {e}", ic::WARNING_CIRCLE)).size(12.5).color(BAD));
-            }
-            theme::hint(
-                ui,
-                "Pano360 never updates RawTherapee on its own: only versions tested with Pano360 are offered, \
-                 each is checked against its SHA-256 checksum, installed next to the previous one and can be switched back. \
-                 Developing works offline once it is set up.",
-            );
-            theme::hint(ui, &format!("Work files: {} (removed automatically).", rawjob::jobs_dir().display()));
-            ui.horizontal_wrapped(|ui| {
-                theme::hint(ui, "RawTherapee is GPL-3.0 software by the RawTherapee project, not part of Pano360.");
-                ui.hyperlink_to(RichText::new("Source").size(12.0), &m.source);
+                w::section(ui, Some("Stitching"), |ui| {
+                    let geometry = [
+                        (x5::StitchChoice::Classic, "Classic", "The tested geometry"),
+                        (x5::StitchChoice::Shared, "Shared, experimental", "Uses the lens calibration stored in the photo"),
+                    ]
+                    .map(|(value, label, tip)| w::Choice { value, label, icon: "", tip, blocked: None });
+                    if let Some(g) = w::dropdown(ui, "X5 geometry", self.settings.x5_stitch, &geometry) {
+                        self.settings.x5_stitch = g;
+                    }
+                    w::checkbox(ui, &mut self.settings.seam_flow, "Align seams, experimental", "Matches detail across the seam", None);
+                    w::note(ui, "Used for the next photo you open.");
+                });
+                w::section(ui, Some("AI models"), |ui| self.model_settings(ui));
+                w::section(ui, Some("Credits"), |ui| {
+                    w::credit(ui, "RawTherapee · GPL-3.0 · by the RawTherapee project, not part of Pano360");
+                    w::link(ui, "RawTherapee source code", &m.source);
+                    for text in [Model::Lama.credit(), Model::Small.credit(), "Inter font · SIL Open Font License 1.1", "Phosphor Icons · MIT License"] {
+                        w::credit(ui, text);
+                    }
+                });
             });
-            crate::widgets::heading(ui, "AI models for Retouch");
-            self.model_settings(ui);
-            ui.add_space(4.0);
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if theme::primary(ui, true, "Close", 90.0).clicked() {
-                    close = true;
-                }
-            });
-            if ui.input(|i| i.key_pressed(Key::Escape)) {
-                close = true;
-            }
+            w::actions(ui, |ui| close = w::button(ui, w::Kind::Secondary, "Close", 0.0, "", None).clicked());
         });
+        close |= esc;
         match act {
             Some("install") => self.start_install(ctx, update.unwrap_or(m)),
             Some("browse") => {
@@ -621,7 +496,7 @@ impl App {
                 self.browse_for_cli(ctx);
             }
             Some("rollback") => match rawengine::rollback() {
-                Ok(e) => self.toast(ctx, format!("{} Using RawTherapee {} again", ic::CHECK_CIRCLE, e.version), false),
+                Ok(e) => self.toast(ctx, format!("Using RawTherapee {}", e.version), false),
                 Err(e) => self.install_error = Some(e),
             },
             Some("off") => {
@@ -635,7 +510,7 @@ impl App {
                 let _ = open::that(d);
             }
             Some("clean") => match rawengine::remove_unused() {
-                Ok(n) => self.toast(ctx, format!("{} Removed {n} unused engine download(s)", ic::CHECK_CIRCLE), false),
+                Ok(n) => self.toast(ctx, format!("Removed {n} unused downloads"), false),
                 Err(e) => self.install_error = Some(e),
             },
             _ => {}
@@ -925,7 +800,7 @@ impl App {
             return;
         }
         if !self.retouch.is_empty() {
-            self.toast(ctx, format!("{} Retouch fixes belong to this development. Undo them (Ctrl+Z) before changing the RAW profile.", ic::WARNING_CIRCLE), true);
+            self.toast(ctx, "Undo the retouch fixes first (Ctrl+Z)", true);
             return;
         }
         let Some(doc) = &self.doc else { return };
@@ -936,7 +811,7 @@ impl App {
         }
         let Some(layout) = raw.info.layout.filter(|_| raw.can_redevelop()) else { return };
         if let Err(e) = to.eligible(layout, &raw.embedded) {
-            self.toast(ctx, format!("{} {e}", ic::WARNING_CIRCLE), true);
+            self.toast(ctx, e, true);
             return;
         }
         let engine = rawengine::active();
@@ -948,7 +823,7 @@ impl App {
                 Target::Develop { engine, profile: to, opts: rawjob::Options { stitch: raw.info.stitch_choice, width, preview: false, balanced: None, alignment: raw.info.alignment.requested } }
             }
             (None, None) => {
-                self.toast(ctx, format!("{} No RAW engine is set up – see Settings.", ic::WARNING_CIRCLE), true);
+                self.toast(ctx, "Set up RAW processing in Settings first", true);
                 return;
             }
         };
@@ -1008,16 +883,16 @@ impl App {
                             self.prev = Some(Arc::new(prev));
                             self.profile_pick = None;
                             let t = if job.restoring {
-                                format!("{} Back to {} ({} kept for comparing)", ic::CHECK_CIRCLE, job.to.name, job.from.name)
+                                format!("Back to {}", job.to.name)
                             } else {
-                                format!("{} Developed with {} in {secs:.0} s ({} kept for comparing)", ic::CHECK_CIRCLE, job.to.name, job.from.name)
+                                format!("Developed with {} in {secs:.0} s", job.to.name)
                             };
                             self.toast(ctx, t, false);
                         }
                         Ok(_) => {}
                         Err(e) if e == "Canceled." => {
                             if current {
-                                self.toast(ctx, format!("{} Kept {} – the profile change was canceled", ic::X_CIRCLE, job.from.name), false);
+                                self.toast(ctx, format!("Canceled. Still {}", job.from.name), false);
                             }
                         }
                         Err(e) => {
@@ -1025,7 +900,7 @@ impl App {
                                 self.prev = None;
                             }
                             if current {
-                                self.toast(ctx, format!("{} {e} Kept {}.", ic::WARNING_CIRCLE, job.from.name), true);
+                                self.toast(ctx, e, true);
                             }
                         }
                     }
@@ -1037,35 +912,9 @@ impl App {
     /// Progress card for a profile change (the current panorama stays visible and usable).
     pub(super) fn switch_card(&mut self, ui: &mut Ui, rect: Rect) {
         let Some(job) = &self.switch else { return };
-        let now = ui.ctx().input(|i| i.time);
-        let size = Vec2::new(420.0, 92.0);
-        let r = Rect::from_center_size(Pos2::new(rect.center().x, rect.max.y - 70.0), size);
+        let (text, fraction, canceling) = (job.stage.clone(), job.fraction, job.cancel.load(Ordering::Relaxed));
         let mut cancel = false;
-        let cancelling = job.cancel.load(Ordering::Relaxed);
-        let (stage, fraction, from, to) = (job.stage.clone(), job.fraction, job.from.name, job.to.name);
-        ui.scope_builder(egui::UiBuilder::new().max_rect(r), |ui| {
-            egui::Frame::new().fill(theme::CARD).corner_radius(14).stroke(Stroke::new(1.0, BORDER)).inner_margin(Margin::symmetric(16, 12)).show(ui, |ui| {
-                ui.set_width(size.x - 32.0);
-                ui.horizontal(|ui| {
-                    ui.label(RichText::new(ic::APERTURE).size(18.0).color(ACCENT));
-                    ui.label(RichText::new(format!("{from} {} {to}", ic::ARROW_RIGHT)).size(13.5).strong().color(TEXT));
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let b = egui::Button::new(RichText::new(if cancelling { "Cancelling…" } else { "Cancel" }).size(12.5));
-                        if ui.add_enabled(!cancelling, b).on_hover_text(format!("Stop and keep {from} with all your edits")).clicked() {
-                            cancel = true;
-                        }
-                    });
-                });
-                ui.label(RichText::new(&stage).size(12.5).color(WEAK));
-                let bar = match fraction {
-                    Some(f) => egui::ProgressBar::new(f).desired_height(6.0),
-                    None => egui::ProgressBar::new(((now * 0.35).fract()) as f32).desired_height(6.0),
-                };
-                ui.add(bar.fill(ACCENT));
-                theme::hint(ui, &format!("You are looking at {from}. Look around and edit while {to} is made."));
-            });
-        });
-        ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+        w::float(ui, rect.center_bottom() - Vec2::new(0.0, 60.0), |ui| cancel = w::progress(ui, &text, fraction, !canceling));
         if cancel {
             self.cancel_switch(false);
         }

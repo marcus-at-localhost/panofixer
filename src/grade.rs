@@ -232,12 +232,6 @@ impl Grade {
         self.params().is_zero()
     }
 
-    /// Any Adjust slider away from zero (whether or not the group is bypassed).
-    pub fn adjust_values_set(&self) -> bool {
-        let mut g = *self;
-        ADJUST_FIELDS.iter().any(|f| f.2(&mut g).abs() > 1e-3)
-    }
-
     /// Compile into lookup tables; `None` for an identity grade (callers then skip all work,
     /// which keeps output bytes identical).
     pub fn prepare(&self) -> Option<Prepared> {

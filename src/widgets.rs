@@ -723,6 +723,127 @@ pub fn progress(ui: &mut Ui, text: &str, fraction: Option<f32>, can_cancel: bool
     cancel
 }
 
+// ---- Windows and messages over the picture -------------------------------------------------------
+
+/// A window in front of everything: title, content, `actions` last. Returns true when Esc was pressed.
+pub fn dialog(ctx: &egui::Context, id: &str, title: &str, width: f32, add: impl FnOnce(&mut Ui)) -> bool {
+    // Esc closes an open list first.
+    let list_open = egui::Popup::is_any_open(ctx);
+    let frame = egui::Frame::new().fill(theme::CHROME).stroke(Stroke::new(1.0, EDGE)).corner_radius(theme::R_POPUP).inner_margin(MARGIN);
+    egui::Modal::new(egui::Id::unique(id)).frame(frame).show(ctx, |ui| {
+        ui.set_width(width);
+        ui.label(RichText::new(title).font(theme::title()).color(TEXT));
+        ui.add_space(4.0);
+        ui.data_mut(|d| d.insert_temp(first_section(), true));
+        add(ui);
+    });
+    !list_open && ctx.input(|i| i.key_pressed(egui::Key::Escape))
+}
+
+/// Content of a dialog that can be taller than the window.
+pub fn scroll(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    let height = ui.content_rect().height() - 180.0;
+    egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
+        ui.set_width(ui.available_width());
+        add(ui);
+    });
+}
+
+/// The buttons at the bottom right of a dialog, laid out from right to left: the main one first.
+pub fn actions(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    ui.add_space(12.0);
+    ui.allocate_ui_with_layout(Vec2::new(ui.available_width(), 32.0), Layout::right_to_left(Align::Center), add);
+}
+
+/// A sentence or two in a dialog.
+pub fn text(ui: &mut Ui, text: &str) {
+    // A section after a text gets its line.
+    ui.data_mut(|d| d.insert_temp(first_section(), false));
+    ui.add(egui::Label::new(RichText::new(text).font(theme::body()).color(LABEL)).wrap());
+}
+
+pub fn link(ui: &mut Ui, text: &str, url: &str) {
+    ui.hyperlink_to(RichText::new(text).font(theme::body()), url);
+}
+
+/// Label left, text field right. `secret` hides what is typed.
+pub fn text_row(ui: &mut Ui, label: &str, v: &mut String, secret: bool, hint: &str) {
+    row(ui, label, |ui| {
+        ui.visuals_mut().extreme_bg_color = FIELD;
+        let field = egui::TextEdit::singleline(v).password(secret).hint_text(hint).font(theme::body()).desired_width(ui.available_width().min(260.0));
+        let r = ui.add(field);
+        r.widget_info(|| WidgetInfo { label: Some(label.into()), ..WidgetInfo::text_edit(true, "", if secret { "" } else { v.as_str() }, hint) });
+        clip::text_menu(&r, v, secret);
+        focus_ring(ui, &r);
+    });
+}
+
+/// Two numbers that belong together, such as width × height.
+pub fn size_row(ui: &mut Ui, label: &str, a: &mut u32, b: &mut u32, range: RangeInclusive<f64>, unit: &str) {
+    row(ui, label, |ui| {
+        number(ui, "Height", b, range.clone(), unit);
+        value(ui, "×");
+        number(ui, "Width", a, range, unit);
+    });
+}
+
+/// One step of a guide, with a button that opens its page. Returns true when it was clicked.
+pub fn step(ui: &mut Ui, n: usize, what: &str, open: &str) -> bool {
+    let mut clicked = false;
+    ui.horizontal_top(|ui| {
+        let room = ui.available_width() - 64.0;
+        ui.allocate_ui_with_layout(Vec2::new(room, 28.0), Layout::left_to_right(Align::Center), |ui| {
+            ui.set_width(room);
+            ui.label(RichText::new(format!("{n}.")).font(theme::heading()).color(TEXT));
+            text(ui, what);
+        });
+        clicked = button(ui, Kind::Quiet, "Open", 0.0, open, None).clicked();
+    });
+    clicked
+}
+
+/// Box over the picture for running work, centered on `at`.
+pub fn float(ui: &mut Ui, at: Pos2, add: impl FnOnce(&mut Ui)) {
+    let rect = Rect::from_center_size(at, Vec2::new(340.0, 64.0));
+    ui.scope_builder(egui::UiBuilder::new().max_rect(rect), |ui| {
+        let frame = egui::Frame::new().fill(theme::CHROME).stroke(Stroke::new(1.0, EDGE)).corner_radius(theme::R_POPUP);
+        frame.inner_margin(egui::Margin::symmetric(16, 10)).show(ui, |ui| {
+            ui.set_width(rect.width() - 32.0);
+            add(ui);
+        });
+    });
+}
+
+/// Short message above the bottom edge of the picture. Errors can be clicked away; returns true then.
+pub fn toast(ctx: &egui::Context, at: Pos2, text: &str, error: bool) -> bool {
+    let area = egui::Area::new(egui::Id::unique("toast")).order(egui::Order::Foreground).pivot(Align2::CENTER_BOTTOM).fixed_pos(at);
+    let shown = area.interactable(error).show(ctx, |ui| {
+        let edge = if error { BAD } else { EDGE };
+        let frame = egui::Frame::new().fill(theme::CHROME).stroke(Stroke::new(1.0, edge)).corner_radius(theme::R_POPUP);
+        let r = frame.inner_margin(egui::Margin::symmetric(16, 10)).show(ui, |ui| {
+            ui.set_max_width(440.0);
+            ui.add(egui::Label::new(RichText::new(text).font(theme::body()).color(TEXT)).selectable(false).wrap());
+        });
+        error && ui.interact(r.response.rect, ui.scope_id().with("close"), Sense::click()).on_hover_text("Click to close").clicked()
+    });
+    shown.inner
+}
+
+/// Start screen: title, one line, the main button and what went wrong. Returns true on a click.
+pub fn start(ui: &mut Ui, area: Rect, title: &str, line: &str, action: &str, error: Option<&str>) -> bool {
+    let inner = Rect::from_center_size(area.center(), Vec2::new(320.0, 150.0));
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(Layout::top_down(Align::Center)));
+    ui.label(RichText::new(title).font(theme::title()).color(TEXT));
+    ui.label(RichText::new(line).font(theme::body()).color(DIM));
+    ui.add_space(8.0);
+    let clicked = button(&mut ui, Kind::Primary, action, 160.0, "", None).clicked();
+    if let Some(e) = error {
+        ui.add_space(8.0);
+        status(&mut ui, State::Bad, e, None);
+    }
+    clicked
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -732,18 +853,22 @@ mod tests {
     const CONVERTED: &[(&str, &str)] =
         &[("shell.rs", include_str!("app/shell.rs")), ("retouch_ui.rs", include_str!("app/retouch_ui.rs")),
           ("view_ui.rs", include_str!("app/view_ui.rs")), ("level_ui.rs", include_str!("app/level_ui.rs")), ("color_ui.rs", include_str!("app/color_ui.rs")),
-          ("meta_ui.rs", include_str!("app/meta_ui.rs")), ("street_ui.rs", include_str!("app/street_ui.rs")), ("info_ui.rs", include_str!("app/info_ui.rs"))];
+          ("meta_ui.rs", include_str!("app/meta_ui.rs")), ("street_ui.rs", include_str!("app/street_ui.rs")), ("info_ui.rs", include_str!("app/info_ui.rs")),
+          ("export_ui.rs", include_str!("app/export_ui.rs")), ("raw_ui.rs", include_str!("app/raw_ui.rs"))];
 
     #[test]
     fn converted_files_do_not_style_by_hand() {
         for (name, src) in CONVERTED {
             let code = src.split("#[cfg(test)]").next().unwrap();
             for banned in [
-                "RichText", "Color32::from_rgb(", "FontId::", "egui::Slider", "egui::Button", "corner_radius(", "theme::hint", "theme::badge",
-                ".small_button(",
+                "RichText", "Color32::from_rgb(", "FontId::", "egui::Slider", "egui::Button", "corner_radius(", ".small_button(",
             ] {
                 assert!(!code.contains(banned), "{name} uses {banned}; add a widget to src/widgets.rs instead");
             }
+        }
+        // The viewer paints over the picture, with the fonts and colors of the theme.
+        for banned in ["RichText", "Color32::from_rgb(", "FontId", "egui::Slider", "egui::Button"] {
+            assert!(!include_str!("app.rs").contains(banned), "app.rs uses {banned}");
         }
     }
 
@@ -952,5 +1077,48 @@ mod tests {
             icon_button(ui, "x", "Undo (Ctrl+Z)", false, None);
         });
         rig.rect(accesskit::Role::Button, "Undo");
+    }
+
+    #[test]
+    fn dialog_reports_esc_and_its_buttons() {
+        let mut rig = Rig::new();
+        let (mut esc, mut clicked) = (false, false);
+        let mut ui = |ui: &mut Ui| {
+            esc |= dialog(ui.ctx(), "d", "Export", 200.0, |ui| actions(ui, |ui| clicked |= button(ui, Kind::Primary, "Export", 0.0, "", None).clicked()));
+        };
+        rig.frame(vec![], &mut ui);
+        rig.frame(vec![], &mut ui);
+        let at = rig.rect(Role::Button, "Export").center();
+        rig.click(at, 1, &mut ui);
+        let key = Event::Key { key: egui::Key::Escape, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+        rig.frame(vec![key], &mut ui);
+        assert!(clicked && esc);
+    }
+
+    #[test]
+    fn only_an_error_can_be_clicked_away() {
+        for error in [true, false] {
+            let mut rig = Rig::new();
+            let mut closed = false;
+            let at = Pos2::new(120.0, 500.0);
+            let mut ui = |ui: &mut Ui| closed |= toast(ui.ctx(), at, "Could not save", error);
+            rig.frame(vec![], &mut ui);
+            rig.frame(vec![], &mut ui);
+            rig.click(at - Vec2::new(0.0, 12.0), 1, &mut ui);
+            assert_eq!(closed, error);
+        }
+    }
+
+    #[test]
+    fn unlike_a_note_a_long_error_wraps_inside_its_width() {
+        let mut rig = Rig::new();
+        let mut size = Vec2::ZERO;
+        let mut ui = |ui: &mut Ui| {
+            ui.set_width(240.0);
+            size = ui.scope(|ui| status(ui, State::Bad, &"The disk is full. ".repeat(12), None)).response.rect.size();
+        };
+        rig.frame(vec![], &mut ui);
+        rig.frame(vec![], &mut ui);
+        assert!(size.x <= 240.5 && size.y > 40.0, "{size:?}");
     }
 }

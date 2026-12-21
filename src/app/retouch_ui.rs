@@ -591,7 +591,7 @@ impl App {
             }
             Err(e) => {
                 self.rt.error = Some(e.clone());
-                self.toast(ctx, format!("{} {e}", ic::WARNING_CIRCLE), true);
+                self.toast(ctx, e, true);
             }
         }
     }
@@ -650,11 +650,11 @@ impl App {
                 self.rt.ai_installed[model as usize] = None;
                 match res {
                     Ok(()) => {
-                        self.toast(ctx, format!("{} {} model ready", ic::CHECK_CIRCLE, model.name()), false);
+                        self.toast(ctx, format!("{} is ready", model.name()), false);
                     }
                     Err(e) => {
                         self.rt.error = Some(e.clone());
-                        self.toast(ctx, format!("{} {e}", ic::WARNING_CIRCLE), true);
+                        self.toast(ctx, e, true);
                     }
                 }
             }
@@ -780,21 +780,23 @@ impl App {
         }
     }
 
-    /// Settings: the downloaded models and their license credits.
+    /// Settings: the AI models on this PC.
     pub(super) fn model_settings(&mut self, ui: &mut Ui) {
         for model in [Model::Lama, Model::Small] {
             let installed = self.ai_ready(model);
             w::row(ui, model.name(), |ui| {
                 if !installed {
-                    w::bar_text(ui, "Not downloaded");
-                } else if w::button(ui, w::Kind::Quiet, "Remove", 0.0, "Delete this model from this PC", None).clicked() {
+                    w::value(ui, &format!("Not downloaded ({} MB)", model.mb()));
+                    return;
+                }
+                if w::button(ui, w::Kind::Quiet, "Remove", 0.0, "Delete this model from this PC", None).clicked() {
                     if let Err(e) = crate::aimodel::remove(model) {
                         self.rt.error = Some(e);
                     }
                     self.rt.ai_installed[model as usize] = None;
                 }
+                w::value(ui, &format!("{} MB", model.mb()));
             });
-            w::credit(ui, model.credit());
         }
     }
 }

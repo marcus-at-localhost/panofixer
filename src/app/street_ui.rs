@@ -79,7 +79,7 @@ impl App {
                     self.sv.account = a;
                     self.sv.error = None;
                     done = true;
-                    self.toast(ctx, format!("{} Google account connected", ic::CHECK_CIRCLE), false);
+                    self.toast(ctx, "Google account connected", false);
                 }
                 sv::Msg::Published(p, marker) => {
                     self.sv.error = None;
@@ -95,11 +95,11 @@ impl App {
                                     doc.sv_mark = Some(m);
                                 }
                             }
-                            self.toast(ctx, format!("{} Published – Street View ID saved in the photo", ic::CHECK_CIRCLE), false);
+                            self.toast(ctx, "Published to Street View", false);
                         }
                         Err(e) => {
-                            self.sv.error = Some(format!("Published, but the Street View ID could not be saved in the photo: {e}"));
-                            self.toast(ctx, format!("{} Published to Street View", ic::CHECK_CIRCLE), false);
+                            self.sv.error = Some(format!("Published, but the photo ID was not saved: {e}"));
+                            self.toast(ctx, "Published to Street View", false);
                         }
                     }
                     self.sv.history.push(p.clone());
@@ -245,5 +245,109 @@ impl App {
                 let _ = open::that(&link);
             }
         });
+    }
+
+    pub(super) fn sv_open_setup(&mut self) {
+        self.sv.setup = Some(SvSetup {
+            client_id: self.sv.account.client_id.clone(),
+            client_secret: self.sv.account.client_secret.clone(),
+            error: None,
+        });
+    }
+
+    /// One-time setup: the person's own Google Cloud project and OAuth client.
+    pub(super) fn sv_setup_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut d) = self.sv.setup.take() else { return };
+        let (mut close, mut go) = (false, false);
+        let esc = w::dialog(ctx, "street-view-setup", "Connect Google account", 460.0, |ui| {
+            w::text(ui, "Pano360 publishes through your own free Google Cloud project. You set it up once.");
+            for (i, (what, url)) in [
+                ("Create a project. Any name works.", sv::CONSOLE_NEW_PROJECT),
+                ("Turn on the Street View Publish API for it.", sv::CONSOLE_ENABLE_API),
+                ("Set up the consent screen: External, an app name and your email. Add your Google account under Test users.", sv::CONSOLE_CONSENT),
+                ("Create an OAuth client ID of type Desktop app and download its JSON file.", sv::CONSOLE_NEW_CLIENT),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if w::step(ui, i + 1, what, url) {
+                    let _ = open::that(url);
+                }
+            }
+            w::section(ui, None, |ui| {
+                let width = ui.available_width();
+                if w::button(ui, w::Kind::Secondary, "Load the JSON file…", width, "Fills in both fields", None).clicked() {
+                    if let Some(p) = rfd::FileDialog::new().add_filter("Google client JSON", &["json"]).pick_file() {
+                        match std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|t| sv::parse_client_json(&t)) {
+                            Ok((id, secret)) => (d.client_id, d.client_secret, d.error) = (id, secret, None),
+                            Err(e) => d.error = Some(e),
+                        }
+                    }
+                }
+                w::text_row(ui, "Client ID", &mut d.client_id, false, "….apps.googleusercontent.com");
+                w::text_row(ui, "Client secret", &mut d.client_secret, true, "");
+                w::value_row(ui, "Stored on this PC in", &sv::data_dir().display().to_string());
+                if let Some(e) = &d.error {
+                    w::status(ui, w::State::Bad, e, None);
+                }
+            });
+            let ok = d.client_id.trim().ends_with(".apps.googleusercontent.com");
+            w::actions(ui, |ui| {
+                let blocked = (!ok).then_some("The Client ID ends with .apps.googleusercontent.com");
+                go = w::button(ui, w::Kind::Primary, "Sign in", 0.0, "", blocked).clicked();
+                close = w::button(ui, w::Kind::Secondary, "Cancel", 0.0, "", None).clicked();
+            });
+        });
+        if go {
+            let mut a = self.sv.account.clone();
+            if a.client_id.trim() != d.client_id.trim() {
+                a.refresh_token.clear();
+            }
+            a.client_id = d.client_id.trim().to_string();
+            a.client_secret = d.client_secret.trim().to_string();
+            match sv::save_account(&a) {
+                Ok(()) => {
+                    self.sv.account = a;
+                    self.sv_start_sign_in(ctx);
+                }
+                Err(e) => {
+                    d.error = Some(e);
+                    self.sv.setup = Some(d);
+                }
+            }
+        } else if !close && !esc {
+            self.sv.setup = Some(d);
+        }
+    }
+
+    /// Publishing makes the photo public, so it is confirmed first.
+    pub(super) fn sv_confirm_dialog(&mut self, ctx: &egui::Context) {
+        if !self.sv.confirm {
+            return;
+        }
+        let Some(doc) = &self.doc else {
+            self.sv.confirm = false;
+            return;
+        };
+        let (lat, lng) = doc.photo.gps.unwrap_or_default();
+        let heading = self.sv_heading().map(|h| format!("{:.0}°", h.rem_euclid(360.0))).unwrap_or_else(|| "Not set".into());
+        let (mut go, mut close) = (false, false);
+        let esc = w::dialog(ctx, "street-view-publish", "Publish to Street View?", 360.0, |ui| {
+            w::value_row(ui, "Photo", &doc.name());
+            w::value_row(ui, "Size", &format!("{:.1} MB", doc.file_size as f64 / 1_048_576.0));
+            w::value_row(ui, "Location", &format!("{lat:.5}, {lng:.5}"));
+            w::value_row(ui, "Heading", &heading);
+            w::text(ui, "The photo becomes public under your Google account.");
+            w::actions(ui, |ui| {
+                go = w::button(ui, w::Kind::Primary, "Publish", 0.0, "", None).clicked();
+                close = w::button(ui, w::Kind::Secondary, "Cancel", 0.0, "", None).clicked();
+            });
+        });
+        if go || close || esc {
+            self.sv.confirm = false;
+        }
+        if go {
+            self.sv_start_publish(ctx);
+        }
     }
 }

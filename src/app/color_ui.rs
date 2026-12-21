@@ -167,9 +167,9 @@ impl App {
         }
         let Some(p) = dlg.pick_file() else { return };
         match self.load_lut_file(&p) {
-            Ok(name) if name.contains("Balanced is now on") => self.toast(ctx, name, false),
+            Ok(name) if name.contains("Balanced is now on") => self.toast(ctx, "This look is Balanced, which is now on", false),
             Ok(name) => self.toast(ctx, format!("Look loaded: {name}"), false),
-            Err(e) => self.toast(ctx, format!("Could not load {}: {e}", p.display()), true),
+            Err(e) => self.toast(ctx, format!("Could not load {}: {e}", file_name(&p)), true),
         }
     }
 
@@ -204,8 +204,8 @@ impl App {
         let Some(p) = dlg.save_file() else { return };
         let title = p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         match std::fs::write(&p, prep.to_cube(&title)) {
-            Ok(()) => self.toast(ctx, format!("Saved the grade as {}", p.display()), false),
-            Err(e) => self.toast(ctx, format!("Could not save {}: {e}", p.display()), true),
+            Ok(()) => self.toast(ctx, format!("Saved {}", file_name(&p)), false),
+            Err(e) => self.toast(ctx, format!("Could not save {}: {e}", file_name(&p)), true),
         }
     }
 }

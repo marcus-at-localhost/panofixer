@@ -6,10 +6,10 @@ use crate::render::{self, Level, Pano, Placement};
 use crate::streetview::{self as sv, Account, Published};
 use crate::exif::{self, PhotoInfo};
 use crate::grade::{self, Grade};
-use crate::{balanced, clip, lut, rawengine, rawjob, retouch, svmark, x5};
-use crate::theme::{self, ACCENT, BAD, BG, BORDER, OK, TEXT, WARN, WEAK};
+use crate::{balanced, lut, rawengine, rawjob, retouch, svmark, x5};
+use crate::theme::{self, ACCENT, CANVAS, DIM, LINE, TEXT};
 use eframe::egui::{
-    self, Align, Align2, Color32, ColorImage, CornerRadius, FontId, Key, Layout, Margin, Pos2, Rect, RichText, Sense,
+    self, Align, Align2, Color32, ColorImage, CornerRadius, Key, Layout, Margin, Pos2, Rect, Sense,
     Shape, Stroke, TextureHandle, TextureOptions, Ui, Vec2,
 };
 use egui_phosphor::regular as ic;
@@ -20,6 +20,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 mod color_ui;
+mod export_ui;
 mod info_ui;
 mod level_ui;
 mod meta_ui;
@@ -29,6 +30,7 @@ mod shell;
 mod street_ui;
 mod view_ui;
 
+use crate::widgets as w;
 use shell::PanelId;
 
 #[derive(Serialize, Deserialize)]
@@ -374,7 +376,8 @@ struct RenderKey {
 
 struct Toast {
     text: String,
-    error: bool,
+    /// Errors stay until they are clicked away, Esc, or the next message.
+    sticky: bool,
     until: f64,
 }
 
@@ -922,7 +925,7 @@ impl App {
 
     fn toast(&mut self, ctx: &egui::Context, text: impl Into<String>, error: bool) {
         let now = ctx.input(|i| i.time);
-        self.toast = Some(Toast { text: text.into(), error, until: now + if error { 7.0 } else { 3.0 } });
+        self.toast = Some(Toast { text: text.into(), sticky: error, until: now + 3.0 });
     }
 
     fn request(&mut self, ctx: &egui::Context, action: Action) {
@@ -1045,12 +1048,12 @@ impl App {
         if rawjob::is_dng(&target) || x5::is_insp(&target) {
             // Never write into a RAW file or one of the camera's own photos.
             self.after_save = None;
-            self.toast(ctx, format!("{} Save the stitched panorama as a JPEG – the original file is never changed.", ic::WARNING_CIRCLE), true);
+            self.toast(ctx, "Save this panorama as a new JPEG", true);
             return;
         }
         if self.switch.is_some() {
             self.after_save = None;
-            self.toast(ctx, format!("{} Wait for the RAW profile change to finish, or cancel it, before saving.", ic::WARNING_CIRCLE), true);
+            self.toast(ctx, "Wait for the profile change to finish", true);
             return;
         }
         // What is saved is what the view shows outside a comparison.
@@ -1059,7 +1062,7 @@ impl App {
         let Some(doc) = &self.doc else { return };
         if doc.applied != self.retouch {
             self.after_save = None;
-            self.toast(ctx, format!("{} Wait until the retouch fix is applied, then save.", ic::WARNING_CIRCLE), true);
+            self.toast(ctx, "Wait for the repair to finish", true);
             return;
         }
         let geometry = self.has_geometry_edit();
@@ -1112,7 +1115,7 @@ impl App {
         let (tx, rx) = channel();
         let c = ctx.clone();
         self.last_save = None;
-        self.job_label = if pixel { "Saving – re-encoding the image…".into() } else { "Saving metadata (lossless)…".into() };
+        self.job_label = if pixel { "Saving, re-encoding the image…".into() } else { "Saving metadata (lossless)…".into() };
         std::thread::spawn(move || {
             let _ = tx.send(save(task));
             c.request_repaint();
@@ -1146,6 +1149,31 @@ impl App {
     /// Width/height ratio the flat export will have.
     fn export_ratio(&self, free_ratio: f32) -> f32 {
         self.settings.aspect.ratio().unwrap_or(free_ratio)
+    }
+
+    /// The windows that can be open: name and whether it is.
+    fn windows(&self) -> [(&'static str, bool); 6] {
+        [
+            ("settings", self.settings_open),
+            ("export", self.export.is_some()),
+            ("engine", self.engine_dialog.is_some()),
+            ("connect", self.sv.setup.is_some()),
+            ("publish", self.sv.confirm),
+            ("unsaved", self.confirm.is_some()),
+        ]
+    }
+
+    /// Opens one of `windows` for the self-test and screenshots.
+    fn open_window(&mut self, ctx: &egui::Context, name: &str) {
+        match name {
+            "settings" => self.settings_open = true,
+            "export" => self.open_export_dialog(),
+            "engine" => self.open_engine_dialog(ctx),
+            "connect" => self.sv_open_setup(),
+            "publish" => self.sv.confirm = true,
+            "unsaved" => self.confirm = Some(Action::OpenDialog),
+            _ => {}
+        }
     }
 
     fn open_export_dialog(&mut self) {
@@ -1183,7 +1211,7 @@ impl App {
     /// Render the current view at full quality and write it as a JPEG.
     fn start_flat_export(&mut self, ctx: &egui::Context, target: PathBuf, w: u32, h: u32) {
         if self.switch.is_some() {
-            self.toast(ctx, format!("{} Wait for the RAW profile change to finish, or cancel it, before exporting.", ic::WARNING_CIRCLE), true);
+            self.toast(ctx, "Wait for the profile change to finish", true);
             return;
         }
         self.profile_compare = None;
@@ -1198,7 +1226,7 @@ impl App {
         let (tx, rx) = channel();
         let c = ctx.clone();
         self.last_export = None;
-        self.job_label = format!("Exporting {w} × {h} view…");
+        self.job_label = format!("Exporting {w} × {h} px…");
         std::thread::spawn(move || {
             let res = (|| -> Result<PathBuf, String> {
                 let prepared = grade.prepare();
@@ -1240,7 +1268,7 @@ impl App {
                     }
                     Err(e) => {
                         self.load_error = Some(e.clone());
-                        self.toast(ctx, format!("{} {e}", ic::WARNING_CIRCLE), true);
+                        self.toast(ctx, e, true);
                     }
                 }
             }
@@ -1251,14 +1279,13 @@ impl App {
                 match res {
                     Ok(path) => {
                         let same = self.doc.as_ref().map(|d| d.path == path).unwrap_or(false);
-                        self.toast(ctx, format!("{} Saved {}", ic::CHECK_CIRCLE, file_name(&path)), false);
+                        self.toast(ctx, format!("Saved {}", file_name(&path)), false);
                         let after = self.after_save.take();
                         if self.is_raw_doc() && is_jpeg(&path) {
                             // The stitched panorama now exists as a file: continue with it. Only
                             // a DNG can be opened again to change its profile or Balanced.
-                            if let Some(src) = self.doc.as_ref().map(|d| d.path.clone()).filter(|_| self.doc.as_ref().and_then(|d| d.raw.as_ref()).map(|r| r.info.source_kind == x5::Format::Dng).unwrap_or(false)) {
-                                self.developed_from = Some((path.clone(), src));
-                            }
+                            let dng = self.doc.as_ref().filter(|d| d.raw.as_ref().is_some_and(|r| r.info.source_kind == x5::Format::Dng));
+                            self.developed_from = dng.map(|d| (path.clone(), d.path.clone()));
                             self.reset_edits();
                             match after {
                                 Some(a) => self.perform(ctx, a),
@@ -1278,7 +1305,7 @@ impl App {
                     }
                     Err(e) => {
                         self.after_save = None;
-                        self.toast(ctx, format!("{} {e}", ic::WARNING_CIRCLE), true);
+                        self.toast(ctx, e, true);
                     }
                 }
             }
@@ -1287,8 +1314,8 @@ impl App {
                 self.job = None;
                 self.last_export = Some(res.clone());
                 match res {
-                    Ok(path) => self.toast(ctx, format!("{} Exported {}", ic::CHECK_CIRCLE, file_name(&path)), false),
-                    Err(e) => self.toast(ctx, format!("{} {e}", ic::WARNING_CIRCLE), true),
+                    Ok(path) => self.toast(ctx, format!("Exported {}", file_name(&path)), false),
+                    Err(e) => self.toast(ctx, e, true),
                 }
             }
         }
@@ -1311,12 +1338,7 @@ impl App {
 
         if ctx.egui_wants_keyboard_input()
             || egui::Popup::is_any_open(ctx)
-            || self.confirm.is_some()
-            || self.export.is_some()
-            || self.sv.setup.is_some()
-            || self.sv.confirm
-            || self.engine_dialog.is_some()
-            || self.settings_open
+            || self.windows().iter().any(|w| w.1)
         {
             return;
         }
@@ -1431,194 +1453,6 @@ impl App {
         ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(self.fullscreen));
     }
 
-    fn sv_open_setup(&mut self) {
-        self.sv.setup = Some(SvSetup {
-            client_id: self.sv.account.client_id.clone(),
-            client_secret: self.sv.account.client_secret.clone(),
-            error: None,
-        });
-    }
-
-    /// One-time setup: the person's own Google Cloud project and OAuth client.
-    fn sv_setup_dialog(&mut self, ctx: &egui::Context) {
-        let Some(mut d) = self.sv.setup.take() else { return };
-        let mut close = false;
-        let mut go = false;
-        let frame = egui::Frame::new().fill(theme::CARD).corner_radius(12).stroke(Stroke::new(1.0, BORDER)).inner_margin(Margin::same(20));
-        egui::Modal::new(egui::Id::unique("pano360-sv-setup")).frame(frame).show(ctx, |ui| {
-            ui.set_width(470.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(ic::GOOGLE_LOGO).size(22.0).color(ACCENT));
-                ui.label(RichText::new("Connect your Google account").size(17.0).strong().color(TEXT));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if theme::icon_button(ui, true, ic::X, "Close (Esc)").clicked() {
-                        close = true;
-                    }
-                });
-            });
-            theme::hint(ui, "Pano360 publishes through your own free Google Cloud project. One-time setup, about 5 minutes:");
-            ui.add_space(4.0);
-            let step = |ui: &mut Ui, n: u8, text: &str, url: &str| {
-                ui.horizontal(|ui| {
-                    // Step number in a small accent circle, text left-aligned and wrapping.
-                    let (r, _) = ui.allocate_exact_size(Vec2::new(22.0, 22.0), Sense::hover());
-                    ui.painter().circle_filled(r.center(), 10.0, ACCENT.gamma_multiply(0.2));
-                    ui.painter().text(r.center(), Align2::CENTER_CENTER, n.to_string(), FontId::proportional(12.0), ACCENT);
-                    let w = ui.available_width() - 80.0;
-                    ui.allocate_ui_with_layout(Vec2::new(w, 0.0), Layout::left_to_right(Align::Center), |ui| {
-                        ui.set_width(w);
-                        ui.add(egui::Label::new(RichText::new(text).size(12.5).color(TEXT)).wrap());
-                    });
-                    if theme::bar_button(ui, true, &format!("Open {}", ic::ARROW_SQUARE_OUT)).on_hover_text(url).clicked() {
-                        let _ = open::that(url);
-                    }
-                });
-            };
-            step(ui, 1, "Create a project (any name) in the Google Cloud console.", sv::CONSOLE_NEW_PROJECT);
-            step(ui, 2, "Turn on the \"Street View Publish API\" for that project.", sv::CONSOLE_ENABLE_API);
-            step(
-                ui,
-                3,
-                "Set up the consent screen: choose External, enter an app name and your email, then add your own Google account under Test users.",
-                sv::CONSOLE_CONSENT,
-            );
-            step(ui, 4, "Create an OAuth client ID of type \"Desktop app\" and download its JSON file.", sv::CONSOLE_NEW_CLIENT);
-            ui.add_space(4.0);
-            ui.separator();
-            ui.horizontal(|ui| {
-                let (r, _) = ui.allocate_exact_size(Vec2::new(22.0, 22.0), Sense::hover());
-                ui.painter().circle_filled(r.center(), 10.0, ACCENT.gamma_multiply(0.2));
-                ui.painter().text(r.center(), Align2::CENTER_CENTER, "5", FontId::proportional(12.0), ACCENT);
-                ui.label(RichText::new("Load that JSON file, or paste the two values:").size(12.5).color(TEXT));
-            });
-            if theme::secondary(ui, true, format!("{}  Load client JSON…", ic::FILE_ARROW_UP), ui.available_width()).clicked() {
-                if let Some(p) = rfd::FileDialog::new().add_filter("Google client JSON", &["json"]).pick_file() {
-                    match std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|t| sv::parse_client_json(&t)) {
-                        Ok((id, secret)) => {
-                            d.client_id = id;
-                            d.client_secret = secret;
-                            d.error = None;
-                        }
-                        Err(e) => d.error = Some(e),
-                    }
-                }
-            }
-            egui::Grid::new("sv_client").num_columns(2).spacing([10.0, 6.0]).show(ui, |ui| {
-                ui.label(RichText::new("Client ID").size(12.5).color(WEAK));
-                let r = ui.add(egui::TextEdit::singleline(&mut d.client_id).hint_text("….apps.googleusercontent.com").desired_width(340.0));
-                clip::text_menu(&r, &mut d.client_id, false);
-                ui.end_row();
-                ui.label(RichText::new("Client secret").size(12.5).color(WEAK));
-                let r = ui.add(egui::TextEdit::singleline(&mut d.client_secret).password(true).desired_width(340.0));
-                clip::text_menu(&r, &mut d.client_secret, true);
-                ui.end_row();
-            });
-            theme::hint(ui, &format!("{} Stored only on this PC, in {}.", ic::LOCK_SIMPLE, sv::data_dir().display()));
-            if let Some(e) = &d.error {
-                ui.label(RichText::new(format!("{} {e}", ic::WARNING_CIRCLE)).size(12.5).color(BAD));
-            }
-            ui.add_space(8.0);
-            let ok = d.client_id.trim().ends_with(".apps.googleusercontent.com");
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if theme::primary(ui, ok, format!("{}  Save & sign in", ic::SIGN_IN), 150.0)
-                        .on_disabled_hover_text("The Client ID ends with .apps.googleusercontent.com")
-                        .clicked()
-                    {
-                        go = true;
-                    }
-                    if ui.add(egui::Button::new("Cancel").frame(false).min_size(Vec2::new(80.0, 34.0))).clicked() {
-                        close = true;
-                    }
-                });
-            });
-            if ui.input(|i| i.key_pressed(Key::Escape)) {
-                close = true;
-            }
-        });
-        if go {
-            let mut a = self.sv.account.clone();
-            if a.client_id.trim() != d.client_id.trim() {
-                a.refresh_token.clear();
-            }
-            a.client_id = d.client_id.trim().to_string();
-            a.client_secret = d.client_secret.trim().to_string();
-            match sv::save_account(&a) {
-                Ok(()) => {
-                    self.sv.account = a;
-                    self.sv_start_sign_in(ctx);
-                }
-                Err(e) => {
-                    d.error = Some(e);
-                    self.sv.setup = Some(d);
-                }
-            }
-        } else if !close {
-            self.sv.setup = Some(d);
-        }
-    }
-
-    /// Publishing makes the photo public, so it is confirmed first.
-    fn sv_confirm_dialog(&mut self, ctx: &egui::Context) {
-        if !self.sv.confirm {
-            return;
-        }
-        let Some(doc) = &self.doc else {
-            self.sv.confirm = false;
-            return;
-        };
-        let name = doc.name();
-        let (lat, lng) = doc.photo.gps.unwrap_or_default();
-        let size = doc.file_size as f64 / 1_048_576.0;
-        let heading = self.sv_heading().map(|h| format!("{:.0}°", h.rem_euclid(360.0))).unwrap_or_else(|| "not set".into());
-        let mut choice = None;
-        let frame = egui::Frame::new().fill(theme::CARD).corner_radius(12).stroke(Stroke::new(1.0, BORDER)).inner_margin(Margin::same(20));
-        egui::Modal::new(egui::Id::unique("pano360-sv-confirm")).frame(frame).show(ctx, |ui| {
-            ui.set_width(400.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(ic::CLOUD_ARROW_UP).size(22.0).color(ACCENT));
-                ui.label(RichText::new("Publish to Street View?").size(17.0).strong().color(TEXT));
-            });
-            ui.add_space(4.0);
-            egui::Grid::new("sv_confirm").num_columns(2).spacing([12.0, 4.0]).show(ui, |ui| {
-                for (k, v) in [
-                    ("Photo", format!("{name} ({size:.1} MB)")),
-                    ("Location", format!("{lat:.5}, {lng:.5}")),
-                    ("Heading", heading.clone()),
-                ] {
-                    ui.label(RichText::new(k).size(12.5).color(WEAK));
-                    ui.label(RichText::new(v).size(12.5).color(TEXT));
-                    ui.end_row();
-                }
-            });
-            ui.add_space(6.0);
-            theme::hint(ui, "The photo becomes public on Google Maps under your Google account. You can remove it later in Google Maps (Contribute → Photos).");
-            theme::hint(ui, "Afterwards the Street View ID is saved into the photo's metadata (image data untouched).");
-            ui.add_space(10.0);
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if theme::primary(ui, true, format!("{}  Publish", ic::CLOUD_ARROW_UP), 120.0).clicked() {
-                        choice = Some(true);
-                    }
-                    if ui.add(egui::Button::new("Cancel").frame(false).min_size(Vec2::new(80.0, 34.0))).clicked() {
-                        choice = Some(false);
-                    }
-                });
-            });
-            if ui.input(|i| i.key_pressed(Key::Escape)) {
-                choice = Some(false);
-            }
-        });
-        match choice {
-            Some(true) => {
-                self.sv.confirm = false;
-                self.sv_start_publish(ctx);
-            }
-            Some(false) => self.sv.confirm = false,
-            None => {}
-        }
-    }
-
     fn viewer(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let rect = ui.available_rect_before_wrap();
@@ -1629,7 +1463,7 @@ impl App {
             ctx.memory_mut(|m| m.focused().map(|id| m.surrender_focus(id)));
         }
         let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, CornerRadius::ZERO, BG);
+        painter.rect_filled(rect, CornerRadius::ZERO, CANVAS);
         let now = ctx.input(|i| i.time);
         let dt = ctx.input(|i| i.stable_dt).min(0.05);
 
@@ -1727,7 +1561,7 @@ impl App {
                         self.retouch_view(&ctx, &resp, &ui.painter_at(frame), frame, key, painting);
                     }
                     if frame != rect {
-                        painter.rect_stroke(frame, CornerRadius::ZERO, Stroke::new(1.0, BORDER), egui::StrokeKind::Outside);
+                        painter.rect_stroke(frame, CornerRadius::ZERO, Stroke::new(1.0, LINE), egui::StrokeKind::Outside);
                     }
                     if self.settings.show_grid {
                         self.draw_sphere_guides(&ui.painter_at(frame), frame);
@@ -1785,7 +1619,7 @@ impl App {
                     if let Some(t) = &self.texture {
                         painter.image(t.id(), img, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
                     }
-                    painter.rect_stroke(img, CornerRadius::ZERO, Stroke::new(1.0, BORDER), egui::StrokeKind::Outside);
+                    painter.rect_stroke(img, CornerRadius::ZERO, Stroke::new(1.0, LINE), egui::StrokeKind::Outside);
                     self.draw_flat_guides(&painter, img);
                 }
             }
@@ -1795,11 +1629,10 @@ impl App {
 
         // Drop target highlight.
         if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
-            let r = rect.shrink(14.0);
-            painter.rect_filled(r, CornerRadius::same(16), ACCENT.gamma_multiply(0.12));
-            painter.rect_stroke(r, CornerRadius::same(16), Stroke::new(2.0, ACCENT), egui::StrokeKind::Inside);
-            painter.text(r.center() - Vec2::new(0.0, 18.0), Align2::CENTER_CENTER, ic::DOWNLOAD_SIMPLE, FontId::proportional(40.0), ACCENT);
-            painter.text(r.center() + Vec2::new(0.0, 22.0), Align2::CENTER_CENTER, "Drop to open", FontId::proportional(18.0), TEXT);
+            let r = rect.shrink(12.0);
+            painter.rect_filled(r, CornerRadius::same(theme::R_POPUP), ACCENT.gamma_multiply(0.12));
+            painter.rect_stroke(r, CornerRadius::same(theme::R_POPUP), Stroke::new(2.0, ACCENT), egui::StrokeKind::Inside);
+            painter.text(r.center(), Align2::CENTER_CENTER, "Drop to open", theme::title(), TEXT);
         }
 
         if self.develop.is_some() {
@@ -1808,47 +1641,23 @@ impl App {
         if self.switch.is_some() {
             self.switch_card(ui, rect);
         }
-        // Busy overlay with a spinning arc.
         if self.job.is_some() {
             if self.doc.is_some() {
                 painter.rect_filled(rect, CornerRadius::ZERO, Color32::from_black_alpha(120));
             }
-            let pill = Rect::from_center_size(rect.center(), Vec2::new(330.0, 54.0));
-            painter.rect_filled(pill, CornerRadius::same(27), theme::CARD);
-            painter.rect_stroke(pill, CornerRadius::same(27), Stroke::new(1.0, BORDER), egui::StrokeKind::Inside);
-            let t = now as f32 * 6.0;
-            let c = pill.left_center() + Vec2::new(30.0, 0.0);
-            let pts: Vec<Pos2> = (0..=20)
-                .map(|i| {
-                    let a = t + i as f32 / 20.0 * 4.5;
-                    c + Vec2::new(a.cos(), a.sin()) * 10.0
-                })
-                .collect();
-            painter.add(Shape::line(pts, Stroke::new(2.5, ACCENT)));
-            painter.text(pill.left_center() + Vec2::new(52.0, 0.0), Align2::LEFT_CENTER, &self.job_label, FontId::proportional(14.0), TEXT);
-            ctx.request_repaint();
+            w::float(ui, rect.center(), |ui| {
+                w::progress(ui, &self.job_label, None, false);
+            });
         }
 
-        // Toast.
-        let mut expired = false;
         if let Some(t) = &self.toast {
-            if now > t.until {
-                expired = true;
-            } else {
-                let alpha = ((t.until - now) as f32 * 3.0).clamp(0.0, 1.0);
-                let color = if t.error { BAD } else { TEXT };
-                let galley = painter.layout_no_wrap(t.text.clone(), FontId::proportional(14.0), color.gamma_multiply(alpha));
-                let size = galley.size() + Vec2::new(36.0, 20.0);
-                let r = Rect::from_center_size(Pos2::new(rect.center().x, rect.max.y - 40.0), size);
-                painter.rect_filled(r, CornerRadius::same(99), theme::CARD.gamma_multiply(alpha));
-                let edge = if t.error { BAD } else { OK };
-                painter.rect_stroke(r, CornerRadius::same(99), Stroke::new(1.0, edge.gamma_multiply(alpha)), egui::StrokeKind::Inside);
-                painter.galley(r.min + Vec2::new(18.0, 10.0), galley, TEXT);
+            let clicked = w::toast(&ctx, rect.center_bottom() - Vec2::new(0.0, 16.0), &t.text, t.sticky);
+            let closed = clicked || (t.sticky && ctx.input(|i| i.key_pressed(Key::Escape)));
+            if closed || (!t.sticky && now > t.until) {
+                self.toast = None;
+            } else if !t.sticky {
                 ctx.request_repaint_after(std::time::Duration::from_millis(100));
             }
-        }
-        if expired {
-            self.toast = None;
         }
     }
 
@@ -1861,29 +1670,10 @@ impl App {
     }
 
     fn empty_state(&mut self, ui: &mut Ui, rect: Rect) {
-        let ctx = ui.ctx().clone();
-        let inner = Rect::from_center_size(rect.center(), Vec2::new(440.0, 320.0));
-        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(inner).layout(Layout::top_down(Align::Center)));
-        let ui = &mut child;
-        ui.add_space(10.0);
-        ui.label(RichText::new(ic::PANORAMA).size(72.0).color(ACCENT.gamma_multiply(0.85)));
-        ui.add_space(4.0);
-        ui.label(RichText::new("Open a 360° panorama").size(22.0).strong().color(TEXT));
-        ui.label(
-            RichText::new("Drop a JPEG or an Insta360 ONE X2 / X5 DNG here, or choose one. View it in 360°, fix its 360° tags, recenter and level it.")
-                .size(13.5)
-                .color(WEAK),
-        );
-        ui.add_space(14.0);
-        if theme::primary(ui, true, format!("{}  Open image…", ic::FOLDER_OPEN), 200.0).clicked() {
+        let error = self.load_error.clone();
+        if w::start(ui, rect, "Open a 360° panorama", "Drop a JPEG, INSP or DNG here", "Open…", error.as_deref()) {
+            let ctx = ui.ctx().clone();
             self.request(&ctx, Action::OpenDialog);
-        }
-        ui.add_space(14.0);
-        let tip = format!("{} Tip: right-click a JPEG in File Explorer → Open with → Pano360", ic::LIGHTBULB);
-        ui.label(RichText::new(tip).size(12.5).color(WEAK));
-        if let Some(e) = &self.load_error {
-            ui.add_space(8.0);
-            ui.label(RichText::new(format!("{} {e}", ic::WARNING_CIRCLE)).size(12.5).color(BAD));
         }
     }
 
@@ -1956,7 +1746,7 @@ impl App {
         }
         for k in -4..=4 {
             let lon = k as f32 * 45.0;
-            painter.text(Pos2::new(x_of(lon), img.max.y + 12.0), Align2::CENTER_CENTER, format!("{lon:.0}°"), FontId::proportional(11.0), WEAK);
+            painter.text(Pos2::new(x_of(lon), img.max.y + 12.0), Align2::CENTER_CENTER, format!("{lon:.0}°"), theme::small(), DIM);
         }
         // Where the 360° view is looking, with its approximate field of view.
         let p = Pos2::new(x_of(wrap180(self.yaw)), y_of(self.pitch));
@@ -1968,221 +1758,28 @@ impl App {
         painter.circle_stroke(p, 4.0, Stroke::new(1.5, Color32::WHITE));
     }
 
-    /// The export window: a flat photo of the current view, or a 360° copy.
-    fn export_dialog(&mut self, ctx: &egui::Context) {
-        let Some(mut d) = self.export.take() else { return };
-        let mut close = false;
-        let mut go = false;
-        let frame = egui::Frame::new().fill(theme::CARD).corner_radius(12).stroke(Stroke::new(1.0, BORDER)).inner_margin(Margin::same(20));
-        egui::Modal::new(egui::Id::unique("pano360-export")).frame(frame).show(ctx, |ui| {
-            ui.set_width(440.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(ic::EXPORT).size(22.0).color(ACCENT));
-                ui.label(RichText::new("Export").size(17.0).strong().color(TEXT));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if theme::icon_button(ui, true, ic::X, "Close (Esc)").clicked() {
-                        close = true;
-                    }
-                });
-            });
-            ui.add_space(6.0);
-            let label_w = 92.0;
-            let row = |ui: &mut Ui, label: &str, add: &mut dyn FnMut(&mut Ui)| {
-                ui.horizontal(|ui| {
-                    ui.add_sized(Vec2::new(label_w, 24.0), egui::Label::new(RichText::new(label).size(13.0).color(WEAK)));
-                    add(ui);
-                });
-            };
-            let before = d.panorama;
-            row(ui, "Export as", &mut |ui| {
-                ui.radio_value(&mut d.panorama, false, "Flat photo").on_hover_text("What you see now, rendered as a normal photo");
-                ui.radio_value(&mut d.panorama, true, "360° panorama").on_hover_text("The whole 360° image with your edits, as a copy");
-            });
-            if d.panorama != before {
-                // Suggest a matching file name.
-                let swap = if d.panorama { ("_view.jpg", "_360.jpg") } else { ("_360.jpg", "_view.jpg") };
-                if let Some(stem) = d.name.strip_suffix(swap.0) {
-                    d.name = format!("{stem}{}", swap.1);
-                }
-            }
-            ui.separator();
-            row(ui, "File name", &mut |ui| {
-                let r = ui.add(egui::TextEdit::singleline(&mut d.name).desired_width(ui.available_width()));
-                clip::text_menu(&r, &mut d.name, false);
-            });
-            let mut pick = false;
-            row(ui, "Folder", &mut |ui| {
-                let shown = d.dir.display().to_string();
-                let w = ui.available_width() - 84.0;
-                ui.add_sized(Vec2::new(w, 24.0), egui::Label::new(RichText::new(shown.clone()).size(12.5).color(TEXT)).truncate())
-                    .on_hover_text(shown);
-                if ui.button(format!("{} Change…", ic::FOLDER_SIMPLE)).clicked() {
-                    pick = true;
-                }
-            });
-            if pick {
-                if let Some(p) = rfd::FileDialog::new().set_directory(&d.dir).pick_folder() {
-                    d.dir = p;
-                }
-            }
-            ui.separator();
-            if d.panorama {
-                theme::hint(ui, "Saves the full 360° image as a new file, with your turn/level edits and 360° tags – like \"Save as copy\". The original stays untouched.");
-                if self.has_pixel_edit() {
-                    theme::hint(ui, &format!("{} Re-encoded with the JPEG quality chosen under Save.", ic::INFO));
-                } else {
-                    theme::hint(ui, &format!("{} No pixel edits: the image data is copied byte for byte.", ic::SPARKLE));
-                }
-            } else {
-                let ratio = self.export_ratio(d.free_ratio);
-                row(ui, "Frame", &mut |ui| {
-                    let before = self.settings.aspect;
-                    self.frame_choice(ui);
-                    if self.settings.aspect != before {
-                        let r = self.export_ratio(d.free_ratio);
-                        let long = d.w.max(d.h);
-                        if r >= 1.0 {
-                            d.w = long;
-                            d.h = ((long as f32 / r).round() as u32).max(16);
-                        } else {
-                            d.h = long;
-                            d.w = ((long as f32 * r).round() as u32).max(16);
-                        }
-                    }
-                    theme::hint(ui, "(shown in the viewer)");
-                });
-                row(ui, "Resolution", &mut |ui| {
-                    let (ow, oh) = (d.w, d.h);
-                    let r = ui.add(egui::DragValue::new(&mut d.w).range(16..=8000).suffix(" px"));
-                    clip::number_menu(&r, &mut d.w, 16.0..=8000.0, 0);
-                    ui.label(RichText::new("×").color(WEAK));
-                    let r = ui.add(egui::DragValue::new(&mut d.h).range(16..=8000).suffix(" px"));
-                    clip::number_menu(&r, &mut d.h, 16.0..=8000.0, 0);
-                    // Width and height stay linked to the frame.
-                    if d.w != ow {
-                        d.h = ((d.w as f32 / ratio).round() as u32).clamp(16, 8000);
-                    } else if d.h != oh {
-                        d.w = ((d.h as f32 * ratio).round() as u32).clamp(16, 8000);
-                    }
-                });
-                row(ui, "", &mut |ui| {
-                    let mut set_short = |ui: &mut Ui, label: &str, tip: &str, short: u32| {
-                        if ui.small_button(label).on_hover_text(tip).clicked() {
-                            if ratio >= 1.0 {
-                                d.h = short;
-                                d.w = (short as f32 * ratio).round() as u32;
-                            } else {
-                                d.w = short;
-                                d.h = (short as f32 / ratio).round() as u32;
-                            }
-                            fit_long_side(&mut d.w, &mut d.h, 8000);
-                        }
-                    };
-                    set_short(ui, "HD", "Short side 1080 px", 1080);
-                    set_short(ui, "4K", "Short side 2160 px", 2160);
-                    let native = d.native_w;
-                    if ui.small_button("Sharpest").on_hover_text("One panorama pixel per photo pixel in the middle – the most detail the panorama has").clicked() {
-                        d.w = native;
-                        d.h = ((native as f32 / ratio).round() as u32).max(16);
-                        fit_long_side(&mut d.w, &mut d.h, 8000);
-                    }
-                    if d.w > native.saturating_mul(5) / 4 {
-                        ui.label(RichText::new(format!("{} upscaled", ic::WARNING)).size(12.0).color(WARN))
-                            .on_hover_text(format!("Wider than the panorama's detail (about {native} px) – it will look soft."));
-                    }
-                });
-                row(ui, "JPEG quality", &mut |ui| {
-                    ui.spacing_mut().slider_width = ui.available_width() - 60.0;
-                    let r = ui.add(egui::Slider::new(&mut self.settings.export_quality, 50..=100));
-                    clip::number_menu(&r, &mut self.settings.export_quality, 50.0..=100.0, 0);
-                });
-                let lens = match self.active_lens() {
-                    Some(i) => LENSES[i].name.to_string(),
-                    None => format!("field of view {:.0}°, distortion {:.2}", self.fov, self.dist),
-                };
-                theme::hint(ui, &format!("{} Lens: {lens}. Keeps EXIF (camera, date, GPS) and the color profile; no 360° tags.", ic::INFO));
-            }
-
-            let name_ok = !d.name.trim().is_empty() && !d.name.contains(['\\', '/', ':', '*', '?', '"', '<', '>', '|']);
-            let target = d.dir.join(with_jpg_ext(d.name.trim()));
-            let is_source = self.doc.as_ref().map(|doc| doc.path == target).unwrap_or(false);
-            if !name_ok {
-                ui.label(RichText::new(format!("{} Enter a valid file name.", ic::WARNING)).size(12.5).color(BAD));
-            } else if is_source {
-                ui.label(RichText::new(format!("{} That is the open file – use Save instead.", ic::WARNING)).size(12.5).color(BAD));
-            } else if target.exists() {
-                ui.label(RichText::new(format!("{} A file with this name exists and will be replaced.", ic::WARNING)).size(12.5).color(WARN));
-            }
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if theme::primary(ui, name_ok && !is_source && !self.busy(), format!("{}  Export", ic::EXPORT), 120.0).clicked() {
-                        go = true;
-                    }
-                    if ui.add(egui::Button::new("Cancel").frame(false).min_size(Vec2::new(80.0, 34.0))).clicked() {
-                        close = true;
-                    }
-                });
-            });
-            if ui.input(|i| i.key_pressed(Key::Escape)) {
-                close = true;
-            }
-        });
-        if go {
-            let target = d.dir.join(with_jpg_ext(d.name.trim()));
-            self.settings.export_dir = Some(d.dir.clone());
-            if d.panorama {
-                self.start_save(ctx, target);
-            } else {
-                self.start_flat_export(ctx, target, d.w, d.h);
-            }
-        } else if !close {
-            self.export = Some(d);
-        }
-    }
-
     fn confirm_dialog(&mut self, ctx: &egui::Context) {
         let Some(action) = self.confirm.clone() else { return };
         let name = self.doc.as_ref().map(|d| d.name()).unwrap_or_default();
         let mut choice: Option<u8> = None;
-        let frame = egui::Frame::new()
-            .fill(theme::CARD)
-            .corner_radius(12)
-            .stroke(Stroke::new(1.0, BORDER))
-            .inner_margin(Margin::same(20));
-        egui::Modal::new(egui::Id::unique("pano360-unsaved")).frame(frame).show(ctx, |ui| {
-            ui.set_width(380.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(ic::WARNING_CIRCLE).size(22.0).color(WARN));
-                ui.label(RichText::new("Unsaved changes").size(17.0).strong().color(TEXT));
-            });
-            ui.add_space(4.0);
-            ui.label(RichText::new(format!("Save the changes to {name} first?")).color(WEAK));
-            ui.add_space(12.0);
-            ui.horizontal(|ui| {
-                if theme::primary(ui, true, format!("{} Save", ic::FLOPPY_DISK), 110.0).clicked() {
-                    choice = Some(0);
-                }
-                if theme::secondary(ui, true, "Don't save", 110.0).clicked() {
-                    choice = Some(1);
-                }
-                if ui.add(egui::Button::new("Cancel").frame(false).min_size(Vec2::new(80.0, 34.0))).clicked() {
-                    choice = Some(2);
+        let esc = w::dialog(ctx, "unsaved", "Save changes?", 360.0, |ui| {
+            w::text(ui, &format!("{name} has unsaved changes."));
+            w::actions(ui, |ui| {
+                for (i, (kind, text)) in [(w::Kind::Primary, "Save"), (w::Kind::Secondary, "Don't save"), (w::Kind::Secondary, "Cancel")].into_iter().enumerate() {
+                    if w::button(ui, kind, text, 0.0, "", None).clicked() {
+                        choice = Some(i as u8);
+                    }
                 }
             });
-            if ui.input(|i| i.key_pressed(Key::Escape)) {
-                choice = Some(2);
-            }
         });
+        if esc {
+            choice = Some(2);
+        }
         match choice {
             Some(0) => {
                 self.confirm = None;
                 self.after_save = Some(action);
-                if self.is_raw_doc() {
-                    self.save_as(ctx);
-                } else if let Some(p) = self.doc.as_ref().map(|d| d.path.clone()) {
-                    self.start_save(ctx, p);
-                }
+                self.save_now(ctx);
             }
             Some(1) => {
                 self.confirm = None;
@@ -2219,14 +1816,6 @@ fn with_jpg_ext(name: &str) -> String {
         name.to_string()
     } else {
         format!("{name}.jpg")
-    }
-}
-
-fn capitalize(s: &str) -> String {
-    let mut c = s.chars();
-    match c.next() {
-        Some(f) => f.to_uppercase().collect::<String>() + c.as_str(),
-        None => String::new(),
     }
 }
 
@@ -2291,13 +1880,23 @@ impl App {
                             a.mark = a.frame as f32;
                             a.pointer_move(r.right_center() - Vec2::new(12.0, 0.0));
                         }
-                        ("settings", _) => {
+                        ("start", _) => {
                             a.phase = 1;
-                            self.settings_open = true;
+                            self.doc = None;
+                            self.load_error = Some("holiday.png: not a JPEG, INSP or DNG file".into());
                         }
-                        ("export", _) => {
+                        ("error", _) => {
                             a.phase = 1;
-                            self.open_export_dialog();
+                            self.toast(ctx, "Could not save holiday.jpg: Access is denied. (os error 5)", true);
+                        }
+                        ("busy", _) => {
+                            a.phase = 1;
+                            self.job = Some(Job::Save(channel().1));
+                            self.job_label = "Saving, re-encoding the image…".into();
+                        }
+                        (name, _) if self.windows().iter().any(|w| w.0 == name) => {
+                            a.phase = 1;
+                            self.open_window(ctx, name);
                         }
                         _ => {}
                     }
@@ -2474,10 +2073,26 @@ impl App {
                     if extra < 16 {
                         return;
                     }
+                    // Every window opens and closes with Esc.
+                    let (i, closing) = ((extra - 16) / 2, extra % 2 == 1);
+                    if let Some((name, open)) = self.windows().get(i).copied() {
+                        if closing {
+                            if !open {
+                                a.raw_notes.push(format!("the {name} window"));
+                            }
+                            a.tap(Key::Escape);
+                        } else {
+                            self.open_window(ctx, name);
+                        }
+                        return;
+                    }
+                    for (name, _) in self.windows().iter().filter(|w| w.1) {
+                        a.raw_notes.push(format!("the {name} window did not close with Esc"));
+                    }
                     let missing = std::mem::take(&mut a.raw_notes);
                     let detail = if missing.is_empty() {
                         let panels: Vec<_> = PanelId::ALL.iter().map(|p| p.title()).collect();
-                        format!("drawn: file name, view readout, Save (also at 960 × 600) and the panels {}", panels.join(", "))
+                        format!("drawn: file name, view readout, Save (also at 960 × 600) and the panels {}; all {} windows open and close with Esc", panels.join(", "), self.windows().len())
                     } else {
                         format!("missing: {}", missing.join(", "))
                     };
@@ -3167,7 +2782,7 @@ impl eframe::App for App {
         self.track_history(&ctx);
         self.handle_global_input(&ctx);
 
-        let bar = |m: Margin| egui::Frame::new().fill(theme::PANEL).inner_margin(m);
+        let bar = |m: Margin| egui::Frame::new().fill(theme::CHROME).inner_margin(m);
         egui::Panel::top("top_bar").frame(bar(Margin::symmetric(8, 0))).exact_size(theme::TOP_H).show(ui, |ui| self.top_bar(ui));
         egui::Panel::right("strip")
             .frame(bar(Margin::ZERO))
@@ -3182,7 +2797,7 @@ impl eframe::App for App {
                 .show(ui, |ui| self.panel_host(ui));
         }
         egui::Panel::bottom("footer").frame(bar(Margin::symmetric(8, 0))).exact_size(theme::FOOT_H).show(ui, |ui| self.footer(ui));
-        egui::CentralPanel::default().frame(egui::Frame::new().fill(BG)).show(ui, |ui| self.viewer(ui));
+        egui::CentralPanel::default().frame(egui::Frame::new().fill(CANVAS)).show(ui, |ui| self.viewer(ui));
 
         self.export_dialog(&ctx);
         self.sv_setup_dialog(&ctx);
@@ -3207,7 +2822,7 @@ impl eframe::App for App {
     }
 
     fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
-        [BG.r() as f32 / 255.0, BG.g() as f32 / 255.0, BG.b() as f32 / 255.0, 1.0]
+        [CANVAS.r() as f32 / 255.0, CANVAS.g() as f32 / 255.0, CANVAS.b() as f32 / 255.0, 1.0]
     }
 }
 
