@@ -401,6 +401,12 @@ pub fn strip_icon(ui: &mut Ui, icon: &str, name: &str, on: bool, dot: Option<Col
     r
 }
 
+/// Short line between two groups in the icon strip.
+pub fn strip_line(ui: &mut Ui) {
+    let (r, _) = ui.allocate_exact_size(Vec2::new(26.0, 9.0), Sense::hover());
+    ui.painter().hline(r.x_range(), r.center().y, Stroke::new(1.0, EDGE));
+}
+
 // ---- Panel structure ------------------------------------------------------------------------------
 
 fn first_section() -> egui::Id {

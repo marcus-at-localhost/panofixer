@@ -1,6 +1,6 @@
 //! Retouch card, brush input in the 360° view and the background fixes.
 
-use super::{App, Mode, RenderKey};
+use super::{shell::PanelId, App, Mode, RenderKey};
 use crate::render::{self, Pano};
 use crate::aimodel::Model;
 use crate::retouch::{self, Method, Stamp, Stroke};
@@ -222,7 +222,8 @@ impl App {
         self.rt.tool != Tool::Look
             && self.doc.is_some()
             && self.mode == Mode::Sphere
-            && self.settings.folds.retouch
+            && self.settings.show_panel
+            && self.settings.panel == PanelId::Retouch
             && !self.busy()
             && self.switch.is_none()
     }
@@ -740,15 +741,10 @@ impl App {
     }
 
     pub(super) fn retouch_card(&mut self, ui: &mut Ui) {
-        self.hud.retouch_card = true;
         let ctx = ui.ctx().clone();
         let now = ctx.input(|i| i.time);
-        let mut open = self.settings.folds.retouch;
-        theme::fold_card(
+        theme::card_body(
             ui,
-            &mut open,
-            ic::BANDAIDS,
-            "Retouch",
             |ui| theme::badge(ui, ic::IMAGE, "Changes pixels", WEAK),
             |ui| {
                 let ready = self.can_fix();
@@ -883,11 +879,6 @@ impl App {
                 }
             },
         );
-        self.settings.folds.retouch = open;
-        if !open {
-            self.rt.tool = Tool::Look;
-            self.set_retouch_before(false);
-        }
     }
 }
 
@@ -943,7 +934,7 @@ impl App {
         match a.phase {
             40 => {
                 if a.phase_frame >= 2 && self.job.is_none() {
-                    self.settings.folds.retouch = true;
+                    self.open_panel(PanelId::Retouch);
                     self.settings.retouch_ai = false;
                     self.look_down(ctx.input(|i| i.time));
                     self.rt.tool = Tool::Mark;

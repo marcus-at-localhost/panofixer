@@ -21,6 +21,9 @@ use std::sync::Arc;
 
 mod raw_ui;
 mod retouch_ui;
+mod shell;
+
+use shell::PanelId;
 
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
@@ -34,9 +37,10 @@ struct Settings {
     full_color: bool,
     show_grid: bool,
     last_dir: Option<PathBuf>,
-    /// Which side panel sections are unfolded.
-    folds: Folds,
+    /// The panel that is open, or opens next, and whether it is open.
+    panel: PanelId,
     show_panel: bool,
+    sections: Sections,
     /// Frame of the 360° view, also used for exporting it.
     aspect: Aspect,
     export_quality: u8,
@@ -60,8 +64,9 @@ impl Default for Settings {
             full_color: true,
             show_grid: false,
             last_dir: None,
-            folds: Folds::default(),
+            panel: PanelId::default(),
             show_panel: true,
+            sections: Sections::default(),
             aspect: Aspect::Free,
             export_quality: 92,
             export_dir: None,
@@ -73,23 +78,18 @@ impl Default for Settings {
     }
 }
 
+/// Which rarely used sections are unfolded.
 #[derive(Serialize, Deserialize, Clone, Copy)]
 #[serde(default)]
-struct Folds {
-    file: bool,
-    raw: bool,
-    view: bool,
-    meta: bool,
-    start: bool,
-    recenter: bool,
-    color: bool,
-    streetview: bool,
-    retouch: bool,
+struct Sections {
+    adjust: bool,
+    look: bool,
+    all_tags: bool,
 }
 
-impl Default for Folds {
+impl Default for Sections {
     fn default() -> Self {
-        Folds { file: true, raw: true, view: true, meta: true, start: true, recenter: true, color: true, streetview: true, retouch: true }
+        Sections { adjust: true, look: false, all_tags: false }
     }
 }
 
@@ -226,14 +226,8 @@ impl Settings {
 struct HudSeen {
     file_name: bool,
     view_readout: bool,
-    metadata_card: bool,
-    start_view_card: bool,
-    recenter_card: bool,
     save_section: bool,
-    view_card: bool,
-    color_card: bool,
-    streetview_card: bool,
-    retouch_card: bool,
+    panel: Option<PanelId>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1555,10 +1549,6 @@ impl App {
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.add_space(6.0);
                 let has = self.doc.is_some();
-                let panel_tip = if self.settings.show_panel { "Hide the side panel" } else { "Show the side panel" };
-                if theme::tool_toggle(ui, true, ic::SIDEBAR_SIMPLE, self.settings.show_panel, panel_tip).clicked() {
-                    self.settings.show_panel = !self.settings.show_panel;
-                }
                 if theme::icon_button(ui, true, ic::GEAR_SIX, "Settings (RAW processing)").clicked() {
                     self.settings_open = true;
                 }
@@ -1656,27 +1646,9 @@ impl App {
 
     fn side_panel(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
-        let Some(doc) = &self.doc else {
-            egui::Frame::new().inner_margin(Margin::same(14)).show(ui, |ui| {
-                theme::card(ui, ic::INFO, "How it works", |_| {}, |ui| {
-                    theme::hint(ui, "1. Open a 360° JPEG or drag it into this window.");
-                    theme::hint(ui, "2. Add or repair the 360° tags so viewers recognize it.");
-                    theme::hint(ui, "3. Set the starting view, or turn and level the image.");
-                    theme::hint(ui, "4. Save. Your other metadata (tags, ratings, GPS) is kept.");
-                });
-            });
+        if self.doc.is_none() {
             return;
-        };
-
-        let name = doc.name();
-        let (w, h) = (doc.w, doc.h);
-        let file_size = doc.file_size;
-        let status = doc.status();
-        let problems = gpano::problems(&doc.found, w, h);
-        let found_any = doc.found.any();
-        let repaired = doc.repaired();
-        let full_sphere = repaired.is_full_sphere();
-        let full_horizontal = repaired.is_full_horizontal();
+        }
         let busy = self.busy();
 
         egui::Panel::bottom("save_bar")
@@ -1807,77 +1779,46 @@ impl App {
                 });
             });
 
-        let mut panel = egui::ScrollArea::vertical().auto_shrink([false, false]);
-        if self.auto.is_some() {
-            // Screenshots and self-tests start at the top, whatever the last session scrolled to.
-            panel = panel.vertical_scroll_offset(0.0);
-        }
-        panel.show(ui, |ui| {
-            egui::Frame::new().inner_margin(Margin { left: 12, right: 12, top: 12, bottom: 8 }).show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 8.0;
-
-                let title: String = if name.chars().count() > 30 {
-                    format!("{}…", name.chars().take(29).collect::<String>())
-                } else {
-                    name.clone()
-                };
-                let mut open = self.settings.folds.file;
-                theme::fold_card(ui, &mut open, ic::FILE_IMAGE, &title, |_| {}, |ui| {
-                    let ratio_ok = w.abs_diff(2 * h) <= 2;
-                    ui.horizontal(|ui| {
-                        ui.spacing_mut().item_spacing.x = 5.0;
-                        theme::hint(ui, &format!("{w} × {h} px"));
-                        theme::hint(ui, "·");
-                        theme::hint(ui, &format!("{:.1} MB", file_size as f64 / 1_048_576.0));
-                        theme::hint(ui, "·");
-                        if ratio_ok {
-                            ui.label(RichText::new(format!("{} 2:1", ic::CHECK)).size(12.5).color(OK))
-                                .on_hover_text("Correct shape for a full 360 × 180° panorama");
-                        } else {
-                            let t = format!("{} {:.2}:1", ic::WARNING, w as f32 / h as f32);
-                            ui.label(RichText::new(t).size(12.5).color(WARN))
-                                .on_hover_text("Not 2:1 – treated as a partial panorama (top and bottom missing).");
-                        }
-                    });
-                    let eff = self.effective_grade();
-                    let bal = eff.balanced_table.filter(|_| eff.balanced_active()).map(|t| rawjob::balanced_label(t, eff.balanced_amount));
-                    if let Some(raw) = self.doc.as_ref().and_then(|d| d.raw.as_ref()) {
-                        App::raw_info(ui, raw, bal);
-                    } else if let Some((jpg, dng)) = &self.developed_from {
-                        if self.doc.as_ref().map(|d| &d.path == jpg).unwrap_or(false) {
-                            theme::hint(ui, &format!("{} Developed from {}. To change the RAW profile or Balanced, open the DNG again.", ic::APERTURE, file_name(dng)));
-                        }
-                    }
-                });
-                self.settings.folds.file = open;
-                if self.is_raw_doc() {
-                    self.raw_card(ui);
-                }
-
-                self.view_card(ui);
-                self.metadata_card(ui, status, &problems, found_any);
-                self.start_view_card(ui);
-                self.recenter_card(ui, full_sphere, full_horizontal);
-                self.retouch_card(ui);
-                self.color_card(ui);
-                self.streetview_card(ui);
-            });
-        });
+        self.panel_host(ui);
     }
 
-    /// Viewing direction, lens (field of view + distortion), frame and export.
+    fn info_card(&mut self, ui: &mut Ui) {
+        let Some(doc) = &self.doc else { return };
+        let (w, h, file_size) = (doc.w, doc.h, doc.file_size);
+        let ratio_ok = w.abs_diff(2 * h) <= 2;
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 5.0;
+            theme::hint(ui, &format!("{w} × {h} px"));
+            theme::hint(ui, "·");
+            theme::hint(ui, &format!("{:.1} MB", file_size as f64 / 1_048_576.0));
+            theme::hint(ui, "·");
+            if ratio_ok {
+                ui.label(RichText::new(format!("{} 2:1", ic::CHECK)).size(12.5).color(OK))
+                    .on_hover_text("Correct shape for a full 360 × 180° panorama");
+            } else {
+                let t = format!("{} {:.2}:1", ic::WARNING, w as f32 / h as f32);
+                ui.label(RichText::new(t).size(12.5).color(WARN))
+                    .on_hover_text("Not 2:1 – treated as a partial panorama (top and bottom missing).");
+            }
+        });
+        let eff = self.effective_grade();
+        let bal = eff.balanced_table.filter(|_| eff.balanced_active()).map(|t| rawjob::balanced_label(t, eff.balanced_amount));
+        if let Some(raw) = self.doc.as_ref().and_then(|d| d.raw.as_ref()) {
+            App::raw_info(ui, raw, bal);
+        } else if let Some((jpg, dng)) = &self.developed_from {
+            if self.doc.as_ref().map(|d| &d.path == jpg).unwrap_or(false) {
+                theme::hint(ui, &format!("{} Developed from {}. To change the RAW profile or Balanced, open the DNG again.", ic::APERTURE, file_name(dng)));
+            }
+        }
+    }
+
     fn view_card(&mut self, ui: &mut Ui) {
-        self.hud.view_card = true;
         let now = ui.ctx().input(|i| i.time);
-        let mut open = self.settings.folds.view;
         let mut reset = false;
         let mut export = false;
         let busy = self.busy();
-        theme::fold_card(
+        theme::card_body(
             ui,
-            &mut open,
-            ic::CAMERA,
-            "View",
             |ui| {
                 if theme::icon_button(ui, true, ic::ARROW_COUNTER_CLOCKWISE, "Reset direction, lens and rotation (R)").clicked() {
                     reset = true;
@@ -1977,7 +1918,6 @@ impl App {
                 }
             },
         );
-        self.settings.folds.view = open;
         if reset {
             self.reset_view();
         }
@@ -2180,19 +2120,14 @@ impl App {
     }
 
     fn streetview_card(&mut self, ui: &mut Ui) {
-        self.hud.streetview_card = true;
         let ctx = ui.ctx().clone();
         let checks = self.sv_checks();
         let blocked = checks.iter().any(|c| c.0 == Check::Block);
         let signed_in = self.sv.account.signed_in();
         let ready = !blocked && signed_in;
         let gps = self.doc.as_ref().and_then(|d| d.photo.gps);
-        let mut open = self.settings.folds.streetview;
-        theme::fold_card(
+        theme::card_body(
             ui,
-            &mut open,
-            ic::MAP_TRIFOLD,
-            "Street View",
             |ui| {
                 if blocked {
                     theme::badge(ui, ic::X_CIRCLE, "Not ready", WEAK);
@@ -2325,7 +2260,6 @@ impl App {
                 }
             },
         );
-        self.settings.folds.streetview = open;
     }
 
     fn sv_open_setup(&mut self) {
@@ -2516,15 +2450,13 @@ impl App {
         }
     }
 
-    fn metadata_card(&mut self, ui: &mut Ui, status: Status, problems: &[String], found_any: bool) {
-        self.hud.metadata_card = true;
+    fn metadata_card(&mut self, ui: &mut Ui) {
+        let Some(doc) = &self.doc else { return };
+        let (status, found_any) = (doc.status(), doc.found.any());
+        let problems = gpano::problems(&doc.found, doc.w, doc.h);
         let pending = self.meta.clone();
-        let mut open = self.settings.folds.meta;
-        theme::fold_card(
+        theme::card_body(
             ui,
-            &mut open,
-            ic::TAG,
-            "360° metadata",
             |ui| match (&pending, status) {
                 (MetaChange::Set(_), _) => theme::badge(ui, ic::CLOCK, "On save", ACCENT),
                 (MetaChange::Remove, _) => theme::badge(ui, ic::CLOCK, "Removing", WARN),
@@ -2543,7 +2475,7 @@ impl App {
                             theme::hint(ui, "All required GPano tags are present and match the image. 360° viewers will recognize it.");
                         } else {
                             let dot = if status == Status::Missing { BAD } else { WARN };
-                            for p in problems {
+                            for p in &problems {
                                 ui.horizontal_wrapped(|ui| {
                                     ui.spacing_mut().item_spacing.x = 6.0;
                                     ui.label(RichText::new(ic::DOT_OUTLINE).color(dot));
@@ -2591,20 +2523,14 @@ impl App {
                 }
             },
         );
-        self.settings.folds.meta = open;
     }
 
     fn start_view_card(&mut self, ui: &mut Ui) {
-        self.hud.start_view_card = true;
         let g = self.working_gpano();
         let init = g.as_ref().and_then(|g| g.init_heading.map(|hd| (hd, g.init_pitch.unwrap_or(0.0), g.init_fov)));
         let pose = g.as_ref().and_then(|g| g.pose_heading).unwrap_or(0.0);
-        let mut open = self.settings.folds.start;
-        theme::fold_card(
+        theme::card_body(
             ui,
-            &mut open,
-            ic::EYE,
-            "Starting view",
             |ui| theme::badge(ui, ic::SPARKLE, "Lossless", OK),
             |ui| {
                 theme::hint(ui, "Where 360° viewers start looking. Only metadata changes.");
@@ -2645,23 +2571,17 @@ impl App {
                 });
             },
         );
-        self.settings.folds.start = open;
     }
 
     /// Color: presets, Enhance (one-slider boost) and Adjust (manual), each with its own bypass.
     fn color_card(&mut self, ui: &mut Ui) {
-        self.hud.color_card = true;
         let now = ui.ctx().input(|i| i.time);
         let active = self.has_grade();
         let before = self.grade;
-        let mut open = self.settings.folds.color;
         let mut compare = false;
         let (mut load_lut, mut save_lut) = (false, false);
-        theme::fold_card(
+        theme::card_body(
             ui,
-            &mut open,
-            ic::PALETTE,
-            "Color",
             |ui| theme::badge(ui, ic::IMAGE, "Changes pixels", if active { WARN } else { WEAK }),
             |ui| {
                 theme::hint(ui, "Non-destructive until you save. Pano360's own approximate scales – not a copy of any other editor's processing.");
@@ -2758,7 +2678,6 @@ impl App {
                 compare = active && r.is_pointer_button_down_on();
             },
         );
-        self.settings.folds.color = open;
         if load_lut {
             self.load_lut(ui.ctx());
         }
@@ -2828,15 +2747,12 @@ impl App {
         }
     }
 
-    fn recenter_card(&mut self, ui: &mut Ui, full_sphere: bool, full_horizontal: bool) {
-        self.hud.recenter_card = true;
+    fn recenter_card(&mut self, ui: &mut Ui) {
+        let Some(g) = self.doc.as_ref().map(|d| d.repaired()) else { return };
+        let (full_sphere, full_horizontal) = (g.is_full_sphere(), g.is_full_horizontal());
         let ctx = ui.ctx().clone();
-        let mut open = self.settings.folds.recenter;
-        theme::fold_card(
+        theme::card_body(
             ui,
-            &mut open,
-            ic::ARROWS_CLOCKWISE,
-            "Recenter & level",
             |ui| theme::badge(ui, ic::IMAGE, "Changes pixels", WEAK),
             |ui| {
                 if !full_horizontal {
@@ -2885,7 +2801,6 @@ impl App {
                 }
             },
         );
-        self.settings.folds.recenter = open;
     }
 
     /// JPEG quality for saves that re-encode the image.
@@ -3743,9 +3658,7 @@ impl App {
                 let scene = std::env::var("PANO360_SCREENSHOT_SCENE").unwrap_or_default();
                 if ready && a.phase == 0 && a.frame >= 10 && (scene == "retouch" || scene == "retouch_ai" || scene == "retouch_small") {
                     a.phase = 1;
-                    let f = &mut self.settings.folds;
-                    (f.view, f.meta, f.start, f.recenter) = (false, false, false, false);
-                    f.retouch = true;
+                    self.open_panel(PanelId::Retouch);
                     self.look_down(ctx.input(|i| i.time));
                     self.rt.tool = retouch_ui::Tool::Mark;
                     self.rt.nadir_deg = 14.0;
@@ -3853,28 +3766,41 @@ impl App {
             }
             // Flat/360 toggle, the on-screen information, then a lossless metadata save.
             6 => {
-                if a.phase_frame >= 4 {
+                // From frame 4 on: open every panel for 3 frames and check that it is drawn.
+                let (step, wait) = (a.phase_frame.saturating_sub(4) / 3, a.phase_frame.saturating_sub(4) % 3);
+                if a.phase_frame < 4 || wait != 0 {
+                    // Let the panel draw.
+                } else if step == 0 {
                     let ok = a.mark == 1.0 && self.mode == Mode::Sphere;
                     a.record("flat view", ok, "F switched to the flat view and back to 360°");
                     let h = self.hud;
-                    let mut drawn = Vec::new();
-                    let mut missing = Vec::new();
-                    for (on, name) in [
-                        (h.file_name, "file name"),
-                        (h.view_readout, "heading/tilt/zoom readout"),
-                        (h.metadata_card, "360° metadata card"),
-                        (h.start_view_card, "starting view card"),
-                        (h.recenter_card, "recenter & level card"),
-                        (h.save_section, "save section"),
-                        (h.view_card, "view card (direction, lens, frame)"),
-                        (h.color_card, "color card"),
-                        (h.streetview_card, "Street View card"),
-                        (h.retouch_card, "retouch card"),
-                    ] {
-                        if on { drawn.push(name) } else { missing.push(name) }
+                    for (on, name) in
+                        [(h.file_name, "file name"), (h.view_readout, "heading/tilt/zoom readout"), (h.save_section, "save section")]
+                    {
+                        if !on {
+                            a.raw_notes.push(name.into());
+                        }
                     }
+                    self.open_panel(PanelId::ALL[0]);
+                } else {
+                    let shown = PanelId::ALL[step as usize - 1];
+                    if self.hud.panel != Some(shown) {
+                        a.raw_notes.push(format!("{} panel", shown.title()));
+                    }
+                    // A comparison held down while its panel goes away must end.
+                    self.compare = shown == PanelId::Color;
+                    if let Some(&next) = PanelId::ALL.get(step as usize) {
+                        self.open_panel(next);
+                        if self.compare {
+                            a.raw_notes.push("the edited picture after leaving Color during a comparison".into());
+                        }
+                        return;
+                    }
+                    self.open_panel(PanelId::View);
+                    let missing = std::mem::take(&mut a.raw_notes);
                     let detail = if missing.is_empty() {
-                        format!("drawn: {}", drawn.join(", "))
+                        let panels: Vec<_> = PanelId::ALL.iter().map(|p| p.title()).collect();
+                        format!("drawn: file name, view readout, save section and the panels {}", panels.join(", "))
                     } else {
                         format!("missing: {}", missing.join(", "))
                     };
@@ -4528,11 +4454,16 @@ impl eframe::App for App {
         let bar = |m: Margin| egui::Frame::new().fill(theme::PANEL).inner_margin(m).stroke(Stroke::new(1.0, BORDER));
         egui::Panel::top("top_bar").frame(bar(Margin::symmetric(8, 0))).exact_size(50.0).show(ui, |ui| self.top_bar(ui));
         egui::Panel::bottom("status_bar").frame(bar(Margin::symmetric(8, 0))).exact_size(28.0).show(ui, |ui| self.status_bar(ui));
-        if self.settings.show_panel {
+        egui::Panel::right("strip")
+            .frame(bar(Margin::ZERO))
+            .resizable(false)
+            .exact_size(theme::STRIP_W)
+            .show(ui, |ui| self.strip(ui));
+        if self.settings.show_panel && self.doc.is_some() {
             egui::Panel::right("side")
                 .frame(bar(Margin::ZERO))
                 .resizable(false)
-                .exact_size(360.0)
+                .exact_size(340.0) // PANEL_W once every card is converted
                 .show(ui, |ui| self.side_panel(ui));
         }
         egui::CentralPanel::default().frame(egui::Frame::new().fill(BG)).show(ui, |ui| self.viewer(ui));

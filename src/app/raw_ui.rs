@@ -1149,15 +1149,11 @@ impl App {
         let now = ui.ctx().input(|i| i.time);
         let window_focused = ui.ctx().input(|i| i.focused);
         let before = self.grade;
-        let mut open = self.settings.folds.raw;
         let mut hold = false;
         let mut start: Option<&'static Profile> = None;
         let mut set_on: Option<bool> = None;
-        theme::fold_card(
+        theme::card_body(
             ui,
-            &mut open,
-            ic::APERTURE,
-            "RAW development",
             |ui| theme::badge(ui, ic::FILM_STRIP, active.name, ACCENT),
             |ui| {
                 // --- Color rendering (Natural with a validated table only) ---
@@ -1304,7 +1300,6 @@ impl App {
                 }
             },
         );
-        self.settings.folds.raw = open;
         if let Some(on) = set_on {
             self.set_balanced(on);
         }
