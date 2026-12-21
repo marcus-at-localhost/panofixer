@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Documentation
+
+- Documented the X5 RAW sharpness comparison against full-resolution camera JPEGs. Neither
+  experimental sharpening setting met the visual acceptance criteria. RAW rendering is unchanged.
+- Updated the contributor guide, architecture notes, and stitching validation results.
+
 ## [0.6.0] - 2026-12-21
 
 ### Added
