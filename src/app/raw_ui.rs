@@ -789,6 +789,8 @@ impl PrevBase {
             && self.source == raw.source
             && (self.w, self.h) == (doc.w, doc.h)
             && self.info.stitch == raw.info.stitch
+            && self.info.source_kind == raw.info.source_kind
+            && self.info.layout.map(|l| (l.key, l.revision)) == raw.info.layout.map(|l| (l.key, l.revision))
             && self.packed.is_some()
             && engine.map(|e| e.version == self.info.engine_version).unwrap_or(true)
     }
@@ -912,7 +914,7 @@ impl App {
         if from.id == to.id {
             return;
         }
-        let layout = raw.info.layout.unwrap_or(&x5::X5);
+        let Some(layout) = raw.info.layout.filter(|_| raw.can_redevelop()) else { return };
         if let Err(e) = to.eligible(layout, &raw.embedded) {
             self.toast(ctx, format!("{} {e}", ic::WARNING_CIRCLE), true);
             return;
@@ -1073,7 +1075,8 @@ impl App {
         let active = raw.profile();
         let full = raw.full;
         let table = raw.balanced_table();
-        let layout = raw.info.layout.unwrap_or(&x5::X5);
+        // Profiles only apply to a full development from a known DNG layout.
+        let Some(layout) = raw.info.layout else { return };
         let eligibility: Vec<(&'static Profile, Result<(), String>)> = rawjob::PROFILES.iter().map(|p| (p, p.eligible(layout, &raw.embedded))).collect();
         // The engine lookup reads files: only when a previous development is kept, at most once a second.
         let engine = if self.prev.is_some() { self.engine_cached(ui.ctx().input(|i| i.time)) } else { None };
@@ -1416,8 +1419,10 @@ impl App {
                         if copy_is_exact { ", a renamed copy of the table turns Balanced on instead of stacking" } else { "" }
                     ));
                 } else if f == 9 {
-                    let layout = self.doc.as_ref().and_then(|d| d.raw.as_ref()).and_then(|r| r.info.layout).unwrap_or(&x5::X5);
-                    if *layout == x5::X5 {
+                    let Some(layout) = self.doc.as_ref().and_then(|d| d.raw.as_ref()).and_then(|r| r.info.layout) else {
+                        return fail(a, "raw profiles", "the development has no camera layout".into());
+                    };
+                    if layout.caps.extended_profiles {
                         self.start_profile_switch(ctx, rawjob::profile("vivid").expect("vivid"));
                         if self.switch.is_none() {
                             return fail(a, "raw profiles", "the change to Vivid did not start".into());

@@ -20,7 +20,7 @@ use crate::gpano::{self, GPano};
 use crate::jpeg::{Jpeg, Segment};
 use crate::quality::{self, EncodeChoice, SourceInfo};
 use crate::rawengine::{self, Engine};
-use crate::x5::{self, Dng, Geometry, Layout, Source, StitchChoice};
+use crate::x5::{self, Decoded, Dng, Format, Geometry, Layout, Pixels, Source, StitchChoice};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -103,7 +103,10 @@ pub fn profile(id: &str) -> Option<&'static Profile> {
 impl Profile {
     /// Whether this profile can be used for a DNG; `Err` holds the reason shown to the user.
     pub fn eligible(&self, layout: &Layout, embedded: &Result<(), String>) -> Result<(), String> {
-        let x5 = *layout == x5::X5;
+        let x5 = layout.format == Format::Dng && layout.caps.extended_profiles;
+        if layout.format != Format::Dng {
+            return Err(format!("RAW profiles need a DNG; this is an {} file.", layout.format.name()));
+        }
         match self.eligibility {
             Eligibility::All => Ok(()),
             Eligibility::X5 if x5 => Ok(()),
@@ -213,8 +216,10 @@ pub struct Provenance {
     pub stitch: String,
     /// Camera model from the DNG.
     pub camera: String,
-    /// The validated camera layout.
+    /// The validated input layout (format, camera, stored frame).
     pub layout: Option<&'static Layout>,
+    /// Container the panorama was stitched from.
+    pub source_kind: Format,
     /// The X5 stitch choice used (kept when the profile changes).
     pub stitch_choice: StitchChoice,
     pub leveled: bool,
@@ -368,6 +373,7 @@ pub fn run(path: &Path, engine: &Engine, profile: &Profile, opts: Options, cance
         stitch: geo.id().to_string(),
         camera: layout.camera.to_string(),
         layout: Some(layout),
+        source_kind: layout.format,
         stitch_choice: opts.stitch,
         leveled: geo.leveled(),
         ..Default::default()
@@ -423,14 +429,15 @@ pub fn run(path: &Path, engine: &Engine, profile: &Profile, opts: Options, cance
     if (w, h) != layout.sensor {
         return Err(format!("RawTherapee produced {w} × {h} instead of the {} sensor's {} × {}. Check the profile's RAW border setting.", layout.short, layout.sensor.0, layout.sensor.1));
     }
+    let decoded = Decoded { pixels: Pixels::Rgb16(rgb16), w, h };
     cancelled(cancel)?;
 
     // 4. Stitch at full resolution.
     let t = Instant::now();
     send(Msg::Stage("Stitching the two lenses…".into(), Some(0.0)));
     let out_w = opts.width.unwrap_or(layout.out_w).clamp(512, layout.out_w) / 2 * 2;
-    let mut pano = x5::stitch(&Source { rgb: &rgb16, w, h }, 257.0, &geo, layout, out_w, cancel, &|f| send(Msg::Stage("Stitching the two lenses…".into(), Some(f)))).ok_or("Cancelled.")?;
-    drop(rgb16);
+    let mut pano = decoded.stitch(&geo, layout, out_w, cancel, &|f| send(Msg::Stage("Stitching the two lenses…".into(), Some(f)))).ok_or("Cancelled.")?;
+    drop(decoded);
     info.timings.push(("stitch", t.elapsed().as_secs_f32()));
     cancelled(cancel)?;
     if let Some((t, a)) = bake {

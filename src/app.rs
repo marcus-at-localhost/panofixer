@@ -271,6 +271,12 @@ impl RawDoc {
     fn profile(&self) -> &'static rawjob::Profile {
         rawjob::profile(self.info.profile_id).unwrap_or(rawjob::default_profile())
     }
+
+    /// Whether the original can be developed again (another RAW profile): a full development
+    /// of a DNG. Every stitched document is an unsaved new panorama either way.
+    fn can_redevelop(&self) -> bool {
+        self.full && self.info.source_kind == x5::Format::Dng && self.info.layout.is_some_and(|l| l.format == x5::Format::Dng)
+    }
 }
 
 impl Doc {

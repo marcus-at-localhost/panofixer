@@ -26,22 +26,69 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 /// Bytes at the end of the file that hold the calibration and motion records.
 pub const TRAILER: usize = 160_000;
 
-// ---- Cameras and sensor layouts ---------------------------------------------------------------------
+// ---- Cameras, file formats and stored layouts -------------------------------------------------------
+//
+// A validated input is keyed by its container format, the exact camera model, the stored frame
+// size and the evidence for its mode (the calibration record it must carry). Each `Layout`
+// describes one such input: how the two lens images are arranged in the stored frame, how the
+// file's calibration maps onto the camera's canonical frame (`Optics`, shared by every format of
+// one body), the horizon policy, the geometries it supports and what it can be used for. Adding a
+// format for a known camera is a new `Layout` that reuses the camera's `Optics`.
 
-/// A validated camera and sensor layout.
+/// Container format of a dual-fisheye original.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Format {
+    /// Sensor mosaic (developed with the RAW engine).
+    #[default]
+    Dng,
+    /// The camera's unstitched dual-fisheye JPEG (decoded natively).
+    Insp,
+}
+
+impl Format {
+    pub fn name(self) -> &'static str {
+        match self {
+            Format::Dng => "DNG",
+            Format::Insp => "INSP",
+        }
+    }
+}
+
+/// How the two lens images are stored in the frame (decides the lens rectangles only).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Arrangement {
+    /// Lens 0 on top, lens 1 below.
+    Stacked,
+    /// Lens 0 left, lens 1 right.
+    SideBySide,
+}
+
+/// Horizon policy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leveling {
+    /// Keep the camera's own orientation.
+    AsShot,
+    /// Level from the recorded gravity samples when a plausible reading exists.
+    Gravity,
+}
+
+/// A stitch geometry implementation.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GeometryKind {
+    /// `x5-72mp-1` (X5 extended record, fixed lens model).
+    Classic,
+    /// The shared dual-fisheye model (compact record and a per-model profile).
+    Shared,
+}
+
+/// One camera body's lens optics in its canonical frame: the frame and calibration canvas the
+/// shared profile was fitted in, the expected lens rolls and the profile itself.
 #[derive(Debug, PartialEq)]
-pub struct Layout {
-    /// TIFF Model, exactly as written by the camera.
-    pub camera: &'static str,
-    /// Short name for messages ("ONE X2").
-    pub short: &'static str,
-    /// Sensor frame (width, height) in pixels.
-    pub sensor: (usize, usize),
-    /// Lenses top / bottom (ONE X2) instead of left / right (X5).
-    pub stacked: bool,
-    /// Width of the full panorama (height is half).
-    pub out_w: usize,
-    /// Calibration canvas named in the compact record.
+pub struct Optics {
+    pub key: &'static str,
+    /// Canonical frame (width, height) of the shared profile.
+    frame: (usize, usize),
+    /// Calibration canvas of the canonical frame.
     canvas: (u32, u32),
     /// Expected lens roll in the compact record, degrees.
     roll: [f64; 2],
@@ -49,63 +96,165 @@ pub struct Layout {
     shared: &'static str,
 }
 
-pub static ONE_X2: Layout = Layout {
-    camera: "Insta360 ONE X2",
-    short: "ONE X2",
-    sensor: (3040, 6080),
-    stacked: true,
-    out_w: 6080,
+pub static ONE_X2_OPTICS: Optics = Optics {
+    key: "one-x2",
+    frame: (3040, 6080),
     canvas: (3040, 6080),
     roll: [180.0, 0.0],
     shared: include_str!("../assets/raw/geometry/dual-x2-1.json"),
 };
 
-pub static X5: Layout = Layout {
-    camera: "Insta360 X5",
-    short: "X5",
-    sensor: (11904, 5952),
-    stacked: false,
-    out_w: 11904,
+pub static X5_OPTICS: Optics = Optics {
+    key: "x5",
+    frame: (11904, 5952),
     canvas: (10752, 5376),
     roll: [90.0, 90.0],
     shared: include_str!("../assets/raw/geometry/dual-x5-1.json"),
 };
 
-pub static LAYOUTS: [&Layout; 2] = [&ONE_X2, &X5];
-
-
-fn supported_list() -> String {
-    LAYOUTS.iter().map(|l| format!("{} {} × {}", l.camera, l.sensor.0, l.sensor.1)).collect::<Vec<_>>().join(" and ")
+/// What a validated input may be used for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Caps {
+    /// RAW profiles beyond Natural (Embedded, Soft, Vivid) have been validated.
+    pub extended_profiles: bool,
+    /// The quick sensor preview uses the tuned daylight matrix instead of ColorMatrix1.
+    pub tuned_preview: bool,
+    /// Optical-flow seam alignment may be used.
+    pub flow: bool,
 }
 
-/// Decide from the TIFF Model and the actual sensor size (never from names or aspect ratio).
-pub fn identify(model: &str, w: usize, h: usize) -> Result<&'static Layout, String> {
-    let model = model.trim();
-    if let Some(l) = LAYOUTS.iter().find(|l| l.camera == model && l.sensor == (w, h)) {
+/// A validated input: format, camera, stored frame and mode.
+#[derive(Debug, PartialEq)]
+pub struct Layout {
+    /// Stable key, also part of cache identities ("one-x2-dng").
+    pub key: &'static str,
+    /// Changes whenever the layout's interpretation changes.
+    pub revision: u32,
+    pub format: Format,
+    /// Model, exactly as written by the camera (EXIF/TIFF Model, trailing NULs trimmed).
+    pub camera: &'static str,
+    /// Short name for messages ("ONE X2").
+    pub short: &'static str,
+    /// Stored frame (width, height) in pixels.
+    pub sensor: (usize, usize),
+    pub arrangement: Arrangement,
+    /// Width of the full panorama (height is half).
+    pub out_w: usize,
+    pub optics: &'static Optics,
+    /// Calibration canvas named in this format's compact record.
+    record_canvas: (u32, u32),
+    /// Stored minus canonical position of each lens, in stored pixels (storage only; no rotation
+    /// or scale).
+    lens_shift: [[f64; 2]; 2],
+    pub leveling: Leveling,
+    /// Supported geometries; the first is the default, the rest are the fallback order.
+    pub geometries: &'static [GeometryKind],
+    pub caps: Caps,
+}
+
+pub static ONE_X2: Layout = Layout {
+    key: "one-x2-dng",
+    revision: 1,
+    format: Format::Dng,
+    camera: "Insta360 ONE X2",
+    short: "ONE X2",
+    sensor: (3040, 6080),
+    arrangement: Arrangement::Stacked,
+    out_w: 6080,
+    optics: &ONE_X2_OPTICS,
+    record_canvas: (3040, 6080),
+    lens_shift: [[0.0, 0.0], [0.0, 0.0]],
+    leveling: Leveling::AsShot,
+    geometries: &[GeometryKind::Shared],
+    caps: Caps { extended_profiles: false, tuned_preview: false, flow: true },
+};
+
+pub static X5: Layout = Layout {
+    key: "x5-dng-72mp",
+    revision: 1,
+    format: Format::Dng,
+    camera: "Insta360 X5",
+    short: "X5",
+    sensor: (11904, 5952),
+    arrangement: Arrangement::SideBySide,
+    out_w: 11904,
+    optics: &X5_OPTICS,
+    record_canvas: (10752, 5376),
+    lens_shift: [[0.0, 0.0], [0.0, 0.0]],
+    leveling: Leveling::Gravity,
+    geometries: &[GeometryKind::Classic, GeometryKind::Shared],
+    caps: Caps { extended_profiles: true, tuned_preview: true, flow: true },
+};
+
+/// ONE X2 360° photo as the camera's dual-fisheye JPEG: the lenses side by side, the compact
+/// record on a 6080 × 3040 canvas with the second lens in the right half. Canonical = stored
+/// − (3040, −3040) for lens 1.
+pub static ONE_X2_INSP: Layout = Layout {
+    key: "one-x2-insp",
+    revision: 1,
+    format: Format::Insp,
+    camera: "Insta360 ONE X2",
+    short: "ONE X2",
+    sensor: (6080, 3040),
+    arrangement: Arrangement::SideBySide,
+    out_w: 6080,
+    optics: &ONE_X2_OPTICS,
+    record_canvas: (6080, 3040),
+    lens_shift: [[0.0, 0.0], [3040.0, -3040.0]],
+    leveling: Leveling::AsShot,
+    geometries: &[GeometryKind::Shared],
+    caps: Caps { extended_profiles: false, tuned_preview: false, flow: true },
+};
+
+pub static LAYOUTS: [&Layout; 3] = [&ONE_X2, &X5, &ONE_X2_INSP];
+
+fn supported_list(format: Format) -> String {
+    LAYOUTS.iter().filter(|l| l.format == format).map(|l| format!("{} {} × {}", l.camera, l.sensor.0, l.sensor.1)).collect::<Vec<_>>().join(" and ")
+}
+
+/// Decide from the format, the Model and the actual stored size (never from names or aspect
+/// ratio).
+pub fn identify(format: Format, model: &str, w: usize, h: usize) -> Result<&'static Layout, String> {
+    identify_in(&LAYOUTS, format, model, w, h)
+}
+
+fn identify_in(layouts: &[&'static Layout], format: Format, model: &str, w: usize, h: usize) -> Result<&'static Layout, String> {
+    let model = model.trim_end_matches('\0').trim();
+    if let Some(l) = layouts.iter().find(|l| l.format == format && l.camera == model && l.sensor == (w, h)) {
         return Ok(l);
     }
     let what = if model.is_empty() { "an unknown camera".to_string() } else { format!("\"{model}\"") };
-    let hint = if LAYOUTS.iter().any(|l| l.camera == model) {
-        "This photo mode has not been validated. Shoot 360° photos in the camera's full-resolution RAW mode, or open a stitched 360° JPEG of the photo instead."
+    let hint = if layouts.iter().any(|l| l.camera == model) {
+        "This photo mode has not been validated. Shoot 360° photos in the camera's full-resolution mode, or open a stitched 360° JPEG of the photo instead."
     } else {
         "Open a stitched 360° JPEG of this photo instead."
     };
-    Err(format!("Pano360 can't stitch this DNG: it is from {what} at {w} × {h}. Supported are {}. {hint}", supported_list()))
+    Err(format!("Pano360 can't stitch this {}: it is from {what} at {w} × {h}. Supported are {}. {hint}", format.name(), supported_list(format)))
 }
 
 impl Layout {
-    /// Pixel rectangle (x, y, w, h) on the sensor that belongs to lens `i`.
+    /// Pixel rectangle (x, y, w, h) in the stored frame that belongs to lens `i`.
     pub fn lens_rect(&self, i: usize) -> (f32, f32, f32, f32) {
         let (w, h) = (self.sensor.0 as f32, self.sensor.1 as f32);
-        if self.stacked { (0.0, i as f32 * h / 2.0, w, h / 2.0) } else { (i as f32 * w / 2.0, 0.0, w / 2.0, h) }
+        match self.arrangement {
+            Arrangement::Stacked => (0.0, i as f32 * h / 2.0, w, h / 2.0),
+            Arrangement::SideBySide => (i as f32 * w / 2.0, 0.0, w / 2.0, h),
+        }
     }
-    /// Side length of one lens's square on the sensor.
+    /// Side length of one lens's square in the stored frame.
     fn lens_side(&self) -> f64 {
-        if self.stacked { self.sensor.0 as f64 } else { self.sensor.0 as f64 / 2.0 }
+        match self.arrangement {
+            Arrangement::Stacked => self.sensor.0 as f64,
+            Arrangement::SideBySide => self.sensor.0 as f64 / 2.0,
+        }
     }
     /// Binning for the quick preview: about 1500 pixels per lens.
     pub fn preview_bin(&self) -> usize {
         (self.lens_side() as usize / 2976).max(1)
+    }
+    /// Stored pixels per calibration-record unit.
+    fn record_scale(&self) -> f64 {
+        self.sensor.0 as f64 / self.record_canvas.0 as f64
     }
 }
 
@@ -286,7 +435,7 @@ impl Header {
         if !self.dng {
             return Err("The file has no DNG version tag.".into());
         }
-        let layout = identify(&self.model, self.w, self.h)?;
+        let layout = identify(Format::Dng, &self.model, self.w, self.h)?;
         let unsupported = |what: &str| Err(format!("Unsupported {} DNG ({what}); expected one uncompressed 16-bit sensor mosaic.", layout.short));
         if self.bits.len() != 1 || self.bits[0] != 16.0 || self.sample_format != 1 {
             return unsupported("sample format");
@@ -486,23 +635,28 @@ fn is_record_byte(c: u8) -> bool {
     c.is_ascii_digit() || c == b'.' || c == b'-' || c == b'_'
 }
 
-/// Find and validate the compact record "2_<12 numbers>_<canvas w>_<canvas h>_" for `layout`.
-/// The record must start at a field boundary; extended X5 records (more fields before the
-/// canvas) never match.
+/// Find and validate the compact record "2_<12 numbers>_<canvas w>_<canvas h>_" for `layout`
+/// (values in the layout's record canvas). The record must start at a field boundary; extended
+/// records (more fields before the canvas) never match. Every valid copy must agree: conflicting
+/// duplicates count as missing.
 pub fn compact_record(trailer: &[u8], layout: &Layout) -> Option<Compact> {
-    let canvas = (layout.canvas.0.to_string(), layout.canvas.1.to_string());
+    let canvas = (layout.record_canvas.0.to_string(), layout.record_canvas.1.to_string());
+    let mut found: Option<Compact> = None;
     let mut i = 0;
     while i + 2 < trailer.len() {
         if trailer[i] == b'2' && trailer[i + 1] == b'_' && (i == 0 || !is_record_byte(trailer[i - 1])) {
             let end = trailer[i..].iter().position(|&c| !is_record_byte(c)).map(|p| i + p).unwrap_or(trailer.len());
             if let Some(c) = parse_compact(&trailer[i..end], &canvas, layout) {
-                return Some(c);
+                match &found {
+                    Some(f) if *f != c => return None,
+                    _ => found = Some(c),
+                }
             }
             i = end;
         }
         i += 1;
     }
-    None
+    found
 }
 
 fn parse_compact(rec: &[u8], canvas: &(String, String), layout: &Layout) -> Option<Compact> {
@@ -523,7 +677,7 @@ fn parse_compact(rec: &[u8], canvas: &(String, String), layout: &Layout) -> Opti
 /// Plausibility: radius about half a lens square, each center inside its own lens half near the
 /// middle, small angles and the expected roll.
 fn validate_compact(c: &Compact, layout: &Layout) -> bool {
-    let k = layout.sensor.0 as f64 / layout.canvas.0 as f64;
+    let k = layout.record_scale();
     let side = layout.lens_side();
     (0..2).all(|i| {
         let l = &c.lens[i];
@@ -531,7 +685,7 @@ fn validate_compact(c: &Compact, layout: &Layout) -> bool {
         let (cx, cy) = (x as f64 + w as f64 / 2.0, y as f64 + h as f64 / 2.0);
         let r = l[0] * k / side;
         let off = ((l[1] * k - cx).powi(2) + (l[2] * k - cy).powi(2)).sqrt() / side;
-        let mut droll = (l[5] - layout.roll[i]).rem_euclid(360.0);
+        let mut droll = (l[5] - layout.optics.roll[i]).rem_euclid(360.0);
         if droll > 180.0 {
             droll = 360.0 - droll;
         }
@@ -640,6 +794,14 @@ pub enum StitchChoice {
 }
 
 impl StitchChoice {
+    /// The geometry implementation this choice prefers.
+    pub fn kind(self) -> GeometryKind {
+        match self {
+            StitchChoice::Classic => GeometryKind::Classic,
+            StitchChoice::Shared => GeometryKind::Shared,
+        }
+    }
+
     pub fn parse(s: &str) -> Option<StitchChoice> {
         match s.to_ascii_lowercase().as_str() {
             "classic" | "legacy" | "x5-72mp-1" => Some(StitchChoice::Classic),
@@ -677,13 +839,17 @@ impl Classic {
     fn new(center: [[f32; 2]; 2], rot: [Mat3; 2], poly: [[f32; 3]; 2], leveled: bool) -> Classic {
         Classic { center, rot, inv: [Inverse::new(poly[0]), Inverse::new(poly[1])], leveled }
     }
-    fn from_trailer(trailer: &[u8], level: Option<[[f64; 3]; 3]>) -> Option<Classic> {
+    fn from_trailer(layout: &Layout, trailer: &[u8], level: Option<[[f64; 3]; 3]>) -> Option<Classic> {
+        // The extended record, fixed coefficients and offsets below belong to the X5 72 MP frame.
+        if layout.optics != &X5_OPTICS || layout.sensor != X5.sensor || layout.record_canvas != X5.record_canvas {
+            return None;
+        }
         let c = calibration(trailer)?;
         let l = level.unwrap_or(IDENTITY);
         // Fixed inter-lens transform and fisheye models estimated on two captures (x5.py).
         let back = mul64(&rotvec([-0.0024, 0.0027, 0.0078]), &[[-1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]]);
         let shift = [[0.0006f64, -0.0003], [-0.0019, -0.0003]];
-        let scale = X5.sensor.0 as f64 / X5.canvas.0 as f64;
+        let scale = X5.sensor.0 as f64 / X5.record_canvas.0 as f64;
         let center = [0, 1].map(|i| {
             [(c[i][0] * scale + CLASSIC_R as f64 * shift[i][0]) as f32, (c[i][1] * scale + CLASSIC_R as f64 * shift[i][1]) as f32]
         });
@@ -714,12 +880,13 @@ struct ProfileData {
 }
 
 fn shared_profile(layout: &Layout) -> Result<ProfileData, String> {
-    let p: ProfileData = serde_json::from_str(layout.shared).map_err(|e| format!("Broken stitch profile: {e}"))?;
+    let o = layout.optics;
+    let p: ProfileData = serde_json::from_str(o.shared).map_err(|e| format!("Broken stitch profile: {e}"))?;
     let finite = p.harmonics.iter().flatten().chain([&p.radial_base, &p.radial_step, &p.angle_steps, &p.blend_slope]).all(|v| v.is_finite());
     if !finite
         || p.model != layout.camera
-        || (p.sensor[0], p.sensor[1]) != layout.sensor
-        || (p.canvas[0], p.canvas[1]) != layout.canvas
+        || (p.sensor[0], p.sensor[1]) != o.frame
+        || (p.canvas[0], p.canvas[1]) != o.canvas
         || p.angle_steps < 1.0
         || p.blend_slope <= 0.0
     {
@@ -743,15 +910,19 @@ pub struct Shared {
     /// World direction → camera coordinates (leveling).
     level: Mat3,
     leveled: bool,
+    /// Stored minus canonical position per lens (the layout's storage offset).
+    shift: [[f64; 2]; 2],
 }
 
 impl Shared {
     fn new(layout: &Layout, c: &Compact, level: Option<[[f64; 3]; 3]>) -> Result<Shared, String> {
         let p = shared_profile(layout)?;
-        let k = layout.sensor.0 as f64 / layout.canvas.0 as f64;
+        // Record values → stored pixels → canonical frame (storage offset only).
+        let k = layout.record_scale();
+        let sh = layout.lens_shift;
         let lens = [0, 1].map(|i| {
             let l = &c.lens[i];
-            [l[0] * k, l[1] * k, l[2] * k, (90.0 - l[5]).to_radians()]
+            [l[0] * k, l[1] * k - sh[i][0], l[2] * k - sh[i][1], (90.0 - l[5]).to_radians()]
         });
         Ok(Shared {
             id: p.id,
@@ -763,6 +934,7 @@ impl Shared {
             slope: p.blend_slope as f32,
             level: to32(&level.unwrap_or(IDENTITY)),
             leveled: level.is_some(),
+            shift: sh,
         })
     }
 
@@ -791,30 +963,35 @@ impl Shared {
 }
 
 impl Geometry {
-    /// Geometry of one capture from the last 160 kB of its DNG.
+    /// Geometry of one capture from the last 160 kB of its file.
     ///
-    /// ONE X2: shared geometry from the compact record, no leveling. X5: the chosen geometry,
-    /// falling back to the other one when the file lacks the record it needs (files without
-    /// the compact record keep the classic geometry).
+    /// The layout lists the geometries it supports, default first. `choice` moves the chosen one
+    /// to the front when the layout supports it; when the file lacks the record a geometry needs,
+    /// the next one is tried (X5 files without the compact record keep the classic geometry and
+    /// the other way round). Gravity leveling only for layouts whose policy says so.
     pub fn for_capture(layout: &'static Layout, trailer: &[u8], choice: StitchChoice) -> Result<Geometry, String> {
-        let missing = || format!("This {} DNG has no lens calibration that Pano360 understands.", layout.short);
-        if layout.stacked {
-            let c = compact_record(trailer, layout).ok_or_else(missing)?;
-            return Shared::new(layout, &c, None).map(Geometry::Shared);
+        let missing = || format!("This {} {} has no lens calibration that Pano360 understands.", layout.short, layout.format.name());
+        let level = match layout.leveling {
+            Leveling::Gravity => gravity_level(trailer),
+            Leveling::AsShot => None,
+        };
+        let want = choice.kind();
+        let order = layout.geometries.iter().filter(|&&g| g == want).chain(layout.geometries.iter().filter(|&&g| g != want));
+        for kind in order {
+            match kind {
+                GeometryKind::Classic => {
+                    if let Some(c) = Classic::from_trailer(layout, trailer, level) {
+                        return Ok(Geometry::Classic(c));
+                    }
+                }
+                GeometryKind::Shared => {
+                    if let Some(c) = compact_record(trailer, layout) {
+                        return Shared::new(layout, &c, level).map(Geometry::Shared);
+                    }
+                }
+            }
         }
-        let level = gravity_level(trailer);
-        let classic = || Classic::from_trailer(trailer, level).map(Geometry::Classic);
-        let shared = || compact_record(trailer, layout).map(|c| Shared::new(layout, &c, level).map(Geometry::Shared));
-        match choice {
-            StitchChoice::Classic => match classic() {
-                Some(g) => Ok(g),
-                None => shared().ok_or_else(missing)?,
-            },
-            StitchChoice::Shared => match shared() {
-                Some(g) => g,
-                None => classic().ok_or_else(missing),
-            },
-        }
+        Err(missing())
     }
 
     /// Provenance ID of the geometry.
@@ -854,10 +1031,46 @@ impl Geometry {
             Geometry::Classic(c) => c.point(lens, ray),
             Geometry::Shared(s) => {
                 let p = s.project(lens, [cam[0] as f64, cam[1] as f64, cam[2] as f64]);
-                [p[0] as f32, p[1] as f32]
+                [(p[0] + s.shift[lens][0]) as f32, (p[1] + s.shift[lens][1]) as f32]
             }
         }
     }
+
+    #[allow(dead_code)] // seam alignment
+    /// World → seam frame: z is lens 0's side of the seam (z = 0 is the middle of the overlap).
+    /// Classic uses its first lens rotation, Shared the leveling (each already includes it).
+    pub fn seam_frame(&self) -> Mat3 {
+        match self {
+            Geometry::Classic(c) => c.rot[0],
+            Geometry::Shared(s) => s.level,
+        }
+    }
+
+    #[allow(dead_code)] // seam alignment
+    /// Blend slope across the seam (weight of lens 0 = 0.5 + slope · z in the seam frame).
+    pub fn blend_slope(&self) -> f32 {
+        match self {
+            Geometry::Classic(_) => CLASSIC_SLOPE,
+            Geometry::Shared(s) => s.slope,
+        }
+    }
+
+    /// Stored-frame point of `lens` for world direction `ray` if it lies inside that lens's own
+    /// rectangle, regardless of the blend weight (both lenses can be queried in the overlap).
+    #[inline]
+    #[allow(dead_code)] // seam alignment
+    pub fn lens_point(&self, layout: &Layout, lens: usize, ray: [f32; 3]) -> Option<[f32; 2]> {
+        let (_, cam) = self.weight0(ray);
+        let p = self.point(lens, ray, cam);
+        inside(layout, lens, p).then_some(p)
+    }
+}
+
+/// Whether stored point `p` lies inside lens `lens`'s own rectangle.
+#[inline]
+fn inside(layout: &Layout, lens: usize, p: [f32; 2]) -> bool {
+    let (x, y, w, h) = layout.lens_rect(lens);
+    p[0].is_finite() && p[1].is_finite() && p[0] >= x - 0.5 && p[0] < x + w - 0.5 && p[1] >= y - 0.5 && p[1] < y + h - 0.5
 }
 
 /// Inverse of the classic fisheye model as a lookup table over θ.
@@ -937,6 +1150,30 @@ impl<T: Copy + Into<f32>> Source<'_, T> {
     }
 }
 
+/// Decoded pixels of a whole stored frame, from either source kind: a developed 16-bit RGB DNG or a
+/// natively decoded 8-bit RGB JPEG. Both go through the same stitch.
+pub enum Pixels {
+    Rgb16(Vec<u16>),
+    #[allow(dead_code)] // INSP import
+    Rgb8(Vec<u8>),
+}
+
+pub struct Decoded {
+    pub pixels: Pixels,
+    pub w: usize,
+    pub h: usize,
+}
+
+impl Decoded {
+    /// Stitch into an `out_w` × `out_w/2` panorama (see `stitch`).
+    pub fn stitch(&self, geo: &Geometry, layout: &Layout, out_w: usize, cancel: &AtomicBool, progress: &(dyn Fn(f32) + Sync)) -> Option<Vec<u8>> {
+        match &self.pixels {
+            Pixels::Rgb16(v) => stitch(&Source { rgb: v, w: self.w, h: self.h }, 257.0, geo, layout, out_w, cancel, progress),
+            Pixels::Rgb8(v) => stitch(&Source { rgb: v, w: self.w, h: self.h }, 1.0, geo, layout, out_w, cancel, progress),
+        }
+    }
+}
+
 /// World direction of output position (x, y) in a `out_w` × `out_w/2` panorama (x5 convention:
 /// the left edge looks along +z, y grows downwards).
 #[inline]
@@ -955,10 +1192,7 @@ pub fn pixel_ray(x: f32, y: f32, out_w: usize) -> [f32; 3] {
 #[inline]
 pub fn sample_lenses(geo: &Geometry, layout: &Layout, ray: [f32; 3]) -> [(f32, [f32; 2]); 2] {
     let (w0, cam) = geo.weight0(ray);
-    let inside = |lens: usize, p: [f32; 2]| {
-        let (x, y, w, h) = layout.lens_rect(lens);
-        p[0].is_finite() && p[1].is_finite() && p[0] >= x - 0.5 && p[0] < x + w - 0.5 && p[1] >= y - 0.5 && p[1] < y + h - 0.5
-    };
+    let inside = |lens: usize, p: [f32; 2]| inside(layout, lens, p);
     let mut out = [(w0, [0.0f32; 2]), (1.0 - w0, [0.0f32; 2])];
     for (lens, o) in out.iter_mut().enumerate() {
         if o.0 > 0.0 {
@@ -1103,7 +1337,7 @@ pub fn preview_source(dng: &Dng, d: &[u8], bin: usize) -> (Vec<u8>, usize, usize
         .collect();
     // The X5 keeps the prototype's tuned daylight matrix; other cameras use their ColorMatrix1.
     let x5_base = [[1.58f32, -0.50, -0.08], [-0.17, 1.48, -0.31], [-0.04, -0.48, 1.52]];
-    let (base, blue) = if std::ptr::eq(dng.layout, &X5) {
+    let (base, blue) = if dng.layout.caps.tuned_preview {
         (x5_base, 0.92)
     } else {
         (dng.color_matrix.as_ref().and_then(srgb_from_camera).unwrap_or(x5_base), 1.0)
@@ -1176,10 +1410,16 @@ mod tests {
 
     #[test]
     fn identify_accepts_only_validated_layouts() {
-        assert_eq!(identify("Insta360 ONE X2", 3040, 6080).unwrap().short, "ONE X2");
-        assert_eq!(identify("Insta360 X5", 11904, 5952).unwrap().out_w, 11904);
+        assert_eq!(identify(Format::Dng, "Insta360 ONE X2", 3040, 6080).unwrap().short, "ONE X2");
+        assert_eq!(identify(Format::Dng, "Insta360 X5", 11904, 5952).unwrap().out_w, 11904);
+        // Trailing NUL padding is trimmed; the INSP layout is separate from the DNG one.
+        assert_eq!(identify(Format::Insp, "Insta360 ONE X2\0\0", 6080, 3040).unwrap().key, "one-x2-insp");
+        assert!(identify(Format::Dng, "Insta360 ONE X2", 6080, 3040).is_err());
+        assert!(identify(Format::Insp, "Insta360 ONE X2", 3040, 6080).is_err());
+        assert!(identify(Format::Insp, "Insta360 ONE X2", 3040, 3040).unwrap_err().contains("INSP"));
+        assert!(identify(Format::Insp, "Insta360 X5", 5888, 2944).is_err());
         for (m, w, h) in [("Insta360 ONE X2", 3040, 3040), ("Insta360 X5", 5888, 2944), ("Insta360 X4", 11904, 5952), ("", 3040, 6080), ("Insta360 X5", 5952, 11904)] {
-            let e = identify(m, w, h).unwrap_err();
+            let e = identify(Format::Dng, m, w, h).unwrap_err();
             assert!(e.contains(&format!("{w} × {h}")), "{e}");
             assert!(e.contains("Insta360 ONE X2 3040 × 6080") && e.contains("Insta360 X5 11904 × 5952"), "{e}");
         }
@@ -1619,5 +1859,147 @@ mod tests {
         for row in m {
             assert!((row.iter().sum::<f32>() - 1.0).abs() < 1e-4, "{row:?}");
         }
+    }
+
+    const X2_INSP_CAL: &str = "2_1477.600_1533.510_1518.850_0.618_-0.438_179.695_1482.690_4562.230_1518.670_-0.558_-0.605_0.827_6080_3040_3113";
+
+    #[test]
+    fn layouts_keep_policies_separate_from_arrangement() {
+        // Arrangement decides rectangles only; leveling, geometries and capabilities are explicit.
+        assert_eq!(ONE_X2.arrangement, Arrangement::Stacked);
+        assert_eq!(ONE_X2_INSP.arrangement, Arrangement::SideBySide);
+        assert_eq!(ONE_X2_INSP.leveling, Leveling::AsShot);
+        assert_eq!(X5.leveling, Leveling::Gravity);
+        assert!(!ONE_X2_INSP.geometries.contains(&GeometryKind::Classic));
+        assert!(std::ptr::eq(ONE_X2.optics, ONE_X2_INSP.optics));
+        let keys: Vec<&str> = LAYOUTS.iter().map(|l| l.key).collect();
+        let mut unique = keys.clone();
+        unique.dedup();
+        assert_eq!(keys, unique);
+        // Side-by-side layouts without the X5 optics never get the classic geometry, even with an
+        // X5 extended record and gravity samples in the file.
+        assert!(Classic::from_trailer(&ONE_X2_INSP, &trailer(&[X5_EXT]), None).is_none());
+        let g = Geometry::for_capture(&ONE_X2_INSP, &trailer(&[X5_EXT, X2_INSP_CAL]), StitchChoice::Classic).unwrap();
+        assert_eq!(g.id(), "dual-x2-1");
+        assert!(!g.leveled());
+    }
+
+    #[test]
+    fn duplicate_compact_records_must_agree() {
+        assert!(compact_record(&trailer(&[X2_INSP_CAL, X2_INSP_CAL]), &ONE_X2_INSP).is_some());
+        let other = X2_INSP_CAL.replacen("1477.600", "1478.600", 1);
+        assert!(compact_record(&trailer(&[X2_INSP_CAL, &other]), &ONE_X2_INSP).is_none());
+        // The stored record of one format never matches the other format's layout.
+        assert!(compact_record(&trailer(&[X2_INSP_CAL]), &ONE_X2).is_none());
+        assert!(compact_record(&trailer(&[X2_CAL]), &ONE_X2_INSP).is_none());
+    }
+
+    /// Smooth synthetic lens image: lens-local coordinates (0…1) → RGB 0…255.
+    fn lens_color(lens: usize, u: f32, v: f32) -> [u8; 3] {
+        let f = |a: f32| (a.clamp(0.0, 1.0) * 255.0).round() as u8;
+        [f(0.5 + 0.45 * (7.0 * u + 3.0 * v).sin()), f(0.5 + 0.45 * (5.0 * v - 2.0 * u + lens as f32).cos()), f(0.2 + 0.6 * u * v + 0.1 * lens as f32)]
+    }
+
+    /// The same two lens images packed as the DNG stores them (stacked, RGB16) and as the INSP
+    /// stores them (side by side, RGB8), at 1 / `scale`.
+    fn x2_pair(scale: usize) -> (Decoded, Decoded) {
+        let side = 3040 / scale;
+        let mut stacked = vec![0u16; side * 2 * side * 3];
+        let mut sbs = vec![0u8; side * 2 * side * 3];
+        for lens in 0..2 {
+            for y in 0..side {
+                for x in 0..side {
+                    let c = lens_color(lens, (x as f32 + 0.5) / side as f32, (y as f32 + 0.5) / side as f32);
+                    let a = ((lens * side + y) * side + x) * 3;
+                    let b = (y * 2 * side + lens * side + x) * 3;
+                    for ch in 0..3 {
+                        stacked[a + ch] = c[ch] as u16 * 257;
+                        sbs[b + ch] = c[ch];
+                    }
+                }
+            }
+        }
+        (Decoded { pixels: Pixels::Rgb16(stacked), w: side, h: 2 * side }, Decoded { pixels: Pixels::Rgb8(sbs), w: 2 * side, h: side })
+    }
+
+    #[test]
+    fn x2_dng_and_insp_storage_render_the_same_panorama() {
+        let dng = Geometry::for_capture(&ONE_X2, &trailer(&[X2_CAL]), StitchChoice::Classic).unwrap();
+        let insp = Geometry::for_capture(&ONE_X2_INSP, &trailer(&[X2_INSP_CAL, X2_INSP_CAL]), StitchChoice::Classic).unwrap();
+        assert_eq!((dng.id(), insp.id()), ("dual-x2-1", "dual-x2-1"));
+        // Corresponding rays: lens 0 at the same stored point, lens 1 shifted by (+3040, −3040),
+        // in the overlap (both lenses), across 0°/360° and near both poles.
+        let mut rays = vec![];
+        for x in [0.0f32, 0.5, 1.0, 1519.5, 3039.5, 4559.0, 6079.0, 6079.9] {
+            for y in [1.0f32, 700.0, 1519.5, 1520.0, 2300.0, 3039.0] {
+                rays.push(pixel_ray(x, y, 6080));
+            }
+        }
+        let mut both = 0;
+        for ray in rays {
+            let a = sample_lenses(&dng, &ONE_X2, ray);
+            let b = sample_lenses(&insp, &ONE_X2_INSP, ray);
+            for lens in 0..2 {
+                assert!((a[lens].0 - b[lens].0).abs() < 1e-6, "weights {ray:?}");
+                let pa = dng.lens_point(&ONE_X2, lens, ray);
+                let pb = insp.lens_point(&ONE_X2_INSP, lens, ray);
+                assert_eq!(pa.is_some(), pb.is_some(), "{ray:?} lens {lens}");
+                if let (Some(pa), Some(pb)) = (pa, pb) {
+                    let want = if lens == 0 { pa } else { [pa[0] + 3040.0, pa[1] - 3040.0] };
+                    assert!((pb[0] - want[0]).abs() < 1e-3 && (pb[1] - want[1]).abs() < 1e-3, "{ray:?} lens {lens}: {pb:?} vs {want:?}");
+                }
+            }
+            if a[0].0 > 0.0 && a[1].0 > 0.0 {
+                both += 1;
+            }
+        }
+        assert!(both > 0, "no ray in the overlap");
+        // Whole panoramas from the two storages agree within one level.
+        let (s16, s8) = x2_pair(4);
+        let none = AtomicBool::new(false);
+        let a = s16.stitch(&dng, &ONE_X2, 1024, &none, &|_| {}).unwrap();
+        let b = s8.stitch(&insp, &ONE_X2_INSP, 1024, &none, &|_| {}).unwrap();
+        let worst = a.iter().zip(&b).map(|(p, q)| (*p as i32 - *q as i32).abs()).max().unwrap();
+        assert!(worst <= 1, "DNG and INSP storage differ by {worst} levels");
+    }
+
+    /// A test-only third layout: side by side, no gravity, no classic geometry, its own camera
+    /// name, reusing the compact parser, the shared model and the one stitch loop.
+    #[test]
+    fn a_synthetic_third_layout_needs_no_new_stitch_code() {
+        let json: &'static str = Box::leak(ONE_X2_OPTICS.shared.replace("Insta360 ONE X2", "Test Cam").replace("dual-x2-1", "test-sbs-1").into_boxed_str());
+        let optics: &'static Optics = Box::leak(Box::new(Optics { key: "test", frame: (3040, 6080), canvas: (3040, 6080), roll: [180.0, 0.0], shared: json }));
+        let layout: &'static Layout = Box::leak(Box::new(Layout {
+            key: "test-sbs",
+            revision: 1,
+            format: Format::Dng,
+            camera: "Test Cam",
+            short: "Test",
+            sensor: (6080, 3040),
+            arrangement: Arrangement::SideBySide,
+            out_w: 6080,
+            optics,
+            record_canvas: (6080, 3040),
+            lens_shift: [[0.0, 0.0], [3040.0, -3040.0]],
+            leveling: Leveling::AsShot,
+            geometries: &[GeometryKind::Shared],
+            caps: Caps { extended_profiles: false, tuned_preview: false, flow: false },
+        }));
+        // Lookup in its own registry; never in the production one.
+        assert!(std::ptr::eq(identify_in(&[layout], Format::Dng, "Test Cam", 6080, 3040).unwrap(), layout));
+        assert!(identify(Format::Dng, "Test Cam", 6080, 3040).is_err());
+        let rec = X2_INSP_CAL.to_string();
+        assert!(compact_record(&trailer(&[&rec]), layout).is_some());
+        assert!(compact_record(&trailer(&[&rec.replacen("179.695", "90.000", 1)]), layout).is_none());
+        let geo = Geometry::for_capture(layout, &trailer(&[&rec]), StitchChoice::Classic).unwrap();
+        assert_eq!(geo.id(), "test-sbs-1");
+        assert!(Geometry::for_capture(layout, &trailer(&[X5_EXT]), StitchChoice::Classic).is_err());
+        // Tiny render: the same panorama as the INSP layout of the real camera.
+        let (_, s8) = x2_pair(8);
+        let insp = Geometry::for_capture(&ONE_X2_INSP, &trailer(&[X2_INSP_CAL]), StitchChoice::Shared).unwrap();
+        let none = AtomicBool::new(false);
+        let a = s8.stitch(&geo, layout, 512, &none, &|_| {}).unwrap();
+        let b = s8.stitch(&insp, &ONE_X2_INSP, 512, &none, &|_| {}).unwrap();
+        assert_eq!(a, b);
     }
 }

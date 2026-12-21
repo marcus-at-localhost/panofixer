@@ -117,6 +117,44 @@ scale from sensor to source pixels). A common sampler computes, per output direc
 each lens; a lens whose point falls outside its own half of the sensor is dropped and the other lens takes over.
 Output convention: the left edge looks along lens 0, the center along lens 1, y grows downwards.
 
+### Inputs, layouts and camera optics
+
+Every supported input is a `x5::Layout` in the built-in registry (`x5::LAYOUTS`), keyed by container format (DNG,
+INSP), exact Model, stored frame size and the calibration record it must carry. A file is never recognized by its
+name or aspect ratio. Each layout states, separately:
+
+| Field | ONE X2 DNG | X5 DNG | ONE X2 INSP |
+| --- | --- | --- | --- |
+| key, revision | `one-x2-dng` 1 | `x5-dng-72mp` 1 | `one-x2-insp` 1 |
+| stored frame, arrangement | 3040 × 6080, stacked | 11904 × 5952, side by side | 6080 × 3040, side by side |
+| record canvas | 3040 × 6080 | 10752 × 5376 | 6080 × 3040 |
+| storage offset of lens 1 (stored − canonical) | 0, 0 | 0, 0 | +3040, −3040 |
+| horizon | as shot | gravity (once, when readable) | as shot |
+| geometries (default first) | `dual-x2-1` | `x5-72mp-1`, `dual-x5-1` | `dual-x2-1` |
+| output | 6080 × 3040 | 11904 × 5952 | 6080 × 3040 |
+
+The arrangement only decides the lens rectangles. Calibration, horizon, projection, preview color and profile
+eligibility come from their own fields; a missing or unknown layout never falls back to X5 behavior. The camera's
+`Optics` (canonical frame, calibration canvas, expected rolls and the shared profile) are shared by reference between
+the formats of one body, so the ONE X2 DNG and INSP use the very same `dual-x2-1` projection: the INSP record is read in
+its own canvas, lens 1's center is moved into the canonical frame by the storage offset, projected, and the sensor
+point moved back before the bounds check. Rolls and scales come from the file and are never rewritten. Decoded
+pixels from either source (`x5::Decoded`: developed RGB16 or decoded RGB8) go through the same `x5::stitch`.
+
+**Adding another input** (an existing camera in a new format, or a new body with the same kind of optics):
+
+1. Add a `Layout` with a new key: format, exact Model, stored size, arrangement, record canvas, storage offsets,
+   horizon policy, geometries and capabilities. Reuse the camera's `Optics`; a new body needs its own `Optics` and a
+   fitted, versioned profile in `assets/raw/geometry/` whose model, frame and canvas the loader checks.
+2. Add a reader that validates the container and returns the stored RGB (`x5::Decoded`) and the calibration trailer.
+3. Tests: identification and rejection of neighbor modes, record parsing with corrupt and conflicting copies, fixture
+   rays, and a render that matches an equivalent existing layout within one level (see the synthetic third layout
+   and the X2 DNG/INSP pair in `x5.rs`).
+4. Verify on real photos against a paired file of a known layout before adding the layout to `LAYOUTS`.
+
+New optics or a different calibration format still need their own parser or projection. Nothing is loaded at run
+time from outside the executable.
+
 ### Shared model (`dual-x2-1`, `dual-x5-1`)
 
 Port of `project` and `render_dual` from the study's `dual_render.py`:
@@ -126,7 +164,8 @@ Port of `project` and `render_dual` from the study's `dual_render.py`:
   canvas width (ONE X2 canvas 3040 × 6080, X5 10752 × 5376). The record must start at a field boundary and is
   validated: 12 finite numbers, the right canvas, radius 0.40–0.60 of a lens square, each center within 10 % of its
   own lens half's middle, angles under 10° and roll within 10° of the expected value (ONE X2 180°/0°, X5 90°/90°).
-  Extended X5 records (more fields) never match.
+  Extended X5 records (more fields) never match. Every valid copy in the trailer must agree; conflicting copies count
+  as no record.
 - Projection: azimuth `u = atan2(y, x)`, polar angle `t`, `q = t / 90°` (lens 1: `(180° − t) / 90°`),
   angle `u + 90° − roll` (lens 1: `180° − u − dy·0.25° + 90° − roll`),
   radius `r·(q·(0.65 + 0.0005·P00) + 0.0005·(dr − P00)·min(q, 1)³)`, where `dr` and `dy` are first harmonics of the
