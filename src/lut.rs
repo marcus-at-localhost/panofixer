@@ -173,7 +173,7 @@ impl Table3 {
         self.data[r + self.size * (g + self.size * b)]
     }
 
-    /// Tetrahedral interpolation (smoother than trilinear along the grey axis, the
+    /// Tetrahedral interpolation (smoother than trilinear along the gray axis, the
     /// standard choice in grading applications).
     #[inline]
     fn sample(&self, c: [f32; 3]) -> [f32; 3] {

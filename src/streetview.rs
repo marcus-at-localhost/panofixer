@@ -224,7 +224,7 @@ fn google_error(e: ureq::Error) -> String {
     }
 }
 
-/// Browser sign-in. Blocks until the person finished in the browser, cancelled, or 5 minutes passed.
+/// Browser sign-in. Blocks until the person finished in the browser, canceled, or 5 minutes passed.
 pub fn sign_in(mut account: Account, cancel: Arc<AtomicBool>, tx: &Sender<Msg>) -> Result<Account, String> {
     let listener = TcpListener::bind("127.0.0.1:0").map_err(|e| format!("Could not start the sign-in listener: {e}"))?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
@@ -246,7 +246,7 @@ pub fn sign_in(mut account: Account, cancel: Arc<AtomicBool>, tx: &Sender<Msg>) 
     let deadline = Instant::now() + Duration::from_secs(300);
     let code = loop {
         if cancel.load(Ordering::SeqCst) {
-            return Err("Sign-in cancelled.".into());
+            return Err("Sign-in canceled.".into());
         }
         if Instant::now() > deadline {
             return Err("Sign-in timed out after 5 minutes.".into());

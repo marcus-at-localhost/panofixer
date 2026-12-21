@@ -1,7 +1,7 @@
 //! Calibration helper for the color grade (developer tool, not part of the app).
 //!
 //!   cargo run --release --example grade_pairs -- chart chart.jpg
-//!       Writes a 4096 × 2048 test chart: grey ramp, grey and color patches repeated on dark,
+//!       Writes a 4096 × 2048 test chart: gray ramp, gray and color patches repeated on dark,
 //!       mid and light surrounds, a saturation sweep and a sky-like gradient.
 //!
 //!   cargo run --release --example grade_pairs -- compare neutral.jpg graded.jpg [--preset N]
@@ -63,7 +63,7 @@ const PATCHES: [[u8; 3]; 12] = [
 fn chart(path: &str) {
     let (w, h) = (4096u32, 2048u32);
     let mut img = RgbImage::from_pixel(w, h, image::Rgb([128, 128, 128]));
-    // Grey ramp: top band, 256 steps.
+    // Gray ramp: top band, 256 steps.
     for y in 0..256 {
         for x in 0..w {
             let v = (x * 256 / w) as u8;

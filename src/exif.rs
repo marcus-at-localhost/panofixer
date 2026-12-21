@@ -7,7 +7,7 @@ use crate::jpeg::Jpeg;
 pub struct PhotoInfo {
     /// Latitude, longitude in decimal degrees (north / east positive).
     pub gps: Option<(f64, f64)>,
-    /// Metres above sea level.
+    /// Meters above sea level.
     pub altitude: Option<f64>,
     /// Compass direction the camera faced (EXIF GPSImgDirection), degrees.
     pub direction: Option<f64>,

@@ -37,7 +37,7 @@ editing and saving. There is no external original to measure: every value comes 
 | Reference comparison | 150°/0.95 → planet horizon at 0.282 of the half width (screenshot ≈0.29); 150°/1.04 → ball outline at 0.937 (screenshot 0.938) | `render::planet_horizon_ratio`, `render::ball_outline_ratio`, test `lens_model_matches_reference_proportions` |
 | Look names | distortion < 0.05 Dewarp, < 0.6 Wide, < 0.9 Fisheye, ≤ 1 Tiny planet (tilt < −60°) / Rabbit hole (> 60°) / Stereographic, > 1 Crystal ball | `App::lens_look` |
 | Outside the sphere | black | `render::BACKGROUND` |
-| Detail level | per pixel from the angle between neighbouring rays, two pyramid levels blended | `Pano::render_perspective` |
+| Detail level | per pixel from the angle between neighboring rays, two pyramid levels blended | `Pano::render_perspective` |
 | Drag speed with distortion | fov ÷ frame width × (1 + distortion) | `App::viewer` |
 | Frames | Free, 1:1, 9:16, 16:9, 4:3, 3:4, 2.35:1 | `Aspect` |
 | Export resolution | 16–8000 px per side; HD = short side 1080, 4K = short side 2160 | `App::export_dialog` |

@@ -14,11 +14,11 @@ Calibration); the others use Pano360's own shapes.
 | Adjust | Exposure | Linear-light gain, ±100 = ±2 stops | own |
 | | Highlights | Luma-additive bump peaking at 2/3, ±0.14 × 6.75·L²(1−L) | own |
 | | Shadows | Luma-additive bump peaking at 1/3, ±0.14 × 6.75·L(1−L)² | own |
-| | Contrast | Luma-additive S-curve, slope 1 ± 0.6 at mid grey | own |
+| | Contrast | Luma-additive S-curve, slope 1 ± 0.6 at mid gray | own |
 | | Brightness | Per channel: c + A·c^1.764·(1−c), A = 1.095 × slider (capped at 0.95) | calibrated |
 | | Black point | Luma-additive: −0.1237 × slider × (1−L)²; − lifts, + deepens | calibrated (− side) |
 | | Saturation | Chroma × (1 + slider) about luma; −100 = monochrome | own |
-| | Vibrance | Chroma × (1 + 1.406·v·(1−s)^6.27), s = HSV saturation; greys unchanged | calibrated |
+| | Vibrance | Chroma × (1 + 1.406·v·(1−s)^6.27), s = HSV saturation; grays unchanged | calibrated |
 | | Temperature | Linear-light gains R × 2^(0.151·t), B × 2^(−0.219·t); − = cooler | calibrated |
 | | Tint | Green gain 2^(−0.2·t); + = magenta | own |
 
@@ -57,10 +57,10 @@ Findings:
 - Black point, brightness, temperature and vibrance are **global**: after the best possible global
   color lookup the residual (1.6–1.8 levels RMS) equals the JPEG baseline between two neutral
   exports.
-- Black point −41 lifts black by 12.9 levels and fades as (1−L)² (fit residual 0.4 levels on the grey
+- Black point −41 lifts black by 12.9 levels and fades as (1−L)² (fit residual 0.4 levels on the gray
   curve); colorfulness unchanged, so it is applied luma-additively.
 - Brightness fits best per channel (it compresses color in bright tones and expands it in dark ones).
-- Temperature −7 mainly raises blue (+2 levels on mid greys) and lowers red slightly.
+- Temperature −7 mainly raises blue (+2 levels on mid grays) and lowers red slightly.
 - Vibrance weights muted colors strongly ((1−s)^6.3).
 - The enhance-type effect is **mostly global but partly local**: after a global lookup 3.7 levels RMS
   remain, about +2 levels in dark surroundings and −0.8 in bright ones. Its global part behaves like

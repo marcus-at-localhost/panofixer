@@ -1290,7 +1290,7 @@ pub fn sample_lenses(geo: &Geometry, layout: &Layout, ray: [f32; 3]) -> [(f32, [
 /// Stitch the dual-fisheye `src` into an `out_w` × `out_w/2` panorama. Source values are
 /// divided by `unit` to give 0…255 (257 for 16-bit). `align` moves the lens sampling near the
 /// seam (weights unchanged); without it every pixel is sampled exactly as before. Returns `None`
-/// when cancelled.
+/// when canceled.
 #[allow(clippy::too_many_arguments)]
 pub fn stitch<T: Copy + Into<f32> + Sync>(
     src: &Source<T>,

@@ -86,7 +86,7 @@ with illuminant 21 (D65). ONE X2 files have no map, so Embedded is not offered t
 3. The DNG is developed again with the same engine, the same stitch geometry (the X5 Settings choice of the open
    photo, not a later change) and the same output size, without the quick preview (it does not depend on the
    profile). The current panorama stays visible and editable; a card shows "Natural → Embedded", the stage, progress
-   and **Cancel**. Saving and exporting wait until it finishes or is cancelled.
+   and **Cancel**. Saving and exporting wait until it finishes or is canceled.
 4. On success one swap replaces the base pixels, the JPEG bytes, the view texture and the provenance together. View,
    lens, frame, Turn/Tilt/Roll, 360° tags, the grade, the look, Balanced and the undo history stay. Results for an
    older request or another document are dropped. On failure, cancel, a changed file or opening another photo, the
@@ -107,7 +107,7 @@ with illuminant 21 (D65). ONE X2 files have no map, so Embedded is not offered t
 | Preview | 2 × 2 color quads (ONE X2 unbinned, X5 binned 2 × 2: about 1500 px per lens), black per CFA position, scaled by the white level, color matrix ÷ as-shot white balance (X5: the study's daylight matrix with blue × 0.92; ONE X2: from ColorMatrix1), scale to the 98th percentile, tone `1.12·L/(0.73+L)`, stitched to 2048 wide with the final geometry | `x5::preview_source` |
 | Develop | `rawtherapee-cli -o out.tif -t -b16 -Y -p <profile>.pp3 -c photo.dng` into a private work folder | `rawjob::develop` |
 | Read | 16-bit RGB TIFF; size, strip bounds and dimensions checked against the sensor before use | `rawjob::read_tiff16` |
-| Align (optional) | only when **Improve seams with optical flow** is on: the two lenses' pictures are compared along the whole seam on the fresh 16-bit data (or the decoded INSP) and a displacement field is estimated; cancelled or not supported leaves the base geometry | `seam::estimate`, `rawjob::align` |
+| Align (optional) | only when **Improve seams with optical flow** is on: the two lenses' pictures are compared along the whole seam on the fresh 16-bit data (or the decoded INSP) and a displacement field is estimated; canceled or not supported leaves the base geometry | `seam::estimate`, `rawjob::align` |
 | Stitch | full resolution from the 16-bit data, both lenses, all cores, the alignment field moving both lenses' sampling directions when one was accepted; one rounding to 8 bits at the end | `x5::stitch` |
 | Output | JPEG quality 95, 4:4:4, GPano full-sphere XMP, EXIF (camera, date with offset, GPS, `Software` = Pano360 + engine + profile + stitch geometry, plus the Balanced table and amount when saved with it) | `rawjob::output_jpeg`, `exif::build_exif_for` |
 
@@ -298,7 +298,7 @@ into the output (default 0). The self-test runs an extra RAW step when `PANO360_
 supported DNG and an engine is set up (use `PANO360_DATA` to keep tests away from your own setup); it checks the
 camera's full panorama size, 360° tags, the camera model in EXIF, the unchanged DNG and the removed work folder. It
 also checks Balanced (starts at 50 %, hold to compare, undo/redo, Neutral keeps it, a renamed copy of the table is
-not stacked, Discard all returns to Original) and, on an X5, a cancelled change to Vivid, a dropped change to Embedded
+not stacked, Discard all returns to Original) and, on an X5, a canceled change to Vivid, a dropped change to Embedded
 (no work folder left), a change to Soft with the framing and edits kept and Balanced bypassed, the instant lossless
 return to Natural, and a save with Balanced 80 % applied exactly once and recorded in EXIF.
 

@@ -44,6 +44,11 @@
   adjustments and keeps Balanced and the look. **Discard all** returns to the photo as opened (Original, no
   adjustments).
 
+### Fixed
+
+- The last British spellings in the interface, messages and documentation (for example "leveled", "grayscale",
+  "canceled") now use American English.
+
 ## [0.5.0] - 2026-12-21
 
 ### Added

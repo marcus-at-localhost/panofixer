@@ -649,10 +649,10 @@ fn guard(knots: &mut [Flow], s: &Strip, ga: &Gray, gb: &Gray, slope: f32) -> usi
 // ---- Entry point --------------------------------------------------------------------------------
 
 /// Estimate the alignment for a decoded source. `Ok(None)` with a fallback report when there is
-/// not enough reliable support; `Err` only when cancelled.
+/// not enough reliable support; `Err` only when canceled.
 pub fn estimate(src: &Decoded, geo: &Geometry, layout: &Layout, cancel: &AtomicBool) -> Result<(Option<Field>, Report), String> {
     let t = std::time::Instant::now();
-    let cancelled = || "Cancelled.".to_string();
+    let canceled = || "Canceled.".to_string();
     let fallback = |reason: &str, t: std::time::Instant| Report {
         requested: Alignment::Flow,
         result: "fallback",
@@ -667,9 +667,9 @@ pub fn estimate(src: &Decoded, geo: &Geometry, layout: &Layout, cancel: &AtomicB
         return Ok((None, fallback("not available for this camera layout", t)));
     }
     let frame = geo.seam_frame();
-    let strip = make_strip(src, geo, layout, &frame, cancel).ok_or_else(cancelled)?;
+    let strip = make_strip(src, geo, layout, &frame, cancel).ok_or_else(canceled)?;
     REJECTIONS.iter().for_each(|r| r.store(0, Ordering::Relaxed));
-    let (mut knots, accepted) = estimate_knots(&strip, cancel).ok_or_else(cancelled)?;
+    let (mut knots, accepted) = estimate_knots(&strip, cancel).ok_or_else(canceled)?;
     if accepted < 8 {
         return Ok((None, fallback("too little detail along the seam", t)));
     }

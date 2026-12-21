@@ -159,8 +159,8 @@ impl App {
                                 self.doc = None;
                                 self.doc_serial += 1;
                             }
-                            if e == "Cancelled." {
-                                self.toast(ctx, format!("{} Cancelled – nothing was saved", ic::X_CIRCLE), false);
+                            if e == "Canceled." {
+                                self.toast(ctx, format!("{} Canceled – nothing was saved", ic::X_CIRCLE), false);
                             } else {
                                 self.load_error = Some(format!("{}: {e}", file_name(&job.path)));
                                 self.toast(ctx, format!("{} {e}", ic::WARNING_CIRCLE), true);
@@ -304,7 +304,7 @@ impl App {
                     self.install = None;
                     match res {
                         Ok(e) => self.engine_ready(ctx, e),
-                        Err(e) if e == "Cancelled." => self.install_error = None,
+                        Err(e) if e == "Canceled." => self.install_error = None,
                         Err(e) => self.install_error = Some(e),
                     }
                 }
@@ -739,7 +739,7 @@ impl Packed {
     }
 }
 
-/// Compress an RGB8 image losslessly (all cores). `None` when cancelled.
+/// Compress an RGB8 image losslessly (all cores). `None` when canceled.
 fn pack(rgb: &[u8], w: usize, h: usize, cancel: &AtomicBool) -> Option<Packed> {
     use flate2::{write::DeflateEncoder, Compression};
     use std::io::Write;
@@ -901,10 +901,10 @@ fn switch_worker(cur: Current, target: Target, cancel: &AtomicBool, send: &(dyn 
         (doc, keep.join().ok().flatten())
     });
     if cancel.load(Ordering::Relaxed) {
-        return Err("Cancelled.".into());
+        return Err("Canceled.".into());
     }
     let doc = doc?;
-    Ok((doc, prev.ok_or("Cancelled.")?))
+    Ok((doc, prev.ok_or("Canceled.")?))
 }
 
 impl App {
@@ -1047,9 +1047,9 @@ impl App {
                             self.toast(ctx, t, false);
                         }
                         Ok(_) => {}
-                        Err(e) if e == "Cancelled." => {
+                        Err(e) if e == "Canceled." => {
                             if current {
-                                self.toast(ctx, format!("{} Kept {} – the profile change was cancelled", ic::X_CIRCLE, job.from.name), false);
+                                self.toast(ctx, format!("{} Kept {} – the profile change was canceled", ic::X_CIRCLE, job.from.name), false);
                             }
                         }
                         Err(e) => {

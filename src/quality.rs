@@ -79,7 +79,7 @@ impl SourceInfo {
     /// Chroma subsampling in the usual notation.
     pub fn subsampling_label(&self) -> &'static str {
         if self.components == 1 {
-            return "greyscale";
+            return "grayscale";
         }
         match self.sampling {
             (1, 1) => "4:4:4",
@@ -162,7 +162,7 @@ impl EncodeChoice {
             let q = src.quality.map(|q| format!("quality ≈{q}, ")).unwrap_or_default();
             format!("Same compression as the original ({q}{})", src.subsampling_label())
         } else {
-            let sub = if src.components == 1 { "greyscale" } else if self.full_color { "4:4:4" } else { "4:2:0" };
+            let sub = if src.components == 1 { "grayscale" } else if self.full_color { "4:4:4" } else { "4:2:0" };
             format!("Quality {}, {sub}", self.quality)
         }
     }
@@ -173,7 +173,7 @@ pub fn encode(rgb: &[u8], w: usize, h: usize, choice: &EncodeChoice, src: &Sourc
     if w > u16::MAX as usize || h > u16::MAX as usize {
         return Err("The image is larger than JPEG allows (65535 px).".into());
     }
-    let grey = src.components == 1;
+    let gray = src.components == 1;
     let mut buf = Vec::with_capacity(w * h / 2);
     let mut enc = Encoder::new(&mut buf, choice.quality.clamp(1, 100));
     enc.set_optimized_huffman_tables(true);
@@ -191,7 +191,7 @@ pub fn encode(rgb: &[u8], w: usize, h: usize, choice: &EncodeChoice, src: &Sourc
     } else {
         enc.set_sampling_factor(if choice.full_color { SamplingFactor::F_1_1 } else { SamplingFactor::F_2_2 });
     }
-    let res = if grey {
+    let res = if gray {
         let luma: Vec<u8> = rgb.chunks_exact(3).map(|p| p[0]).collect();
         enc.encode(&luma, w as u16, h as u16, ColorType::Luma)
     } else {

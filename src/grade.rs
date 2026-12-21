@@ -6,7 +6,7 @@
 //! Enhance are calibrated against reference exports of one scene; Exposure, Highlights, Shadows,
 //! Contrast, Saturation and Tint use Pano360's own uncalibrated shapes. See docs/GRADING.md.
 //!
-//! Neutral greys stay neutral for every control except Temperature and Tint.
+//! Neutral grays stay neutral for every control except Temperature and Tint.
 
 use rayon::prelude::*;
 use std::sync::Arc;
@@ -75,11 +75,11 @@ pub const ADJUST_FIELDS: [Field; 10] = [
     ("Exposure", "Overall light, applied in linear light (±100 = ±2 stops on Pano360's scale)", |g| &mut g.exposure),
     ("Highlights", "Darken (−) or brighten (+) the bright tones; black and white stay fixed", |g| &mut g.highlights),
     ("Shadows", "Brighten (+) or darken (−) the dark tones; black and white stay fixed", |g| &mut g.shadows),
-    ("Contrast", "S-curve around the middle grey", |g| &mut g.contrast),
+    ("Contrast", "S-curve around the middle gray", |g| &mut g.contrast),
     ("Brightness", "Midtones lighter (+) or darker (−); black and white stay fixed", |g| &mut g.brightness),
     ("Black point", "+ deepens blacks (more of the darkest tones become black), − lifts them (faded look)", |g| &mut g.black_point),
     ("Saturation", "All colors stronger (+) or weaker (−); −100 = black and white", |g| &mut g.saturation),
-    ("Vibrance", "Boosts muted colors more than already strong ones; greys stay grey", |g| &mut g.vibrance),
+    ("Vibrance", "Boosts muted colors more than already strong ones; grays stay gray", |g| &mut g.vibrance),
     ("Temperature", "Cooler (−, bluer) or warmer (+, more yellow)", |g| &mut g.temperature),
     ("Tint", "Greener (−) or more magenta (+)", |g| &mut g.tint),
 ];
@@ -307,7 +307,7 @@ fn tone(l: f32, p: &Params) -> f32 {
     // Shadows / highlights: bumps peaking at 1/3 and 2/3 (not calibrated).
     d += 0.14 * p.shadows * 6.75 * l * (1.0 - l) * (1.0 - l);
     d += 0.14 * p.highlights * 6.75 * l * l * (1.0 - l);
-    // Contrast: slope 1 ± 0.6 at mid grey (not calibrated).
+    // Contrast: slope 1 ± 0.6 at mid gray (not calibrated).
     let tau = std::f32::consts::TAU;
     d -= p.contrast * 0.6 * (tau * l).sin() / tau;
     l + d
@@ -468,7 +468,7 @@ impl Prepared {
                 *x = lookup(t, *x);
             }
         }
-        // 5. Saturation and vibrance about the pixel's luma: greys never change.
+        // 5. Saturation and vibrance about the pixel's luma: grays never change.
         let l = luma(&c);
         let mut d = [c[0] - l, c[1] - l, c[2] - l];
         if let Some(t) = &self.chroma {
@@ -634,7 +634,7 @@ mod tests {
         let gain_muted = chroma(p.apply(muted)) / chroma(muted);
         let gain_strong = chroma(p.apply(strong)) / chroma(strong);
         assert!(gain_muted > 1.3 && gain_muted > gain_strong + 0.25, "{gain_muted} vs {gain_strong}");
-        // Saturation −100 gives grey.
+        // Saturation −100 gives gray.
         let bw = with(|g| g.saturation = -100.0).prepare().unwrap();
         let o = bw.apply(strong);
         assert!(o[0].abs_diff(o[1]) <= 1 && o[1].abs_diff(o[2]) <= 1);
@@ -644,10 +644,10 @@ mod tests {
     fn temperature_direction() {
         let cool = with(|g| g.temperature = -50.0).prepare().unwrap();
         let o = cool.apply([128, 128, 128]);
-        assert!(o[2] > o[0], "cool grey {o:?}");
+        assert!(o[2] > o[0], "cool gray {o:?}");
         let warm = with(|g| g.temperature = 50.0).prepare().unwrap();
         let o = warm.apply([128, 128, 128]);
-        assert!(o[0] > o[2], "warm grey {o:?}");
+        assert!(o[0] > o[2], "warm gray {o:?}");
     }
 
     #[test]

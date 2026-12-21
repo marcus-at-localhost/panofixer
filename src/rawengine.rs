@@ -360,7 +360,7 @@ pub fn install(m: &Manifest, progress: &dyn Fn(Progress), cancel: &AtomicBool) -
     }
     render_test(&exe, &staging.0)?;
     if cancel.load(Ordering::Relaxed) {
-        return Err("Cancelled.".into());
+        return Err("Canceled.".into());
     }
     // Move into place: replace a broken earlier copy of the same version only.
     if target.exists() {
@@ -393,7 +393,7 @@ fn download(m: &Manifest, to: &Path, progress: &dyn Fn(Progress), cancel: &Atomi
     let mut last = Instant::now();
     loop {
         if cancel.load(Ordering::Relaxed) {
-            return Err("Cancelled.".into());
+            return Err("Canceled.".into());
         }
         let n = r.read(&mut buf).map_err(|e| format!("Download interrupted: {e}"))?;
         if n == 0 {
@@ -428,7 +428,7 @@ fn extract(m: &Manifest, archive: &Path, to: &Path, progress: &dyn Fn(Progress),
     std::fs::create_dir_all(to).map_err(|e| e.to_string())?;
     for i in 0..z.len() {
         if cancel.load(Ordering::Relaxed) {
-            return Err("Cancelled.".into());
+            return Err("Canceled.".into());
         }
         let mut e = z.by_index(i).map_err(|e| format!("The archive cannot be read: {e}"))?;
         let rel = e.enclosed_name().ok_or_else(|| format!("Unsafe path in the archive: {}", e.name()))?;

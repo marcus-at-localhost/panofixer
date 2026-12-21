@@ -388,8 +388,8 @@ pub fn spawn(dng: PathBuf, engine: Engine, profile: &'static Profile, opts: Opti
     });
 }
 
-fn cancelled(c: &AtomicBool) -> Result<(), String> {
-    if c.load(Ordering::Relaxed) { Err("Cancelled.".into()) } else { Ok(()) }
+fn canceled(c: &AtomicBool) -> Result<(), String> {
+    if c.load(Ordering::Relaxed) { Err("Canceled.".into()) } else { Ok(()) }
 }
 
 /// Develop on the calling thread (see `spawn`).
@@ -439,7 +439,7 @@ pub fn run(path: &Path, engine: &Engine, profile: &Profile, opts: Options, cance
     };
     let exif_src = ExifSource { make: dng.make.clone(), model: dng.model.clone(), info: dng.info.clone() };
     info.timings.push(("read", t.elapsed().as_secs_f32()));
-    cancelled(cancel)?;
+    canceled(cancel)?;
 
     // 2. Quick preview (same geometry as the final render; never with Balanced, which belongs to
     //    the developed result).
@@ -447,7 +447,7 @@ pub fn run(path: &Path, engine: &Engine, profile: &Profile, opts: Options, cance
         send(Msg::Stage("Preparing a quick preview…".into(), None));
         let (prgb, pw, ph) = x5::preview_source(&dng, &bytes, layout.preview_bin());
         // Base geometry only: the seam updates in the full render.
-        let pano = x5::stitch(&Source { rgb: &prgb, w: pw, h: ph }, 1.0, &geo, None, layout, PREVIEW_W, cancel, &|_| {}).ok_or("Cancelled.")?;
+        let pano = x5::stitch(&Source { rgb: &prgb, w: pw, h: ph }, 1.0, &geo, None, layout, PREVIEW_W, cancel, &|_| {}).ok_or("Canceled.")?;
         let mut preview_info = Provenance { balanced: None, ..info.clone() };
         if opts.alignment == Alignment::Flow {
             preview_info.alignment.result = "pending";
@@ -466,14 +466,14 @@ pub fn run(path: &Path, engine: &Engine, profile: &Profile, opts: Options, cance
         }));
     }
     drop(bytes);
-    cancelled(cancel)?;
+    canceled(cancel)?;
 
     // 3. Full development.
     let job = JobDir::new()?;
     let t = Instant::now();
     let tiff = develop(path, engine, profile, &job.path, cancel, send)?;
     info.timings.push(("develop", t.elapsed().as_secs_f32()));
-    cancelled(cancel)?;
+    canceled(cancel)?;
     send(Msg::Stage("Reading the developed image…".into(), None));
     let (rgb16, w, h) = read_tiff16(&tiff)?;
     let _ = std::fs::remove_file(&tiff);
@@ -481,17 +481,17 @@ pub fn run(path: &Path, engine: &Engine, profile: &Profile, opts: Options, cance
         return Err(format!("RawTherapee produced {w} × {h} instead of the {} sensor's {} × {}. Check the profile's RAW border setting.", layout.short, layout.sensor.0, layout.sensor.1));
     }
     let decoded = Decoded { pixels: Pixels::Rgb16(rgb16), w, h };
-    cancelled(cancel)?;
+    canceled(cancel)?;
     let field = align(&decoded, &geo, layout, opts.alignment, &mut info, cancel, send)?;
 
     // 4. Stitch at full resolution.
     let t = Instant::now();
     send(Msg::Stage("Stitching the two lenses…".into(), Some(0.0)));
     let out_w = opts.width.unwrap_or(layout.out_w).clamp(512, layout.out_w) / 2 * 2;
-    let mut pano = decoded.stitch(&geo, field.as_ref(), layout, out_w, cancel, &|f| send(Msg::Stage("Stitching the two lenses…".into(), Some(f)))).ok_or("Cancelled.")?;
+    let mut pano = decoded.stitch(&geo, field.as_ref(), layout, out_w, cancel, &|f| send(Msg::Stage("Stitching the two lenses…".into(), Some(f)))).ok_or("Canceled.")?;
     drop(decoded);
     info.timings.push(("stitch", t.elapsed().as_secs_f32()));
-    cancelled(cancel)?;
+    canceled(cancel)?;
     if let Some((t, a)) = bake {
         let g = crate::grade::Grade { balanced_on: true, balanced_amount: a, balanced_table: Some(t), ..Default::default() };
         if let Some(p) = g.prepare() {
@@ -517,7 +517,7 @@ pub fn align(src: &Decoded, geo: &Geometry, layout: &Layout, want: Alignment, in
     }
     send(Msg::Stage("Aligning seams…".into(), None));
     let (field, report) = seam::estimate(src, geo, layout, cancel)?;
-    cancelled(cancel)?;
+    canceled(cancel)?;
     info.timings.push(("align", report.seconds));
     info.alignment = report;
     Ok(field)
@@ -565,7 +565,7 @@ pub fn run_insp(path: &Path, opts: Options, cancel: &AtomicBool, send: &(dyn Fn(
     };
     let exif_src = ExifSource { make: insp.make.clone(), model: insp.model.clone(), info: insp.info.clone() };
     info.timings.push(("read", t.elapsed().as_secs_f32()));
-    cancelled(cancel)?;
+    canceled(cancel)?;
 
     // 1. Decode the stored frame.
     let t = Instant::now();
@@ -573,17 +573,17 @@ pub fn run_insp(path: &Path, opts: Options, cancel: &AtomicBool, send: &(dyn Fn(
     let decoded = insp.decode(&bytes)?;
     drop(bytes);
     info.timings.push(("decode", t.elapsed().as_secs_f32()));
-    cancelled(cancel)?;
+    canceled(cancel)?;
     let field = align(&decoded, &geo, layout, opts.alignment, &mut info, cancel, send)?;
 
     // 2. Stitch at full resolution.
     let t = Instant::now();
     send(Msg::Stage("Stitching the two lenses…".into(), Some(0.0)));
     let out_w = opts.width.unwrap_or(layout.out_w).clamp(512, layout.out_w) / 2 * 2;
-    let pano = decoded.stitch(&geo, field.as_ref(), layout, out_w, cancel, &|f| send(Msg::Stage("Stitching the two lenses…".into(), Some(f)))).ok_or("Cancelled.")?;
+    let pano = decoded.stitch(&geo, field.as_ref(), layout, out_w, cancel, &|f| send(Msg::Stage("Stitching the two lenses…".into(), Some(f)))).ok_or("Canceled.")?;
     drop(decoded);
     info.timings.push(("stitch", t.elapsed().as_secs_f32()));
-    cancelled(cancel)?;
+    canceled(cancel)?;
 
     // 3. A new panorama with 360° tags, the photo's EXIF and color profile, orientation 1.
     let t = Instant::now();
@@ -616,7 +616,7 @@ fn develop(dng: &Path, engine: &Engine, profile: &Profile, dir: &Path, cancel: &
         if cancel.load(Ordering::Relaxed) {
             let _ = child.kill();
             let _ = child.wait();
-            return Err("Cancelled.".into());
+            return Err("Canceled.".into());
         }
         let s = start.elapsed().as_secs();
         if s != shown {

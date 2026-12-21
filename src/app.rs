@@ -681,7 +681,7 @@ impl App {
         Grade { balanced_table: self.doc_balanced_table(), ..self.grade }
     }
 
-    /// Saving and exporting wait for a RAW profile change to finish or be cancelled.
+    /// Saving and exporting wait for a RAW profile change to finish or be canceled.
     fn can_write(&self) -> bool {
         !self.busy() && self.switch.is_none() && self.doc.as_ref().map(|d| d.raw.as_ref().map(|r| r.full).unwrap_or(true)).unwrap_or(false)
     }
@@ -1695,7 +1695,7 @@ impl App {
                 if self.is_raw_doc() {
                     let label = format!("{}  Save as JPEG…", ic::FLOPPY_DISK);
                     if self.switch.is_some() {
-                        theme::hint(ui, "Saving is available again when the RAW profile change finishes or is cancelled.");
+                        theme::hint(ui, "Saving is available again when the RAW profile change finishes or is canceled.");
                     }
                     if theme::primary(ui, can_write, label, full)
                         .on_hover_text("Write the stitched panorama (with your edits) as a new JPEG next to the original file (Ctrl+S)")
@@ -1708,7 +1708,7 @@ impl App {
                 let (label, tip) = if !dirty {
                     (format!("{}  Save", ic::FLOPPY_DISK), "Nothing to save yet")
                 } else if pixel {
-                    (format!("{}  Save – re-encode image", ic::FLOPPY_DISK), "Write the turned/levelled image into this file (Ctrl+S)")
+                    (format!("{}  Save – re-encode image", ic::FLOPPY_DISK), "Write the turned/leveled image into this file (Ctrl+S)")
                 } else {
                     (format!("{}  Save – metadata only", ic::FLOPPY_DISK), "Write only the tags into this file, image untouched (Ctrl+S)")
                 };
@@ -3840,7 +3840,7 @@ impl App {
                     self.settings.same_as_original = false;
                     self.settings.quality = 85;
                     self.settings.full_color = false;
-                    self.start_save(ctx, work.join("selftest-levelled.jpg"));
+                    self.start_save(ctx, work.join("selftest-leveled.jpg"));
                     a.next_phase();
                 }
             }

@@ -359,12 +359,14 @@
    "group": "lens",
    "value": 110,
    "unit": "deg",
+   "source": "src/app.rs LENSES (estimated look)",
    "estimated": true
   },
   {
    "name": "wide preset distortion",
    "group": "lens",
    "value": 0.4,
+   "source": "src/app.rs LENSES (estimated look)",
    "estimated": true
   },
   {
@@ -372,12 +374,14 @@
    "group": "lens",
    "value": 130,
    "unit": "deg",
+   "source": "src/app.rs LENSES (estimated look)",
    "estimated": true
   },
   {
    "name": "fisheye preset distortion",
    "group": "lens",
    "value": 0.8,
+   "source": "src/app.rs LENSES (estimated look)",
    "estimated": true
   },
   {
@@ -474,6 +478,7 @@
    "group": "publishing",
    "value": 7.5,
    "unit": "megapixels",
+   "source": "src/streetview.rs MIN_MEGAPIXELS (estimated from Google's guidance)",
    "estimated": true
   },
   {
