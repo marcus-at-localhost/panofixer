@@ -1,9 +1,14 @@
 # Status
 
-_Last updated: 2026-12-21, after completing the X5 RAW sharpness study. Update this file after
+_Last updated: 2026-12-21, after reviewing stitching and RAW rendering. Update this file after
 every completed task._
 
-Project instructions now require English for prompts, handoffs, documentation, and similar deliverables.
+The architecture review found two distinct image-quality gaps. Flow can improve overlap agreement
+while bending visible edges. RAW tone and color are applied to the dual-fisheye frame before the
+stitcher produces an 8-bit panorama, so the editor can adjust the rendered tones but cannot recover
+discarded highlight detail. Compare matched high-contrast captures with the camera JPEG and a
+reference desktop export before changing defaults. A comparable memory benchmark that includes
+the RAW engine and desktop profile switching is still missing.
 
 The [X5 RAW sharpness study](superpowers/specs/2026-12-21-x5-raw-sharpness-results.md) recorded
 full-resolution Soft/Natural baselines and edge measurements for frames 074, 083 and 140. The
@@ -13,9 +18,8 @@ are unchanged. The gap to the camera JPEG remains open for a future decision.
 
 ## Snapshot
 
-- **Version:** 0.6.0 (released 2026-12-21; `CHANGELOG.md` has an empty Unreleased section).
-- **Code state:** clean `main`; documentation updates committed on top of the 0.6.0 release, no
-  behavior change.
+- **Version:** 0.6.1 (released 2026-12-21; `CHANGELOG.md` has an empty Unreleased section).
+- **Code state:** 0.6.1 is a documentation release with the 0.6.0 rendering behavior.
 - **Verification (2026-12-21, Windows x64 GNU toolchain):**
   - `cargo test`: 102 tests, 101 passed, 0 failed, 1 ignored (`grade_8k_benchmark`, a manual benchmark).
   - `cargo build --release`: succeeds; `dist/pano360.exe` rebuilt from the current source.
