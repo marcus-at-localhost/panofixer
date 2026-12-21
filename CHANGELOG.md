@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.6.0] - 2026-12-21
+
 ### Added
 
 - **ONE X2 360° photos (INSP)**: drop an original `.insp` into the window (or open it with Open,
