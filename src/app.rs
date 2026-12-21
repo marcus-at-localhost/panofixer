@@ -450,9 +450,9 @@ fn is_jpeg(p: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// JPEG panoramas and Insta360 ONE X2 / X5 RAW files.
+/// JPEG panoramas, Insta360 ONE X2 / X5 RAW files and ONE X2 360° photos (INSP).
 fn is_supported(p: &Path) -> bool {
-    is_jpeg(p) || rawjob::is_dng(p)
+    is_jpeg(p) || rawjob::is_dng(p) || x5::is_insp(p)
 }
 
 fn list_jpegs(dir: &Path) -> Vec<PathBuf> {
@@ -987,9 +987,10 @@ impl App {
             Action::Open(p) => self.start_load(ctx, p),
             Action::OpenDialog => {
                 let mut dlg = rfd::FileDialog::new()
-                    .add_filter("Panoramas (JPEG, Insta360 DNG)", &["jpg", "jpeg", "JPG", "JPEG", "dng", "DNG"])
+                    .add_filter("Panoramas (JPEG, Insta360 RAW and 360° photos)", &["jpg", "jpeg", "JPG", "JPEG", "dng", "DNG", "insp", "INSP"])
                     .add_filter("JPEG images", &["jpg", "jpeg", "JPG", "JPEG"])
-                    .add_filter("Insta360 ONE X2 / X5 RAW (DNG)", &["dng", "DNG"]);
+                    .add_filter("Insta360 ONE X2 / X5 RAW (DNG)", &["dng", "DNG"])
+                    .add_filter("Insta360 ONE X2 360° photo (INSP)", &["insp", "INSP"]);
                 let dir = self
                     .doc
                     .as_ref()
@@ -1016,6 +1017,11 @@ impl App {
         self.cancel_switch(true);
         if rawjob::is_dng(&path) {
             self.open_dng(ctx, path);
+            return;
+        }
+        if x5::is_insp(&path) {
+            // One of the camera's own 360° photos: a failed check is never opened as a flat JPEG.
+            self.open_insp(ctx, path);
             return;
         }
         let (tx, rx) = channel();
@@ -1079,10 +1085,10 @@ impl App {
     }
 
     fn start_save(&mut self, ctx: &egui::Context, target: PathBuf) {
-        if rawjob::is_dng(&target) {
-            // Never write into a RAW file.
+        if rawjob::is_dng(&target) || x5::is_insp(&target) {
+            // Never write into a RAW file or one of the camera's own photos.
             self.after_save = None;
-            self.toast(ctx, format!("{} Save the developed panorama as a JPEG – the DNG is never changed.", ic::WARNING_CIRCLE), true);
+            self.toast(ctx, format!("{} Save the stitched panorama as a JPEG – the original file is never changed.", ic::WARNING_CIRCLE), true);
             return;
         }
         if self.switch.is_some() {
@@ -1154,6 +1160,8 @@ impl App {
         let Some(doc) = &self.doc else { return };
         let stem = doc.path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
         let name = match &doc.raw {
+            // One of the camera's own photos: the stitched copy gets its own name.
+            Some(r) if r.info.source_kind == x5::Format::Insp => format!("{stem}-stitched.jpg"),
             Some(r) => {
                 let b = if self.effective_grade().balanced_active() { "-Balanced" } else { "" };
                 format!("{stem}-{}{b}.jpg", r.info.profile_name)
@@ -1281,9 +1289,10 @@ impl App {
                         self.toast(ctx, format!("{} Saved {}", ic::CHECK_CIRCLE, file_name(&path)), false);
                         let after = self.after_save.take();
                         if self.is_raw_doc() && is_jpeg(&path) {
-                            // The developed panorama now exists as a file: continue with it.
-                            if let Some(dng) = self.doc.as_ref().map(|d| d.path.clone()) {
-                                self.developed_from = Some((path.clone(), dng));
+                            // The stitched panorama now exists as a file: continue with it. Only
+                            // a DNG can be opened again to change its profile or Balanced.
+                            if let Some(src) = self.doc.as_ref().map(|d| d.path.clone()).filter(|_| self.doc.as_ref().and_then(|d| d.raw.as_ref()).map(|r| r.info.source_kind == x5::Format::Dng).unwrap_or(false)) {
+                                self.developed_from = Some((path.clone(), src));
                             }
                             self.reset_edits();
                             match after {
@@ -1630,9 +1639,11 @@ impl App {
 
                 // Which of the two save modes applies.
                 let raw = self.is_raw_doc();
+                // One of the camera's own 360° photos (INSP) has no RAW development behind it.
+                let photo = self.doc.as_ref().and_then(|d| d.raw.as_ref()).map(|r| r.info.source_kind == x5::Format::Insp).unwrap_or(false);
                 ui.horizontal(|ui| {
                     if raw {
-                        theme::badge(ui, ic::APERTURE, "Developed from RAW", ACCENT);
+                        theme::badge(ui, ic::APERTURE, if photo { "Stitched photo" } else { "Developed from RAW" }, ACCENT);
                     } else if !dirty {
                         theme::hint(ui, &format!("{} No changes", ic::CHECK));
                     } else if pixel {
@@ -1665,7 +1676,8 @@ impl App {
                         let t = format!("{} {}", ic::PENCIL_SIMPLE, capitalize(&changes.join(", ")));
                         ui.label(RichText::new(t).size(12.5).color(TEXT));
                     }
-                    theme::hint(ui, "New panorama, not saved yet. Saving writes a new JPEG next to the DNG; the DNG is never changed.");
+                    let original = if photo { "photo" } else { "DNG" };
+                    theme::hint(ui, &format!("New panorama, not saved yet. Saving writes a new JPEG next to the {original}; the {original} is never changed."));
                     if pixel {
                         self.quality_controls(ui);
                     }
@@ -1686,7 +1698,7 @@ impl App {
                         theme::hint(ui, "Saving is available again when the RAW profile change finishes or is cancelled.");
                     }
                     if theme::primary(ui, can_write, label, full)
-                        .on_hover_text("Write the developed panorama (with your edits) as a new JPEG next to the DNG (Ctrl+S)")
+                        .on_hover_text("Write the stitched panorama (with your edits) as a new JPEG next to the original file (Ctrl+S)")
                         .clicked()
                     {
                         self.save_as(&ctx);
@@ -3920,8 +3932,21 @@ impl App {
                             if !ground(320, 320) {
                                 return Err(format!("center is rgb({r},{g},{b}), expected ground"));
                             }
-                            // Like Insta360: a small planet, sky all around it up to the frame edges.
-                            let planet_r = (0..320).find(|k| !ground(320, 320 - k)).unwrap_or(320);
+                            // Like Insta360: a small planet, sky all around it up to the frame edges. The
+                            // horizon is the nearest non-ground pixel in any of 16 directions from the
+                            // center (a building standing on the planet at one direction must not count).
+                            let planet_r = (0..16)
+                                .map(|k| {
+                                    let (sin, cos) = (k as f32 * std::f32::consts::TAU / 16.0).sin_cos();
+                                    (1..320).find(|d| {
+                                        let x = (320.0 + cos * *d as f32).round() as i64;
+                                        let y = (320.0 + sin * *d as f32).round() as i64;
+                                        !(0..640).contains(&x) || !(0..640).contains(&y) || !ground(x as usize, y as usize)
+                                    })
+                                    .unwrap_or(320)
+                                })
+                                .min()
+                                .unwrap_or(320);
                             // Lens model prediction (matches the reference proportions, see render tests).
                             let expected = render::planet_horizon_ratio(150.0, 0.95) * 320.0;
                             if (planet_r as f32 - expected).abs() > 12.0 {
@@ -4158,7 +4183,11 @@ impl App {
                             a.raw = Some((p, String::new(), false));
                             a.next_phase();
                         }
-                        None => a.finished = true,
+                        None => {
+                            // No DNG given: the photo check (INSP) follows directly.
+                            a.phase = 30;
+                            a.phase_frame = 0;
+                        }
                     }
                 }
             }
@@ -4261,10 +4290,81 @@ impl App {
                         None => Err("no result".into()),
                     };
                     a.record("raw dng", res.is_ok(), res.unwrap_or_else(|e| e));
-                    a.finished = true;
+                    // The photo check (INSP) follows.
+                    a.phase = 30;
+                    a.phase_frame = 0;
                 }
             }
             22..=27 => self.self_test_raw_profiles(ctx, a),
+            // One of the camera's own 360° photos (made here): opened, stitched without a RAW
+            // engine, saved as a new JPEG and reopened as a normal photo.
+            30 => {
+                let p = work.join("pano360-insp-demo.insp");
+                let bytes = rawjob::demo_insp();
+                if bytes.is_empty() || std::fs::write(&p, &bytes).is_err() {
+                    a.record("insp photo", false, "could not write the test photo");
+                    a.finished = true;
+                } else {
+                    a.raw = Some((p.clone(), sha256_file(&p), false));
+                    self.request(ctx, Action::Open(p));
+                    a.next_phase();
+                }
+            }
+            31 => {
+                if self.develop.is_none() {
+                    let stitched = self.doc.as_ref().and_then(|d| d.raw.as_ref()).map(|r| r.full && r.info.source_kind == x5::Format::Insp).unwrap_or(false);
+                    let size = self.doc.as_ref().map(|d| d.w as usize) == Some(x5::ONE_X2_INSP.out_w);
+                    if !(stitched && size) {
+                        a.record("insp photo", false, format!("no stitched panorama: {}", self.load_error.clone().unwrap_or_default()));
+                        a.finished = true;
+                    } else if a.phase_frame >= 2 {
+                        self.start_save(ctx, work.join("selftest-insp.jpg"));
+                        a.next_phase();
+                    }
+                } else if a.phase_frame > 900 {
+                    a.record("insp photo", false, "the photo was not stitched in time");
+                    a.finished = true;
+                }
+            }
+            32 => {
+                if self.job.is_none() && self.last_save.is_some() {
+                    let (src, hash, _) = a.raw.clone().unwrap_or_default();
+                    let res = match self.last_save.clone() {
+                        Some(Ok(out)) => (|| -> Result<String, String> {
+                            let bytes = std::fs::read(&out).map_err(|e| e.to_string())?;
+                            let j = Jpeg::parse(&bytes)?;
+                            let img = image::load_from_memory(&bytes).map_err(|e| e.to_string())?;
+                            if (img.width(), img.height()) != (6080, 3040) {
+                                return Err(format!("saved {} × {} instead of 6080 × 3040", img.width(), img.height()));
+                            }
+                            let g = gpano::read(j.xmp().as_deref());
+                            if !GPano::repaired(&g, img.width(), img.height()).is_full_sphere() || g.projection.as_deref() != Some("equirectangular") {
+                                return Err("saved file lacks full-sphere 360° tags".into());
+                            }
+                            let exif = j.head.iter().find(|s| s.marker == 0xE1 && s.data.starts_with(b"Exif")).map(|s| s.data.clone()).unwrap_or_default();
+                            if !exif.windows(15).any(|w| w == b"Insta360 ONE X2") || !exif.windows(14).any(|w| w == b"photo stitched") {
+                                return Err("saved file lacks the camera EXIF or the stitched note".into());
+                            }
+                            if sha256_file(&src) != hash {
+                                return Err("the photo changed".into());
+                            }
+                            let leftovers = std::fs::read_dir(rawjob::jobs_dir()).map(|rd| rd.flatten().count()).unwrap_or(0);
+                            if leftovers > 0 {
+                                return Err(format!("{leftovers} work folder(s) left behind"));
+                            }
+                            let reopened = self.doc.as_ref().map(|d| d.raw.is_none() && d.path == out).unwrap_or(false);
+                            if !reopened || self.developed_from.is_some() {
+                                return Err("after saving, the JPEG did not open as a normal photo".into());
+                            }
+                            Ok(format!("photo checked, stitched and saved as a 6080 × 3040 JPEG with 360° tags and camera EXIF without a RAW engine; photo unchanged; the saved JPEG reopened as a normal photo"))
+                        })(),
+                        Some(Err(e)) => Err(e),
+                        None => Err("no result".into()),
+                    };
+                    a.record("insp photo", res.is_ok(), res.unwrap_or_else(|e| e));
+                    a.finished = true;
+                }
+            }
             _ => a.finished = true,
         }
     }

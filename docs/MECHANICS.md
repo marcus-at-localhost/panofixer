@@ -97,9 +97,11 @@ Full description: docs/GRADING.md.
 | Seam blend | classic `clip(0.5 + 12·z)`, shared `clip(0.5 + 18·z)` | `x5::CLASSIC_SLOPE`, `assets/raw/geometry/*.json` |
 | Seam alignment | off by default; Settings → Stitching; applies to the next supported ONE X2 / X5 DNG or INSP opened, with either geometry | `Settings::seam_flow`, `seam::Alignment` |
 | Seam alignment method | `seam-flow-1`: strip of 352 columns across the seam (about 6080 ring positions, matching rows every 8), patch matching with forward/backward check, consensus and periodic smoothing; displacement at most 1.5° | `seam::ALGORITHM`, `seam::STRIP_W`, `seam::STEP`, `seam::MAX_DEG` |
-| Seam alignment safeguard | a correction must raise the two lenses' correlation by 0.05 and reach 0.2 (1 = identical), and may lower the blended sharpness by at most 10 %; doubtful knots attenuated and rechecked, at most five rounds, then dropped | `seam::NEED_GAIN`, `seam::NEED_MIN`, `seam::guard` |
+| Seam alignment safeguard | every knot once: the two lenses' correlation must rise by 0.05 and stay at 0.05 or more (1 = identical), and the blended edge energy may drop by at most 10 %; rejected knots removed, neighbors keep half and full; no second judgment | `seam::NEED_GAIN`, `seam::NEED_MIN`, `seam::guard` |
 | Seam alignment band | both lenses moved half each within 6° of the seam, fading over 4.3°; blend weights unchanged | `seam::BAND_DEG`, `seam::TAPER_DEG`, `seam::Field::adjust` |
 | Seam alignment fallback | fewer than 8 accepted probes, nothing reliable left after the safeguard, or a layout without the capability: base geometry, reason in the File card | `seam::estimate` |
+| ONE X2 photos (INSP) | model `Insta360 ONE X2`, stored 6080 × 3040, orientation 1, 3 JPEG components, consistent compact calibration after the image data; other modes refused with model and size | `x5::Insp::parse`, `x5::identify` |
+| Photo output | stitched like a developed panorama: 6080 × 3040, JPEG quality 95, 4:4:4, GPano full sphere, EXIF of the photo, orientation 1, color profile kept; suggested name `<name>-stitched.jpg`; the photo is never written | `rawjob::run_insp`, `App::save_as` |
 | Leveling | X5: gravity records in the DNG trailer (median); ONE X2: none, as shot | `x5::Geometry::for_capture` |
 | Time (test PC) | ONE X2: develop 3–4 s, stitch 0.6–0.7 s, encode 0.6–0.8 s; X5: develop 12–16 s, stitch 1.3–2.7 s, encode 1.3–2.4 s | measured, `--develop` |
 | Default file name | `<name>-<Profile>.jpg` (`-Natural-Balanced` with Balanced) next to the DNG | `App::save_as` |

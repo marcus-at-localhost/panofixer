@@ -4,6 +4,13 @@
 
 ### Added
 
+- **ONE X2 360° photos (INSP)**: drop an original `.insp` into the window (or open it with Open,
+  **Open with** or the command line) and Pano360 checks it, stitches it into an editable 6080 × 3040
+  panorama within a few seconds and opens it as a new panorama. No RAW engine or setup is needed and
+  the photo is never changed: **Save as JPEG…** writes a new file (suggested as `<name>-stitched.jpg`)
+  with 360° tags and the photo's capture time, GPS and color profile; the saved JPEG then opens as a
+  normal photo. Square ONE X2 photos, X5 photos, other modes and files without the camera's lens
+  calibration are refused with the reason. Command line: `--stitch` for testing and unattended use.
 - **Improve seams with optical flow** (Settings → Stitching, off by default, experimental): when fine lines, branches
   or hands look doubled or broken where the two lenses meet, Pano360 measures how the two lenses' pictures are offset
   along the whole seam and moves both halfway before stitching. It works for ONE X2 and X5 photos with either

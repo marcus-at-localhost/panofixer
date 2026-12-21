@@ -242,6 +242,10 @@ impl Provenance {
         let b = balanced.map(|b| format!(" · {b}")).unwrap_or_default();
         // Only effective flow is named; otherwise the text stays as before.
         let f = if self.alignment.flow_used() { format!(" + {}", seam::ALGORITHM) } else { String::new() };
+        if self.source_kind == x5::Format::Insp {
+            // A stitched photo: no engine and no RAW profile took part.
+            return format!("Pano360 {} · photo stitched · stitch {}{f}", env!("CARGO_PKG_VERSION"), self.stitch);
+        }
         format!("Pano360 {} · {} · {} · stitch {}{f}{b}", env!("CARGO_PKG_VERSION"), self.engine, self.profile, self.stitch)
     }
 
@@ -262,6 +266,36 @@ pub enum Msg {
     Stage(String, Option<f32>),
     Preview(Developed),
     Done(Result<Developed, String>),
+}
+
+/// A synthetic ONE X2 360° photo (INSP) for automated checks: the stored frame 6080 × 3040 with
+/// the two lenses side by side (lens 0 warm, lens 1 cool), EXIF and the compact calibration.
+pub fn demo_insp() -> Vec<u8> {
+    const CAL: &str = "2_1477.600_1533.510_1518.850_0.618_-0.438_179.695_1482.690_4562.230_1518.670_-0.558_-0.605_0.827_6080_3040_3113";
+    let (w, h) = (6080usize, 3040);
+    let mut rgb = vec![0u8; w * h * 3];
+    for (i, px) in rgb.chunks_exact_mut(3).enumerate() {
+        px.copy_from_slice(if i % w < w / 2 { &[220, 90, 60] } else { &[60, 110, 220] });
+    }
+    let img = match quality::encode(&rgb, w, h, &EncodeChoice { same_as_original: false, quality: 90, full_color: true }, &SourceInfo::default()) {
+        Ok(img) => img,
+        Err(e) => {
+            eprintln!("could not encode the test photo: {e}");
+            return Vec::new();
+        }
+    };
+    let info = PhotoInfo { taken: Some("2025-05-03T11:15:13".into()), gps: Some((52.5, 13.4)), ..Default::default() };
+    let exif = crate::exif::build_exif_for("Insta360", "Insta360 ONE X2", "camera", &info);
+    let mut file = img[..2].to_vec();
+    file.extend_from_slice(&[0xFF, 0xE1]);
+    file.extend_from_slice(&((exif.len() + 2) as u16).to_be_bytes());
+    file.extend_from_slice(&exif);
+    file.extend_from_slice(&img[2..]);
+    for r in [CAL, CAL] {
+        file.extend_from_slice(r.as_bytes());
+        file.extend_from_slice(&[0, 0]);
+    }
+    file
 }
 
 // ---- Job folders --------------------------------------------------------------------------------
@@ -418,7 +452,7 @@ pub fn run(path: &Path, engine: &Engine, profile: &Profile, opts: Options, cance
         if opts.alignment == Alignment::Flow {
             preview_info.alignment.result = "pending";
         }
-        let jpeg = output_jpeg(&pano, PREVIEW_W, PREVIEW_W / 2, 90, &exif_src, &preview_info)?;
+        let jpeg = output_jpeg(&pano, PREVIEW_W, PREVIEW_W / 2, 90, &exif_src, &preview_info, &[])?;
         send(Msg::Preview(Developed {
             rgb: pano,
             w: PREVIEW_W,
@@ -467,7 +501,7 @@ pub fn run(path: &Path, engine: &Engine, profile: &Profile, opts: Options, cance
 
     let t = Instant::now();
     send(Msg::Stage("Preparing the panorama…".into(), None));
-    let jpeg = output_jpeg(&pano, out_w, out_w / 2, OUTPUT_QUALITY, &exif_src, &info)?;
+    let jpeg = output_jpeg(&pano, out_w, out_w / 2, OUTPUT_QUALITY, &exif_src, &info, &[])?;
     info.timings.push(("encode", t.elapsed().as_secs_f32()));
     drop(job);
     Ok(Developed { rgb: pano, w: out_w, h: out_w / 2, jpeg, full: true, info, embedded: dng.embedded.clone(), source, exif: exif_src })
@@ -487,6 +521,76 @@ pub fn align(src: &Decoded, geo: &Geometry, layout: &Layout, want: Alignment, in
     info.timings.push(("align", report.seconds));
     info.alignment = report;
     Ok(field)
+}
+
+/// Stitch a validated INSP (the camera's dual-fisheye JPEG) on a background thread; no RAW
+/// engine is involved. Messages arrive on `tx`; `repaint` is called after each.
+pub fn spawn_insp(path: PathBuf, opts: Options, cancel: Arc<AtomicBool>, tx: Sender<Msg>, repaint: impl Fn() + Send + Sync + 'static) {
+    std::thread::spawn(move || {
+        let send = |m: Msg| {
+            let _ = tx.send(m);
+            repaint();
+        };
+        let res = run_insp(&path, opts, &cancel, &send);
+        send(Msg::Done(res));
+    });
+}
+
+/// Check, decode and stitch an INSP on the calling thread (see `spawn_insp`). The file is
+/// validated the way the window does before anything is decoded, and it is never changed.
+pub fn run_insp(path: &Path, opts: Options, cancel: &AtomicBool, send: &(dyn Fn(Msg) + Sync)) -> Result<Developed, String> {
+    send(Msg::Stage("Reading the photo…".into(), None));
+    let t = Instant::now();
+    let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
+    let bytes = std::fs::read(path).map_err(|e| format!("Could not read the photo: {e}"))?;
+    let source = SourceId::from_bytes(&bytes, modified);
+    let insp = x5::Insp::parse(&bytes)?;
+    let layout = insp.layout;
+    let geo = Geometry::for_capture(layout, &bytes[bytes.len().saturating_sub(x5::TRAILER)..], opts.stitch)?;
+    // A stitched photo: no engine and no RAW profile took part.
+    let mut info = Provenance {
+        stitch: geo.id().to_string(),
+        camera: layout.camera.to_string(),
+        layout: Some(layout),
+        source_kind: layout.format,
+        stitch_choice: opts.stitch,
+        leveled: geo.leveled(),
+        alignment: seam::Report {
+            requested: opts.alignment,
+            result: "standard",
+            algorithm: if opts.alignment == Alignment::Flow { seam::ALGORITHM } else { "" },
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let exif_src = ExifSource { make: insp.make.clone(), model: insp.model.clone(), info: insp.info.clone() };
+    info.timings.push(("read", t.elapsed().as_secs_f32()));
+    cancelled(cancel)?;
+
+    // 1. Decode the stored frame.
+    let t = Instant::now();
+    send(Msg::Stage("Decoding the photo…".into(), None));
+    let decoded = insp.decode(&bytes)?;
+    drop(bytes);
+    info.timings.push(("decode", t.elapsed().as_secs_f32()));
+    cancelled(cancel)?;
+    let field = align(&decoded, &geo, layout, opts.alignment, &mut info, cancel, send)?;
+
+    // 2. Stitch at full resolution.
+    let t = Instant::now();
+    send(Msg::Stage("Stitching the two lenses…".into(), Some(0.0)));
+    let out_w = opts.width.unwrap_or(layout.out_w).clamp(512, layout.out_w) / 2 * 2;
+    let pano = decoded.stitch(&geo, field.as_ref(), layout, out_w, cancel, &|f| send(Msg::Stage("Stitching the two lenses…".into(), Some(f)))).ok_or("Cancelled.")?;
+    drop(decoded);
+    info.timings.push(("stitch", t.elapsed().as_secs_f32()));
+    cancelled(cancel)?;
+
+    // 3. A new panorama with 360° tags, the photo's EXIF and color profile, orientation 1.
+    let t = Instant::now();
+    send(Msg::Stage("Preparing the panorama…".into(), None));
+    let jpeg = output_jpeg(&pano, out_w, out_w / 2, OUTPUT_QUALITY, &exif_src, &info, &insp.icc)?;
+    info.timings.push(("encode", t.elapsed().as_secs_f32()));
+    Ok(Developed { rgb: pano, w: out_w, h: out_w / 2, jpeg, full: true, info, embedded: Err("This photo is not a RAW file.".into()), source, exif: exif_src })
 }
 
 /// Run RawTherapee; returns the 16-bit TIFF it wrote.
@@ -646,15 +750,19 @@ pub fn read_tiff16(p: &Path) -> Result<(Vec<u16>, usize, usize), String> {
     Ok((out, w, h))
 }
 
-/// Encode the panorama with 360° tags and EXIF taken from the DNG.
-fn output_jpeg(rgb: &[u8], w: usize, h: usize, q: u8, src: &ExifSource, info: &Provenance) -> Result<Vec<u8>, String> {
+/// Encode the panorama with 360° tags and EXIF taken from the source; `icc` (APP2 segments of
+/// the source) is kept as the color profile.
+fn output_jpeg(rgb: &[u8], w: usize, h: usize, q: u8, src: &ExifSource, info: &Provenance, icc: &[crate::jpeg::Segment]) -> Result<Vec<u8>, String> {
     let choice = EncodeChoice { same_as_original: false, quality: q, full_color: true };
     let buf = quality::encode(rgb, w, h, &choice, &SourceInfo::default())?;
     let mut j = Jpeg::parse(&buf)?;
     let exif = src.segment(&info.software());
-    // EXIF goes right after a JFIF header, else first.
+    // EXIF goes right after a JFIF header, else first; the color profile follows it.
     let at = j.head.iter().position(|s| s.marker != 0xE0).unwrap_or(j.head.len());
     j.head.insert(at, Segment { marker: 0xE1, data: exif });
+    for (k, s) in icc.iter().enumerate() {
+        j.head.insert(at + 1 + k, s.clone());
+    }
     let g = GPano::suggest(w as u32, h as u32);
     j.set_xmp(gpano::write(None, Some(&g)).as_deref())?;
     Ok(j.to_bytes())
@@ -805,6 +913,45 @@ mod tests {
         let p = Provenance { engine: "RawTherapee 5.13".into(), profile: "Natural (x5-rt-1)".into(), stitch: "x5-72mp-1".into(), ..Default::default() };
         assert!(p.software_with(Some("balanced-x5-v1 50%")).ends_with("stitch x5-72mp-1 · balanced-x5-v1 50%"));
         assert!(p.software().ends_with("stitch x5-72mp-1"));
+    }
+
+    #[test]
+    fn an_insp_is_stitched_into_a_tagged_panorama_without_an_engine() {
+        let dir = std::env::temp_dir().join(format!("pano360-insp-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("IMG_1.insp");
+        let file = demo_insp();
+        assert!(file.len() > 100_000, "the test photo was not encoded");
+        std::fs::write(&p, &file).unwrap();
+        let before = SourceId::read(&p).unwrap();
+
+        let d = run_insp(&p, Options { width: Some(1024), ..Default::default() }, &AtomicBool::new(false), &|_| {}).unwrap();
+
+        assert_eq!(SourceId::read(&p).unwrap(), before, "the photo is never changed");
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!((d.w, d.h, d.full), (1024, 512, true));
+        assert!(d.embedded.is_err());
+        assert_eq!(d.info.source_kind, x5::Format::Insp);
+        assert_eq!((d.info.camera.as_str(), d.info.stitch.as_str()), ("Insta360 ONE X2", "dual-x2-1"));
+        assert!(!d.info.leveled);
+        assert_eq!(d.info.alignment.result, "standard");
+        assert!(d.info.software().contains("photo stitched") && !d.info.software().contains("RawTherapee"));
+        // The left edge looks along lens 0 (stored left), the center along lens 1 (stored right).
+        let px = |x: usize| [d.rgb[(256 * 1024 + x) * 3], d.rgb[(256 * 1024 + x) * 3 + 1], d.rgb[(256 * 1024 + x) * 3 + 2]];
+        let (left, center) = (px(2), px(512));
+        assert!(left[0] > left[2] + 100, "left edge {left:?}");
+        assert!(center[2] > center[0] + 100, "center {center:?}");
+        // A complete panorama file: 360° tags with the output size, EXIF with camera, date and GPS.
+        let j = Jpeg::parse(&d.jpeg).unwrap();
+        let xmp = j.xmp();
+        let g = gpano::read(xmp.as_deref());
+        assert!(matches!(gpano::status(&g, d.w as u32, d.h as u32), gpano::Status::Ok));
+        let photo = crate::exif::read(&j, xmp.as_deref());
+        assert_eq!(photo.taken.as_deref(), Some("2025-05-03T11:15:13"));
+        assert!(photo.gps.map(|(a, b)| (a - 52.5).abs() < 1e-6 && (b - 13.4).abs() < 1e-6).unwrap_or(false));
+        assert!(j.head.iter().any(|s| s.marker == 0xE1 && s.data.windows(6).any(|w| w == b"Insta360 ONE X2".windows(6).next().unwrap())));
+        // No stale records or fisheye preview travel with the panorama.
+        assert!(d.jpeg.windows(5).all(|w| w != b"2_1477"), "calibration record copied into the output");
     }
 
     #[test]

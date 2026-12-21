@@ -3,7 +3,8 @@
 Pano360 is a Windows desktop app for viewing and fixing 360° JPEG panoramas.
 If a photo opens as a stretched rectangle in a 360° viewer, its panorama tags may be missing.
 Pano360 can restore those tags and choose where the viewer looks first without recompressing the image.
-It also turns Insta360 ONE X2 and X5 RAW photos (DNG) into finished panoramas, grades colors, exports flat views
+It also turns Insta360 ONE X2 and X5 RAW photos (DNG) into finished panoramas, opens ONE X2 360° photos (INSP)
+directly, grades colors, exports flat views
 and tiny planets, and publishes panoramas with a GPS position to Google Street View.
 
 **[Download Pano360 for Windows x64](https://github.com/marcus-at-localhost/panofixer/releases/latest/download/pano360.exe)** · [Release notes and checksums](https://github.com/marcus-at-localhost/panofixer/releases) · [Changelog](CHANGELOG.md)
@@ -141,6 +142,16 @@ few seconds, and applies to the next photo you open (open the photo again to cha
 correction wherever it does not clearly help, and the File card shows what was used and on how much of the seam.
 Colors and all other edits are not affected.
 
+## ONE X2 360° photos (INSP)
+
+Drop an original ONE X2 360° photo (`.insp`) into the window and Pano360 stitches it into an editable
+panorama (6080 × 3040) within a few seconds. No RAW engine or setup is needed and the photo is never
+changed: **Save as JPEG…** writes a new file (suggested as `<name>-stitched.jpg`) with 360° tags and
+the photo's capture time, GPS and color profile. Looking around, lenses, flat exports, color grading,
+Recenter & level, the starting view and metadata repair work as with any panorama. The horizon is
+as shot; level it with Recenter & level. Square ONE X2 photos, X5 photos and other modes are refused
+with the reason. Details: [docs/INSP.md](docs/INSP.md).
+
 ## Publish to Google Street View
 
 Photos with GPS can be published to Google Maps from the **Street View** section of the side panel. It lists what
@@ -177,7 +188,8 @@ Contribute → Photos.
 
 In File Explorer, right-click a JPEG, select **Open with → Choose another app**, and browse to
 `pano360.exe`. You can also drag several JPEGs onto the executable and use Page Up and Page Down
-to move through the selection.
+to move through the selection. ONE X2 360° photos (`.insp`), RAW files and JPEG panoramas can be
+opened the same way.
 
 ## Keys
 
@@ -228,7 +240,9 @@ Automated checks (they open the window without focus, behind other windows, and 
   rating and comment kept. It also checks the Street View list for the demo photo (GPS, heading and date read;
   missing tags and unsaved changes block publishing) and writes a sample Street View ID into a copy of the demo
   (read back, image data and other tags unchanged, photo recognized as published). Finally it presses Ctrl+Z / Ctrl+Y
-  after two edits and checks each step. Results go to the JSON file.
+  after two edits and checks each step. It then opens a generated ONE X2 360° photo, checks that it is
+  stitched without a RAW engine, saves it and checks the saved file and that the photo is unchanged.
+  Results go to the JSON file.
 
 Without a file both use a generated demo panorama in `%TEMP%\pano360-auto`. All numbers behind the viewer and
 editor are listed in the [mechanics reference](docs/MECHANICS.md).
@@ -241,8 +255,9 @@ show it too (GNU toolchain only; with MSVC the window icon still works).
 
 ## Limits
 
-- JPEG panoramas, plus Insta360 ONE X2 (3040 × 6080) and X5 (11904 × 5952) DNG files when RawTherapee is set up.
-  Other RAW cameras and modes are not supported. ONE X2 RAW panoramas are not leveled automatically.
+- JPEG panoramas, ONE X2 360° photos (`.insp`, 6080 × 3040), plus Insta360 ONE X2 (3040 × 6080) and
+  X5 (11904 × 5952) DNG files when RawTherapee is set up. Other RAW cameras and modes, square ONE X2
+  photos and X5 photos are not supported. ONE X2 panoramas are not leveled automatically.
 - Balanced was measured for Natural with RawTherapee 5.13 on study photos of one X5 and one ONE X2. With another
   engine version or profile it is not offered. It can push some bright blues too far and clip a few saturated
   colors at 100 %; lower the amount if so. Soft, Vivid and Embedded are not offered for the ONE X2 yet.

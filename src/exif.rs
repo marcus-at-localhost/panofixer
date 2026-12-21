@@ -112,6 +112,26 @@ impl Tiff<'_> {
     }
 }
 
+/// Make, Model (as the camera wrote them) and the orientation tag (1 = upright, also when the
+/// tag is missing) of a TIFF header; `None` when this is not a TIFF header.
+pub(crate) fn camera_tags(d: &[u8]) -> Option<(String, String, u16)> {
+    if d.len() < 8 || !(d[..2] == *b"II" || d[..2] == *b"MM") {
+        return None;
+    }
+    let t = Tiff { d, le: d[..2] == *b"II" };
+    let ifd0 = t.u32(4)? as usize;
+    let (mut make, mut model, mut orientation) = (String::new(), String::new(), 1);
+    for (tag, typ, count, field) in t.entries(ifd0) {
+        match tag {
+            0x010f => make = t.ascii(typ, count, field).unwrap_or_default(),
+            0x0110 => model = t.ascii(typ, count, field).unwrap_or_default(),
+            0x0112 => orientation = t.data_at(typ, count, field).and_then(|a| t.u16(a)).unwrap_or(1),
+            _ => {}
+        }
+    }
+    Some((make, model, orientation))
+}
+
 pub(crate) fn parse_tiff(d: &[u8]) -> PhotoInfo {
     let mut info = PhotoInfo::default();
     if d.len() < 8 {

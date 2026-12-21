@@ -6,6 +6,9 @@ open-source RAW developer that runs as a separate program. It is **not bundled**
 DNG files; JPEG users never need it. Stitching, leveling and the JPEG output are Pano360's own code. Everything runs
 on this PC; no photos are uploaded.
 
+The ONE X2's own 360° photos (INSP) need no RAW engine: they are described in [INSP.md](INSP.md) and use the same
+layout registry, calibration record, alignment stage and stitcher as the DNG files.
+
 ## Supported files
 
 The camera is identified from the TIFF `Model` tag and the actual sensor size, never from file names, folders or
@@ -213,10 +216,18 @@ change it; an open document is never re-rendered on its own. The setting does no
 2. Coarse-to-fine patch matching on high-passed brightness with ambiguity rejection and a forward/backward check,
    robust neighborhood consensus around the ring, periodic smoothing, a bounded step between neighbors and a
    displacement limit of 1.5°.
-3. Safeguard: every proposed warp is checked on samples beside the matching patches against the unmodified geometry.
-   It must clearly raise the correlation of the two lenses (independent of an exposure difference between them) and
-   must not soften the blended seam. Doubtful knots are attenuated and rechecked; what is still doubtful after five
-   rounds is dropped. If nothing reliable remains, the base geometry is used and the reason is reported.
+3. Safeguard: every proposed warp is checked once, on its own displacement, over the rows around its
+   position and on samples beside the matching patches against the unmodified geometry. It must
+   raise the correlation of the two lenses by at least 0.05 (independent of an exposure difference
+   between them), leave a correlation of at least 0.05 and must not lower the energy of the blended
+   edges by more than 10 %. A rejected knot is removed and its neighbors keep half and full of their
+   validated displacement (less of a correction that helps is no harm), so a knot is never judged a
+   second time on an attenuated value. If nothing reliable remains, the base geometry is used and the
+   reason is reported. The thresholds were calibrated on 5,246 proposed knots of 13 real ONE X2
+   photos: the lenses' agreement rises from 0.07 to 0.24 with the proposed warps and stays at 0.015
+   with the same warps in the opposite direction, 36 % of the proposals show no gain and are
+   dropped, and the absolute agreement after a correct warp is far below what test patterns reach,
+   so the floor only rules out noise.
 4. The accepted field moves the two lenses' sampling directions half each, tapered to nothing 6° from the seam; the
    blend weights keep the original direction. Each lens is still sampled once and the result rounded once.
 
@@ -225,7 +236,14 @@ JPEG. The requested alignment and the algorithm revision are part of the identit
 profile is only reused for the same alignment. The quick preview keeps the base geometry (the card says that the seam
 updates in the full render). The File card shows the actual result: optical flow with the share of the seam it covers,
 or standard with the reason it was skipped. EXIF Software names the algorithm (`seam-flow-1`) only when flow was
-used.
+used. `--develop` and `--stitch` report the requested and actual alignment, the share of the seam proposed and
+covered, why knots were rejected and how much the two lenses' disagreement in the blended zone changed.
+
+Measured on 13 real ONE X2 photos (test PC): estimation 0.1–0.2 s; the matcher proposes a correction on 10–87 % of
+the seam and the safeguard keeps 6–60 % of it; the mean difference of the two lenses in the blended zone drops by
+0–16 % (for example 16.5 → 13.9 levels, 12.2 → 10.4, 18.6 → 17.2) and never rose on these photos. Two photos with
+little detail along the seam fall back. Without the safeguard the same proposals drop the difference by up to 27 %,
+but nothing then stops a wrong correction where the two lenses see different things, so it is not offered.
 
 Tests: known shifts with their sign, zero motion, exposure differences, flat, repetitive and missing regions,
 wraparound at 0°/360°, the displacement limit, the safeguard (a correct warp is kept; wrong, doubled and unneeded

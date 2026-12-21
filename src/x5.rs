@@ -1,6 +1,6 @@
-//! Insta360 dual-fisheye DNG support (ONE X2 and X5): identifying the camera and sensor layout,
-//! reading the file, the lens geometry and stitching the two fisheye views into a 2:1
-//! equirectangular panorama.
+//! Insta360 dual-fisheye support (ONE X2 and X5): identifying the camera and the stored layout
+//! of its DNG and INSP files, reading the file, the lens geometry and stitching the two fisheye
+//! views into a 2:1 equirectangular panorama.
 //!
 //! Two geometries exist:
 //!
@@ -14,8 +14,8 @@
 //!
 //! The X5 horizon is leveled from the gravity samples the camera records; ONE X2 files keep the
 //! camera's own orientation (their gravity axes are not verified). Neither geometry is the camera
-//! maker's stitcher: there is no scene-dependent alignment, so nearby objects can show double
-//! edges at the seam.
+//! maker's stitcher: by itself it has no scene-dependent alignment, so nearby objects can show
+//! double edges at the seam (the optional `seam` stage can move both lenses along the seam).
 
 use crate::exif::PhotoInfo;
 use crate::render::Mat3;
@@ -623,6 +623,75 @@ pub fn inspect(path: &std::path::Path) -> Result<Inspection, String> {
     Ok(Inspection { layout, embedded: hd.embedded_profile() })
 }
 
+// ---- INSP (the camera's dual-fisheye JPEG) ----------------------------------------------------------
+
+/// Whether `p` is named as one of the camera's 360° photos.
+pub fn is_insp(p: &std::path::Path) -> bool {
+    p.extension().map(|e| e.eq_ignore_ascii_case("insp")).unwrap_or(false)
+}
+
+/// A validated ONE X2 360° photo in the camera's own JPEG container: the two fisheye images
+/// side by side and the lens calibration stored after the image data.
+pub struct Insp {
+    pub layout: &'static Layout,
+    pub make: String,
+    pub model: String,
+    /// Capture time and GPS from the photo's EXIF.
+    pub info: PhotoInfo,
+    /// Color profile segments (APP2) the photo carries, kept for the stitched copy.
+    pub icc: Vec<crate::jpeg::Segment>,
+    /// End of the JPEG data in the file (the trailing records are not part of the image).
+    eoi: usize,
+}
+
+impl Insp {
+    /// Check a whole file the way the window does before anything is decoded, and describe it:
+    /// JPEG structure, camera, stored size, orientation and a consistent lens calibration. The
+    /// image data is not decoded here.
+    pub fn parse(d: &[u8]) -> Result<Insp, String> {
+        let j = crate::jpeg::Jpeg::parse(d)?;
+        let (mut tiff, mut frame, mut icc) = (None, None, Vec::new());
+        for s in &j.head {
+            if s.marker == 0xE1 && tiff.is_none() && s.data.starts_with(b"Exif\0\0") {
+                tiff = Some(&s.data[6..]);
+            } else if s.marker == 0xE2 && s.data.starts_with(b"ICC_PROFILE\0") {
+                icc.push(s.clone());
+            } else if (0xC0..=0xCF).contains(&s.marker) && s.marker != 0xC4 && s.marker != 0xC8 && s.marker != 0xCC && frame.is_none() && s.data.len() >= 6 {
+                // Precision, height, width, component count.
+                frame = Some((((s.data[1] as usize) << 8) | s.data[2] as usize, ((s.data[3] as usize) << 8) | s.data[4] as usize, s.data[5]));
+            }
+        }
+        let (h, w, comps) = frame.ok_or("The file has no JPEG frame header.")?;
+        let (make, model, orientation) = tiff.and_then(crate::exif::camera_tags).unwrap_or_default();
+        let layout = identify(Format::Insp, &model, w, h)?;
+        if comps != 3 {
+            return Err(format!("This {} photo has {comps} color components; Pano360 reads the camera's own 360° photos.", layout.short));
+        }
+        if orientation != 1 {
+            return Err(format!("This {} photo is stored with EXIF orientation {orientation}; Pano360 reads such photos only as shot.", layout.short));
+        }
+        // The image ends at its EOI marker (it cannot occur inside the coded data); the records follow.
+        let eoi = j.rest.windows(2).position(|w| w == [0xFF, 0xD9]).ok_or("The JPEG data is truncated.")? + 2;
+        let records = &j.rest[eoi..];
+        let records = &records[records.len().saturating_sub(TRAILER)..];
+        Geometry::for_capture(layout, records, StitchChoice::Classic)?;
+        let info = tiff.map(crate::exif::parse_tiff).unwrap_or_default();
+        Ok(Insp { layout, make, model, info, icc, eoi: d.len() - j.rest.len() + eoi })
+    }
+
+    /// Decode the stored frame to RGB (the layout's sensor size).
+    pub fn decode(&self, d: &[u8]) -> Result<Decoded, String> {
+        let img = image::load_from_memory_with_format(&d[..self.eoi], image::ImageFormat::Jpeg)
+            .map_err(|e| format!("Could not decode the photo: {e}"))?
+            .to_rgb8();
+        let (w, h) = (img.width() as usize, img.height() as usize);
+        if (w, h) != self.layout.sensor {
+            return Err(format!("The photo decodes to {w} × {h} instead of its stated {} × {}.", self.layout.sensor.0, self.layout.sensor.1));
+        }
+        Ok(Decoded { pixels: Pixels::Rgb8(img.into_raw()), w, h })
+    }
+}
+
 // ---- Calibration records ------------------------------------------------------------------------------
 
 /// The compact calibration record: per lens radial scale, center x, center y, two angles of
@@ -1152,7 +1221,6 @@ impl<T: Copy + Into<f32>> Source<'_, T> {
 /// natively decoded 8-bit RGB JPEG. Both go through the same stitch.
 pub enum Pixels {
     Rgb16(Vec<u16>),
-    #[allow(dead_code)] // INSP import
     Rgb8(Vec<u8>),
 }
 
@@ -2186,6 +2254,91 @@ mod tests {
         }
         assert!(n > 1000, "only {n} blended output pixels");
         sum / n as f32
+    }
+
+    // ---- ONE X2 photos in the camera's JPEG container (INSP) --------------------------------------
+
+    /// A little TIFF header with Make, Model and Orientation (as the camera writes them).
+    fn tiff_camera(make: &str, model: &str, orientation: u16) -> Vec<u8> {
+        let mut t = b"II*\0\x08\x00\x00\x00".to_vec();
+        t.extend_from_slice(&3u16.to_le_bytes());
+        let (mb, db) = (format!("{make}\0").into_bytes(), format!("{model}\0").into_bytes());
+        let at = 8 + 2 + 3 * 12 + 4;
+        let mut entry = |tag: u16, typ: u16, count: u32, value: u32| {
+            t.extend_from_slice(&tag.to_le_bytes());
+            t.extend_from_slice(&typ.to_le_bytes());
+            t.extend_from_slice(&count.to_le_bytes());
+            t.extend_from_slice(&value.to_le_bytes());
+        };
+        entry(0x010f, 2, mb.len() as u32, at as u32);
+        entry(0x0110, 2, db.len() as u32, (at + mb.len()) as u32);
+        entry(0x0112, 3, 1, orientation as u32);
+        t.extend_from_slice(&0u32.to_le_bytes());
+        t.extend_from_slice(&mb);
+        t.extend_from_slice(&db);
+        t
+    }
+
+    /// Bytes shaped like one of the camera's photos: EXIF, a frame header of `w × h` with three
+    /// components, image data that ends with an EOI marker (unless `eoi` is false), then records.
+    fn insp_bytes(w: u16, h: u16, model: &str, orientation: u16, records: &[&str], eoi: bool) -> Vec<u8> {
+        let mut b = vec![0xFF, 0xD8];
+        let mut seg = |marker: u8, payload: &[u8]| {
+            b.push(0xFF);
+            b.push(marker);
+            b.extend_from_slice(&((payload.len() + 2) as u16).to_be_bytes());
+            b.extend_from_slice(payload);
+        };
+        let mut app1 = b"Exif\0\0".to_vec();
+        app1.extend(tiff_camera("Insta360", model, orientation));
+        seg(0xE1, &app1);
+        let mut sof = vec![8];
+        sof.extend_from_slice(&h.to_be_bytes());
+        sof.extend_from_slice(&w.to_be_bytes());
+        sof.push(3);
+        for id in 1..=3 {
+            sof.extend_from_slice(&[id, 0x11, 0]);
+        }
+        seg(0xC0, &sof);
+        seg(0xDA, &[3, 1, 0, 2, 0x11, 3, 0x11, 0x3F, 0]);
+        b.extend_from_slice(&[0x12, 0x34, 0x56]);
+        if eoi {
+            b.extend_from_slice(&[0xFF, 0xD9]);
+        }
+        for r in records {
+            b.extend_from_slice(r.as_bytes());
+            b.extend_from_slice(&[0, 0]);
+        }
+        b
+    }
+
+    #[test]
+    fn insp_photo_is_checked_by_camera_size_orientation_and_calibration() {
+        let photo = |records: &[&str]| insp_bytes(6080, 3040, "Insta360 ONE X2\0\0", 1, records, true);
+        let p = Insp::parse(&photo(&[X2_INSP_CAL, X2_INSP_CAL])).unwrap();
+        assert_eq!(p.layout.key, "one-x2-insp");
+        assert_eq!((p.make.as_str(), p.model.as_str()), ("Insta360", "Insta360 ONE X2"));
+        assert!(p.icc.is_empty());
+        // The check does not decode the image data (these bytes hold no real image).
+        assert!(p.decode(&photo(&[X2_INSP_CAL])).is_err());
+        assert!(is_insp(std::path::Path::new("IMG_1.INSP")) && is_insp(std::path::Path::new("IMG_1.insp")));
+        assert!(!is_insp(std::path::Path::new("IMG_1.jpg")) && !is_insp(std::path::Path::new("IMG_1.insv")));
+        let refuse = |bytes: &[u8], why: &str| match Insp::parse(bytes) {
+            Err(e) => assert!(e.contains(why), "expected {why:?} in: {e}"),
+            Ok(_) => panic!("accepted a photo that should be refused: {why}"),
+        };
+        // Another camera or another mode is refused with its name and size, never as a flat JPEG.
+        refuse(&insp_bytes(6080, 3040, "Other Cam\0", 1, &[X2_INSP_CAL], true), "\"Other Cam\" at 6080 × 3040");
+        refuse(&insp_bytes(3040, 3040, "Insta360 ONE X2\0", 1, &[X2_INSP_CAL], true), "3040 × 3040");
+        refuse(&insp_bytes(6080, 3040, "Insta360 ONE X2\0", 6, &[X2_INSP_CAL], true), "orientation 6");
+        // Missing, conflicting or truncated calibration, and truncated image data.
+        refuse(&photo(&[]), "no lens calibration");
+        let other = X2_INSP_CAL.replacen("1477.600", "1478.600", 1);
+        refuse(&photo(&[X2_INSP_CAL, &other]), "no lens calibration");
+        refuse(&insp_bytes(6080, 3040, "Insta360 ONE X2\0", 1, &[X2_INSP_CAL], false), "truncated");
+        refuse(&[0xFF, 0xD8, 0xFF, 0xE1, 0x00, 0x04, b'E'], "A JPEG segment has an invalid length");
+        // The DNG's record (other canvas) never validates for the photo's layout and vice versa.
+        assert!(Insp::parse(&photo(&[X2_CAL])).is_err());
     }
 
     #[test]

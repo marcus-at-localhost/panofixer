@@ -23,7 +23,7 @@ use crate::x5::{Decoded, Geometry, Layout, Pixels};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::f32::consts::TAU;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// Changes whenever the estimator or the warp changes (part of cache identities and provenance).
 pub const ALGORITHM: &str = "seam-flow-1";
@@ -78,6 +78,11 @@ pub struct Report {
     pub coverage: f32,
     /// Estimation time in seconds.
     pub seconds: f32,
+    /// Share of the seam with a proposed correction before the safeguard (0…1).
+    pub proposed: f32,
+    /// Mean difference of the two lenses' colors where both contribute to the output, before and
+    /// after the accepted correction (0…255 levels); a diagnostic for reports.
+    pub disagreement: Option<(f32, f32)>,
 }
 
 impl Report {
@@ -531,8 +536,10 @@ fn smooth(mut knots: Vec<Flow>, s: &Strip) -> Vec<Flow> {
 const CHECK_X: [f32; 6] = [-50.0, -38.0, -26.0, 26.0, 38.0, 50.0];
 /// A warp must raise the lenses' edge agreement by this much over the unmodified geometry …
 const NEED_GAIN: f32 = 0.05;
-/// … and reach at least this agreement (1 = identical detail). Uncertain motion is not applied.
-const NEED_MIN: f32 = 0.2;
+/// … and leave at least this agreement (1 = identical detail). On real photos the two lenses
+/// agree far less than on test patterns even where a correction is right (measured on 5,246
+/// proposed knots of 13 photos: 0.07 before, 0.24 after), so the floor only rules out noise.
+const NEED_MIN: f32 = 0.05;
 
 /// Agreement and sharpness of the blended seam around strip row `y` with the warp `f` (strip
 /// pixels), on samples between the matching rows: the normalized correlation of high-passed
@@ -546,7 +553,9 @@ fn local_quality(s: &Strip, ga: &Gray, gb: &Gray, y: f32, f: Flow, slope: f32) -
     let mut sharp = 0.0f32;
     let mut n = 0.0f32;
     for cx in CHECK_X.into_iter().chain([-10.0f32, 0.0, 10.0]) {
-        for dy in -4..=3 {
+        // Rows around the knot's own matching row (the neighbors' rows included): more samples
+        // make the gain measurement steadier.
+        for dy in -8..=8 {
             for dx in -4..=4 {
                 let x = mid + cx + dx as f32;
                 let yy = y + dy as f32;
@@ -586,11 +595,13 @@ fn local_quality(s: &Strip, ga: &Gray, gb: &Gray, y: f32, f: Flow, slope: f32) -
     Some((agree, sharp))
 }
 
-/// Reject knots whose warp does not clearly improve the seam (or makes it worse). A rejected
-/// knot is attenuated to zero and its neighbors to half and full strength (the result is checked
-/// again by the caller); with `zero` the knot itself is dropped outright. Returns the number
-/// rejected.
-fn guard(knots: &mut [Flow], s: &Strip, ga: &Gray, gb: &Gray, slope: f32, zero: bool) -> usize {
+/// Why the safeguard rejected knots in the last estimation: too little agreement afterwards, no
+/// clear gain, or softer seam. A diagnostic for reports.
+pub static REJECTIONS: [AtomicUsize; 3] = [AtomicUsize::new(0), AtomicUsize::new(0), AtomicUsize::new(0)];
+
+/// Judge every knot on its own displacement and attenuate smoothly around the rejected ones;
+/// returns the number rejected.
+fn guard(knots: &mut [Flow], s: &Strip, ga: &Gray, gb: &Gray, slope: f32) -> usize {
     let len = knots.len();
     let verdict: Vec<bool> = (0..len)
         .into_par_iter()
@@ -603,7 +614,15 @@ fn guard(knots: &mut [Flow], s: &Strip, ga: &Gray, gb: &Gray, slope: f32, zero: 
             let y = (k * STEP) as f32 + STEP as f32 / 2.0;
             let g = Flow { x: 0.5 * (f.x + knots[(k + 1) % len].x), y: 0.5 * (f.y + knots[(k + 1) % len].y), q: 0.0 };
             match (local_quality(s, ga, gb, y, Flow::default(), slope), local_quality(s, ga, gb, y, g, slope)) {
-                (Some((a0, s0)), Some((a1, s1))) => a1 < (a0 + NEED_GAIN).max(NEED_MIN) || s1 < s0 * 0.9,
+                (Some((a0, s0)), Some((a1, s1))) => {
+                    let why = if a1 < NEED_MIN { 0 } else if a1 < a0 + NEED_GAIN { 1 } else { 2 };
+                    if a1 < (a0 + NEED_GAIN).max(NEED_MIN) || s1 < s0 * 0.9 {
+                        REJECTIONS[why].fetch_add(1, Ordering::Relaxed);
+                        true
+                    } else {
+                        false
+                    }
+                }
                 // Not seen by both lenses: no correction there.
                 _ => true,
             }
@@ -613,14 +632,14 @@ fn guard(knots: &mut [Flow], s: &Strip, ga: &Gray, gb: &Gray, slope: f32, zero: 
     if rejected == 0 {
         return 0;
     }
-    // The rejected knot is removed, its neighbors keep half (one knot away) and full (two away)
-    // of their displacement.
+    // A rejected knot is removed and its neighbors keep half (one knot away) and full (two away)
+    // of their validated displacement: less of a correction that helps is still no harm, so
+    // they are not judged again.
     let wrap = |x: i32| x.rem_euclid(len as i32) as usize;
     let att: Vec<f32> = (0..len as i32)
         .map(|i| (-2..=2).filter(|&k| verdict[wrap(i + k)]).map(|k| ease(k.abs() as f32 / 2.0)).fold(1.0, f32::min))
         .collect();
-    for ((k, a), &v) in knots.iter_mut().zip(att).zip(&verdict) {
-        let a = if zero && v { 0.0 } else { a };
+    for (k, a) in knots.iter_mut().zip(att) {
         k.x *= a;
         k.y *= a;
     }
@@ -641,31 +660,25 @@ pub fn estimate(src: &Decoded, geo: &Geometry, layout: &Layout, cancel: &AtomicB
         reason: Some(reason.into()),
         coverage: 0.0,
         seconds: t.elapsed().as_secs_f32(),
+        disagreement: None,
+        proposed: 0.0,
     };
     if !layout.caps.flow {
         return Ok((None, fallback("not available for this camera layout", t)));
     }
     let frame = geo.seam_frame();
     let strip = make_strip(src, geo, layout, &frame, cancel).ok_or_else(cancelled)?;
+    REJECTIONS.iter().for_each(|r| r.store(0, Ordering::Relaxed));
     let (mut knots, accepted) = estimate_knots(&strip, cancel).ok_or_else(cancelled)?;
     if accepted < 8 {
         return Ok((None, fallback("too little detail along the seam", t)));
     }
-    // Validate on the high-passed strips (brightness with the local average removed) and recheck
-    // after attenuation.
+    // Validate on the high-passed strips (brightness with the local average removed): every
+    // knot once, on its own displacement.
     let slope = geo.blend_slope();
     let (ha, hb) = (strip.a.high(), strip.b.high());
     let had = knots.iter().filter(|k| k.x.hypot(k.y) >= 0.18).count();
-    // Up to five rounds of attenuation and rechecking; what is still doubtful is then dropped.
-    for round in 0..6 {
-        if cancel.load(Ordering::Relaxed) {
-            return Err(cancelled());
-        }
-        let r = guard(&mut knots, &strip, &ha, &hb, slope, round == 5);
-        if r == 0 {
-            break;
-        }
-    }
+    guard(&mut knots, &strip, &ha, &hb, slope);
     let moved = knots.iter().filter(|k| k.x.hypot(k.y) >= 0.18).count();
     let coverage = moved as f32 / knots.len() as f32;
     if moved == 0 {
@@ -684,7 +697,43 @@ pub fn estimate(src: &Decoded, geo: &Geometry, layout: &Layout, cancel: &AtomicB
         })
         .collect();
     let field = Field { frame, back: render::transpose(&frame), d };
-    Ok((Some(field), Report { requested: Alignment::Flow, result: "flow", algorithm: ALGORITHM, reason: None, coverage, seconds: t.elapsed().as_secs_f32() }))
+    // What the correction changes where the lenses are blended, on a coarse grid of output pixels.
+    let before = disagreement(src, geo, layout, None);
+    let after = disagreement(src, geo, layout, Some(&field));
+    Ok((Some(field), Report { requested: Alignment::Flow, result: "flow", algorithm: ALGORITHM, reason: None, coverage, seconds: t.elapsed().as_secs_f32(), disagreement: Some((before, after)), proposed: had as f32 / knots.len() as f32 }))
+}
+
+/// Mean absolute difference of the two lenses' colors (0…255 levels) over output pixels where
+/// both lenses contribute to the blend, sampled every eighth pixel.
+pub fn disagreement(src: &Decoded, geo: &Geometry, layout: &Layout, field: Option<&Field>) -> f32 {
+    let w = layout.out_w / 8;
+    let (sx, sy) = (src.w as f32 / layout.sensor.0 as f32, src.h as f32 / layout.sensor.1 as f32);
+    let mut sum = 0.0f64;
+    let mut n = 0u64;
+    for y in 0..w / 2 {
+        for x in 0..w {
+            let ray = crate::x5::pixel_ray((x * 8) as f32 + 4.0, (y * 8) as f32 + 4.0, layout.out_w);
+            let mut lenses = crate::x5::sample_lenses(geo, layout, ray);
+            if let Some(f) = field {
+                f.adjust(geo, layout, ray, &mut lenses);
+            }
+            if lenses[0].0 <= 0.05 || lenses[1].0 <= 0.05 {
+                continue;
+            }
+            let sample = |lens: usize| -> Option<[f32; 3]> {
+                let (x, y) = ((lenses[lens].1[0] + 0.5) * sx - 0.5, (lenses[lens].1[1] + 0.5) * sy - 0.5);
+                match &src.pixels {
+                    Pixels::Rgb16(v) => bilinear(v, src.w, src.h, x, y).map(|c| c.map(|v| v / 257.0)),
+                    Pixels::Rgb8(v) => bilinear(v, src.w, src.h, x, y),
+                }
+            };
+            if let (Some(a), Some(b)) = (sample(0), sample(1)) {
+                sum += (0..3).map(|c| (a[c] - b[c]).abs()).sum::<f32>() as f64 / 3.0;
+                n += 1;
+            }
+        }
+    }
+    (sum / n.max(1) as f64) as f32
 }
 
 #[cfg(test)]
@@ -817,7 +866,7 @@ mod tests {
     fn run_guard(s: &Strip, warp: Flow) -> (usize, Vec<Flow>) {
         let (ha, hb) = (s.a.high(), s.b.high());
         let mut k = vec![warp; 32];
-        let n = guard(&mut k, s, &ha, &hb, 18.0, false);
+        let n = guard(&mut k, s, &ha, &hb, 18.0);
         (n, k)
     }
 
@@ -857,10 +906,12 @@ mod tests {
             assert!(n >= 24, "warp {warp}: {n} of 32 rejected");
             assert!(k.iter().all(|f| f.x.abs() < warp.abs()));
         }
-        // Twice the true shift leaves the lenses as far apart as without a warp.
+        // Twice the true shift leaves the lenses as far apart as without a warp: no gain, so at
+        // least three quarters are rejected and little of it remains on average.
         let (n, k) = run_guard(&shifted(3.0, 3.0, 0.0), Flow { x: 6.0, y: 0.0, q: 1.0 });
         assert!(n >= 24, "{n} of 32 rejected");
-        assert!(k.iter().all(|f| f.x.abs() < 6.0));
+        let kept = k.iter().map(|f| f.x.abs()).sum::<f32>() / k.len() as f32;
+        assert!(kept < 2.0, "average remaining displacement {kept}");
     }
 
     #[test]

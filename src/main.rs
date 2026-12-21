@@ -139,6 +139,7 @@ fn develop_cli(args: &[std::ffi::OsString]) -> i32 {
                 "engine": d.info.engine, "profile": d.info.profile, "profile_id": d.info.profile_id, "stitch": d.info.stitch, "camera": d.info.camera, "leveled": d.info.leveled,
                 "balanced": d.info.balanced, "balanced_table": table.map(|(t, _)| t.id()), "balanced_revision": table.map(|(t, _)| t.revision()), "balanced_amount": table.map(|(_, a)| a).unwrap_or(0.0),
                 "alignment": d.info.alignment.requested.id(), "alignment_result": d.info.alignment.result, "alignment_algorithm": seam::ALGORITHM,
+                "alignment_proposed": d.info.alignment.proposed, "alignment_disagreement": d.info.alignment.disagreement.map(|(a, b)| [a, b]),
                 "alignment_reason": d.info.alignment.reason, "alignment_coverage": d.info.alignment.coverage, "alignment_seconds": d.info.alignment.seconds,
                 "embedded_profile": d.embedded.as_ref().err().map(|e| e.as_str()).unwrap_or("usable"), "software": d.info.software(),
                 "seconds": d.info.timings.iter().map(|(k, v)| (k.to_string(), *v)).collect::<std::collections::BTreeMap<_, _>>(),
@@ -199,10 +200,131 @@ fn engine_cli(args: &[std::ffi::OsString]) -> i32 {
     if res.is_ok() { 0 } else { 1 }
 }
 
+/// `--stitch <photo.insp> <out.jpg> [--alignment standard|flow] [--width N]`: stitch one of the
+/// camera's 360° photos without the window (for testing and unattended use), checked the same way
+/// as when it is dropped into the window; no RAW engine is involved. Writes `<out.jpg>.json` with
+/// the timings, the alignment result or the error. `--stitch <photo.insp | folder> <report.json>
+/// --check` only checks the photo, or every photo in the folder, and writes the results.
+fn stitch_cli(args: &[std::ffi::OsString]) -> i32 {
+    use std::sync::atomic::AtomicBool;
+    const USAGE: &str = "usage: pano360 --stitch <photo.insp> <out.jpg> [--alignment standard|flow] [--width N] | --stitch <photo.insp | folder> <report.json> --check";
+    let (mut path, mut out, mut width) = (None, None, None::<usize>);
+    let mut check = false;
+    let mut alignment = seam::Alignment::Standard;
+    let mut it = args.iter();
+    while let Some(a) = it.next() {
+        match a.to_str() {
+            Some("--check") => check = true,
+            Some("--alignment") => match it.next().and_then(|v| v.to_str()).and_then(seam::Alignment::parse) {
+                Some(v) => alignment = v,
+                None => {
+                    eprintln!("--alignment must be standard or flow");
+                    return 2;
+                }
+            },
+            Some("--width") => match it.next().and_then(|v| v.to_str()).and_then(|v| v.parse::<usize>().ok()).filter(|w| *w >= 512) {
+                Some(w) => width = Some(w),
+                None => {
+                    eprintln!("--width must be a width of at least 512 pixels");
+                    return 2;
+                }
+            },
+            Some(v) if v.starts_with("--") => {
+                eprintln!("{USAGE}");
+                return 2;
+            }
+            _ if path.is_none() => path = Some(PathBuf::from(a)),
+            _ if out.is_none() => out = Some(PathBuf::from(a)),
+            _ => {
+                eprintln!("{USAGE}");
+                return 2;
+            }
+        }
+    }
+    let (Some(path), Some(out)) = (path, out) else {
+        eprintln!("{USAGE}");
+        return 2;
+    };
+    let name = |p: &std::path::Path| p.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+    let inspect = |p: &std::path::Path| -> serde_json::Value {
+        let bytes = match std::fs::read(p) {
+            Ok(b) => b,
+            Err(e) => return serde_json::json!({ "file": name(p), "ok": false, "error": format!("Could not read the photo: {e}") }),
+        };
+        match x5::Insp::parse(&bytes) {
+            Ok(i) => serde_json::json!({
+                "file": name(p), "ok": true, "bytes": bytes.len(), "camera": i.model, "layout": i.layout.key,
+                "width": i.layout.sensor.0, "height": i.layout.sensor.1, "icc_segments": i.icc.len(),
+                "taken": i.info.taken, "gps": i.info.gps.map(|(a, b)| [a, b]),
+            }),
+            Err(e) => serde_json::json!({ "file": name(p), "ok": false, "bytes": bytes.len(), "error": e }),
+        }
+    };
+    if check {
+        let files: Vec<PathBuf> = if path.is_dir() {
+            let mut v: Vec<PathBuf> = std::fs::read_dir(&path).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.is_file() && x5::is_insp(p)).collect()).unwrap_or_default();
+            v.sort_by_key(|p| name(p).to_lowercase());
+            v
+        } else {
+            vec![path.clone()]
+        };
+        let results: Vec<serde_json::Value> = files.iter().map(|p| inspect(p)).collect();
+        let refused: Vec<&serde_json::Value> = results.iter().filter(|r| r["ok"] == false).collect();
+        let mut reasons: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+        for r in &refused {
+            *reasons.entry(r["error"].as_str().unwrap_or("").to_string()).or_default() += 1;
+        }
+        let report = serde_json::json!({ "folder": path, "checked": results.len(), "accepted": results.len() - refused.len(), "refused": reasons, "files": results });
+        let _ = std::fs::write(&out, serde_json::to_string_pretty(&report).unwrap_or_default());
+        println!("{} of {} photos accepted", results.len() - refused.len(), results.len());
+        return if refused.is_empty() { 0 } else { 1 };
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let cancel = Arc::new(AtomicBool::new(false));
+    rawjob::spawn_insp(path, rawjob::Options { width, alignment, ..Default::default() }, cancel, tx, || {});
+    let mut last = String::new();
+    let res = loop {
+        match rx.recv() {
+            Ok(rawjob::Msg::Stage(s, _)) if s != last && !s.contains(" s") => {
+                println!("{s}");
+                last = s;
+            }
+            Ok(rawjob::Msg::Done(r)) => break r,
+            Ok(_) => {}
+            Err(_) => break Err("The job stopped unexpectedly.".to_string()),
+        }
+    };
+    let report = match &res {
+        Ok(d) => {
+            let written = std::fs::write(&out, &d.jpeg).map_err(|e| e.to_string());
+            serde_json::json!({
+                "ok": written.is_ok(), "error": written.err(), "output": out, "width": d.w, "height": d.h,
+                "source_kind": d.info.source_kind.name(), "stitch": d.info.stitch, "camera": d.info.camera, "leveled": d.info.leveled,
+                "alignment": d.info.alignment.requested.id(), "alignment_result": d.info.alignment.result, "alignment_algorithm": seam::ALGORITHM,
+                "alignment_proposed": d.info.alignment.proposed, "alignment_disagreement": d.info.alignment.disagreement.map(|(a, b)| [a, b]),
+                "alignment_reason": d.info.alignment.reason, "alignment_coverage": d.info.alignment.coverage, "alignment_seconds": d.info.alignment.seconds,
+                "alignment_disagreement": d.info.alignment.disagreement.map(|(a, b)| [a, b]), "alignment_proposed": d.info.alignment.proposed,
+                "alignment_rejections": seam::REJECTIONS.iter().map(|r| r.load(std::sync::atomic::Ordering::Relaxed)).collect::<Vec<_>>(),
+                "software": d.info.software(), "exif": { "make": d.exif.make, "model": d.exif.model, "taken": d.exif.info.taken, "gps": d.exif.info.gps.map(|(a, b)| [a, b]) },
+                "seconds": d.info.timings.iter().map(|(k, v)| (k.to_string(), *v)).collect::<std::collections::BTreeMap<_, _>>(),
+            })
+        }
+        Err(e) => serde_json::json!({ "ok": false, "error": e }),
+    };
+    println!("{report}");
+    let mut rp = out.clone().into_os_string();
+    rp.push(".json");
+    let _ = std::fs::write(PathBuf::from(rp), serde_json::to_string_pretty(&report).unwrap_or_default());
+    if report["ok"] == true { 0 } else { 1 }
+}
+
 fn main() -> eframe::Result {
     let all: Vec<std::ffi::OsString> = std::env::args_os().skip(1).collect();
     if all.first().map(|a| a == "--develop").unwrap_or(false) {
         std::process::exit(develop_cli(&all[1..]));
+    }
+    if all.first().map(|a| a == "--stitch").unwrap_or(false) {
+        std::process::exit(stitch_cli(&all[1..]));
     }
     if all.first().map(|a| a == "--raw-engine").unwrap_or(false) {
         std::process::exit(engine_cli(&all[1..]));

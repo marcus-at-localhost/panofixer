@@ -76,6 +76,36 @@ impl App {
         }
     }
 
+    /// Open one of the camera's own 360° photos (INSP): checked here, then decoded and stitched
+    /// on the background worker without a RAW engine. The photo is never changed.
+    pub(super) fn open_insp(&mut self, ctx: &egui::Context, path: PathBuf) {
+        let checked = std::fs::read(&path).map_err(|e| format!("Could not read the photo: {e}")).and_then(|b| x5::Insp::parse(&b).map(|_| ()));
+        if let Err(e) = checked {
+            self.load_error = Some(format!("{}: {e}", file_name(&path)));
+            self.toast(ctx, format!("{} {e}", ic::WARNING_CIRCLE), true);
+            return;
+        }
+        if let Some(dir) = path.parent() {
+            self.settings.last_dir = Some(dir.to_path_buf());
+            self.list = list_jpegs(dir);
+        }
+        let (tx, rx) = channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let c = ctx.clone();
+        let alignment = if self.settings.seam_flow { seam::Alignment::Flow } else { seam::Alignment::Standard };
+        let opts = rawjob::Options { stitch: self.settings.x5_stitch, width: None, preview: false, balanced: None, alignment };
+        rawjob::spawn_insp(path.clone(), opts, cancel.clone(), tx, move || c.request_repaint());
+        self.load_error = None;
+        self.develop = Some(DevelopJob {
+            path,
+            rx,
+            cancel,
+            stage: "Reading the photo…".into(),
+            fraction: None,
+            started: ctx.input(|i| i.time),
+        });
+    }
+
     fn start_develop(&mut self, ctx: &egui::Context, path: PathBuf, engine: Engine) {
         if let Some(dir) = path.parent() {
             self.settings.last_dir = Some(dir.to_path_buf());
@@ -116,10 +146,12 @@ impl App {
                 rawjob::Msg::Done(res) => {
                     let job = self.develop.take().expect("job present");
                     let secs = ctx.input(|i| i.time) - job.started;
+                    let photo = x5::is_insp(&job.path);
                     match res.and_then(|d| doc_from_developed(job.path.clone(), d)) {
                         Ok(doc) => {
                             self.show_developed(doc);
-                            self.toast(ctx, format!("{} Developed {} in {secs:.0} s", ic::CHECK_CIRCLE, file_name(&job.path)), false);
+                            let verb = if photo { "Stitched" } else { "Developed" };
+                            self.toast(ctx, format!("{} {verb} {} in {secs:.0} s", ic::CHECK_CIRCLE, file_name(&job.path)), false);
                         }
                         Err(e) => {
                             // Don't leave the quick preview around as if it were a result.
@@ -128,7 +160,7 @@ impl App {
                                 self.doc_serial += 1;
                             }
                             if e == "Cancelled." {
-                                self.toast(ctx, format!("{} Development cancelled – nothing was saved", ic::X_CIRCLE), false);
+                                self.toast(ctx, format!("{} Cancelled – nothing was saved", ic::X_CIRCLE), false);
                             } else {
                                 self.load_error = Some(format!("{}: {e}", file_name(&job.path)));
                                 self.toast(ctx, format!("{} {e}", ic::WARNING_CIRCLE), true);
@@ -185,10 +217,10 @@ impl App {
                     ui.set_width(size.x - 32.0);
                     ui.horizontal(|ui| {
                         ui.label(RichText::new(ic::APERTURE).size(18.0).color(ACCENT));
-                        ui.label(RichText::new(format!("Developing {name}")).size(13.5).strong().color(TEXT));
+                        ui.label(RichText::new(format!("{} {}", ic::APERTURE, if x5::is_insp(&job.path) { format!("Stitching {name}") } else { format!("Developing {name}") })).size(13.5).strong().color(TEXT));
                         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                             let b = egui::Button::new(RichText::new(if cancelling { "Cancelling…" } else { "Cancel" }).size(12.5));
-                            if ui.add_enabled(!cancelling, b).on_hover_text("Stop and discard the development (the DNG is not changed)").clicked() {
+                            if ui.add_enabled(!cancelling, b).on_hover_text("Stop and discard the work (the original file is not changed)").clicked() {
                                 cancel = true;
                             }
                         });
@@ -622,7 +654,12 @@ impl App {
         if !raw.full {
             ui.label(RichText::new(format!("{} Quick preview – developing…", ic::HOURGLASS)).size(12.5).color(WARN));
         }
-        theme::hint(ui, &format!("{} Developed from the DNG with {} · {}", ic::APERTURE, i.engine, i.profile));
+        let photo = i.source_kind == x5::Format::Insp;
+        if photo {
+            theme::hint(ui, &format!("{} One of the camera's 360° photos (INSP), stitched into a panorama", ic::APERTURE));
+        } else {
+            theme::hint(ui, &format!("{} Developed from the DNG with {} · {}", ic::APERTURE, i.engine, i.profile));
+        }
         if let Some(b) = balanced {
             theme::hint(ui, &format!("{} Color rendering: Balanced ({b})", ic::SWATCHES));
         }
@@ -637,7 +674,8 @@ impl App {
             ui.label(RichText::new(format!("{} {why}: the horizon may tilt – use Recenter & level.", ic::WARNING)).size(12.5).color(WARN));
         }
         if raw.full {
-            theme::hint(ui, "Not saved yet. \"Save as JPEG…\" writes a new file; the DNG is never changed.");
+            let original = if photo { "photo" } else { "DNG" };
+            theme::hint(ui, &format!("Not saved yet. \"Save as JPEG…\" writes a new file; the {original} is never changed."));
         }
     }
 }
@@ -1083,6 +1121,11 @@ impl App {
     pub(super) fn raw_card(&mut self, ui: &mut Ui) {
         let Some(doc) = &self.doc else { return };
         let Some(raw) = &doc.raw else { return };
+        // RAW profiles and Balanced belong to developed DNGs; a photo stitched from an INSP
+        // has neither.
+        if raw.info.source_kind != x5::Format::Dng {
+            return;
+        }
         let active = raw.profile();
         let full = raw.full;
         let table = raw.balanced_table();
