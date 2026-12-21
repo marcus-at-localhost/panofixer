@@ -602,6 +602,8 @@ impl App {
                 theme::hint(ui, "RawTherapee is GPL-3.0 software by the RawTherapee project, not part of Pano360.");
                 ui.hyperlink_to(RichText::new("Source").size(12.0), &m.source);
             });
+            crate::widgets::heading(ui, "AI models for Retouch");
+            self.model_settings(ui);
             ui.add_space(4.0);
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if theme::primary(ui, true, "Close", 90.0).clicked() {

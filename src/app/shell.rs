@@ -144,11 +144,24 @@ impl App {
         }
     }
 
+    /// Icon buttons in the header of a panel.
+    fn panel_actions(&mut self, ui: &mut Ui, panel: PanelId) {
+        match panel {
+            PanelId::Retouch => {
+                let blocked = self.rt.strokes.is_empty().then_some("No marks yet");
+                if w::icon_button(ui, ic::TRASH, "Clear marks (Delete)", false, blocked).clicked() {
+                    self.rt.clear_pending_marks();
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub(super) fn panel_host(&mut self, ui: &mut Ui) {
         let panel = self.settings.panel;
         self.hud.panel = Some(panel);
         egui::Frame::new().inner_margin(Margin { left: theme::MARGIN as i8, right: theme::MARGIN as i8, top: 10, bottom: 0 }).show(ui, |ui| {
-            w::header(ui, panel.title(), |_| {});
+            w::header(ui, panel.title(), |ui| self.panel_actions(ui, panel));
         });
         // Each panel keeps its own scroll position.
         let mut area = egui::ScrollArea::vertical().id_salt(panel.title()).auto_shrink([false, false]);
@@ -165,7 +178,7 @@ impl App {
                         self.color_card(ui);
                     }
                     PanelId::Level => self.recenter_card(ui),
-                    PanelId::Retouch => self.retouch_card(ui),
+                    PanelId::Retouch => self.retouch_panel(ui),
                     PanelId::Metadata => {
                         self.metadata_card(ui);
                         self.start_view_card(ui);

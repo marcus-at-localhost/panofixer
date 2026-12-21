@@ -1425,8 +1425,9 @@ impl App {
             )
         });
         let [o, s, f, g, r, next, prev, z, y, e, f11, k1, k2, k3, k4, esc, del] = keys;
-        // Delete (or Backspace) drops all pending retouch marks at once.
-        if del && !cmd {
+        // Delete (or Backspace) drops all pending retouch marks at once. Only while their panel is open:
+        // elsewhere the marks are easy to forget.
+        if del && !cmd && self.settings.show_panel && self.settings.panel == PanelId::Retouch {
             self.rt.clear_pending_marks();
         }
         if esc && self.rt.tool != retouch_ui::Tool::Look {
@@ -3302,6 +3303,36 @@ impl App {
                     self.mark_nadir();
                     let c = self.frame_rect(self.viewer_rect).center();
                     a.pointer_move(c + Vec2::new(260.0, 120.0));
+                }
+                // Any panel by name (PANO360_SCREENSHOT_SCENE=Color), or an open menu or window.
+                if ready && a.phase == 0 && a.frame >= 10 {
+                    if let Some(p) = PanelId::ALL.iter().find(|p| format!("{p:?}") == scene) {
+                        a.phase = 1;
+                        self.open_panel(*p);
+                    }
+                    match (scene.as_str(), self.hud.save_rect) {
+                        ("save", Some(r)) => {
+                            a.phase = 2;
+                            a.mark = a.frame as f32;
+                            a.pointer_move(r.right_center() - Vec2::new(12.0, 0.0));
+                        }
+                        ("settings", _) => {
+                            a.phase = 1;
+                            self.settings_open = true;
+                        }
+                        ("export", _) => {
+                            a.phase = 1;
+                            self.open_export_dialog();
+                        }
+                        _ => {}
+                    }
+                } else if a.phase == 2 {
+                    let p = self.hud.save_rect.unwrap_or(Rect::ZERO).right_center() - Vec2::new(12.0, 0.0);
+                    match a.frame - a.mark as u32 {
+                        2 => a.pointer_button(p, true),
+                        3 => a.pointer_button(p, false),
+                        _ => {}
+                    }
                 }
                 if !a.shot_requested && ((ready && a.frame >= 120) || a.frame >= limit) {
                     a.request_screenshot(ctx, path);

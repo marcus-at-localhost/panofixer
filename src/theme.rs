@@ -37,6 +37,8 @@ pub const FOCUS: Color32 = Color32::from_rgb(0x6E, 0xA3, 0xFF);
 pub const OK: Color32 = Color32::from_rgb(0x5F, 0xBF, 0x8A);
 pub const WARN: Color32 = Color32::from_rgb(0xE3, 0xA8, 0x3C);
 pub const BAD: Color32 = Color32::from_rgb(0xF0, 0x70, 0x6A);
+/// Overlay on areas marked for removal.
+pub const MARK: Color32 = Color32::from_rgba_premultiplied(120, 30, 30, 120);
 
 // Names used by the cards that are not converted yet.
 pub const BG: Color32 = CANVAS;

@@ -62,6 +62,16 @@ fn focus_ring(ui: &Ui, resp: &Response) {
     }
 }
 
+/// The rest of the line, laid out from right to left and reaching `out` points past the edge, so that
+/// text or icons line up with the content instead of their hover background. The panel does not grow.
+fn right_side(ui: &mut Ui, out: f32, add: impl FnOnce(&mut Ui)) {
+    let space = ui.available_rect_before_wrap();
+    let wide = Rect::from_min_max(space.min, space.max + Vec2::new(out, 0.0));
+    let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(wide).layout(Layout::right_to_left(Align::Center)));
+    add(&mut inner);
+    ui.allocate_rect(inner.min_rect().intersect(space), Sense::hover());
+}
+
 /// Space that reacts to clicks. The caller paints it, so a disabled control is not faded twice.
 fn pressable(ui: &mut Ui, size: Vec2, blocked: Option<&str>) -> Response {
     ui.add_enabled_ui(blocked.is_none(), |ui| ui.allocate_response(size, Sense::click())).inner
@@ -139,14 +149,13 @@ impl<'a> SliderRow<'a> {
                 let text = egui::Label::new(RichText::new(self.label).font(theme::body()).color(label_color)).sense(Sense::click());
                 let r = explain(ui.add_enabled(enabled, text), self.tip, self.blocked);
                 reset |= r.double_clicked();
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                // Line the number up with the end of the track.
+                right_side(ui, 4.0, |ui| {
                     let w = &mut ui.visuals_mut().widgets;
                     w.inactive.weak_bg_fill = Color32::TRANSPARENT;
                     w.inactive.fg_stroke.color = value_color;
                     ui.spacing_mut().button_padding = Vec2::new(4.0, 2.0);
                     ui.spacing_mut().interact_size = Vec2::new(28.0, 22.0);
-                    // Line the number up with the end of the track.
-                    ui.add_space(-4.0);
                     let (unit, decimals) = (self.unit, self.decimals);
                     let field = egui::DragValue::new(v)
                         .range(self.range.clone())
@@ -351,7 +360,9 @@ pub fn button(ui: &mut Ui, kind: Kind, text: &str, width: f32, tip: &str, blocke
             ui.spacing_mut().button_padding.x = 8.0;
         }
         let height = if kind == Kind::Primary || width > 0.0 { 32.0 } else { 28.0 };
-        let b = egui::Button::new(RichText::new(text).font(theme::heading()).color(color)).min_size(Vec2::new(width, height));
+        let text = RichText::new(text).font(theme::heading()).color(color);
+        // The growing space on both sides centers the text.
+        let b = egui::Button::new((egui::Atom::grow(), text, egui::Atom::grow())).gap(0.0).min_size(Vec2::new(width, height));
         ui.add_enabled(blocked.is_none(), b)
     });
     focus_ring(ui, &r.inner);
@@ -537,10 +548,8 @@ pub fn header(ui: &mut Ui, title: &str, right: impl FnOnce(&mut Ui)) {
     ui.horizontal(|ui| {
         ui.set_min_height(32.0);
         ui.label(RichText::new(title).font(theme::title()).color(TEXT));
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+        right_side(ui, 8.0, |ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            // The icons line up with the edge of the content, not their hover background.
-            ui.add_space(-8.0);
             right(ui);
         });
     });
@@ -641,12 +650,16 @@ pub fn note(ui: &mut Ui, text: &str) {
     ui.add(egui::Label::new(RichText::new(text).font(theme::small()).color(DIM)).wrap());
 }
 
+/// License text that has to be shown in full. Settings only.
+pub fn credit(ui: &mut Ui, text: &str) {
+    ui.add(egui::Label::new(RichText::new(text).font(theme::small()).color(DIM)).wrap());
+}
+
 /// Running work: what happens, a bar, and Cancel. Returns true when Cancel was clicked.
 pub fn progress(ui: &mut Ui, text: &str, fraction: Option<f32>, can_cancel: bool) -> bool {
     let mut cancel = false;
     row(ui, text, |ui| {
         if can_cancel {
-            ui.add_space(-8.0);
             cancel = button(ui, Kind::Quiet, "Cancel", 0.0, "", None).clicked();
         }
     });
@@ -672,7 +685,8 @@ mod tests {
     use egui::{accesskit, Event, Key, Modifiers, PointerButton, RawInput};
 
     /// Files whose interface uses only shared widgets and theme constants (docs/DESIGN.md, section 4).
-    const CONVERTED: &[(&str, &str)] = &[];
+    const CONVERTED: &[(&str, &str)] =
+        &[("shell.rs", include_str!("app/shell.rs")), ("retouch_ui.rs", include_str!("app/retouch_ui.rs"))];
 
     #[test]
     fn converted_files_do_not_style_by_hand() {
@@ -760,6 +774,37 @@ mod tests {
     fn size_slider(v: &mut f32) -> impl FnMut(&mut Ui) + '_ {
         |ui| {
             SliderRow::new("Size", 0.0..=100.0).default(14.0).show(ui, v);
+        }
+    }
+
+    #[test]
+    fn widgets_stay_within_their_width() {
+        let (mut rig, mut v, mut width) = (Rig::new(), 5.0, Vec::new());
+        rig.frame(vec![], &mut |ui| {
+            let max = ui.max_rect().right();
+            let mut check = |name: &str, add: &mut dyn FnMut(&mut Ui)| {
+                let r = ui.scope(|ui| add(ui)).response.rect;
+                width.push((name.to_string(), r.right(), max));
+            };
+            let cells = [1, 2, 3].map(|value| Choice { value, label: "One", icon: ic::EYE, tip: "", blocked: None });
+            check("header", &mut |ui| header(ui, "Title", |ui| {
+                icon_button(ui, ic::TRASH, "Clear", false, None);
+            }));
+            check("slider", &mut |ui| {
+                SliderRow::new("Size", 0.0..=10.0).show(ui, &mut v);
+            });
+            check("segmented", &mut |ui| {
+                segmented(ui, 1, &cells);
+            });
+            check("tiles", &mut |ui| {
+                tiles(ui, Some(1), &cells);
+            });
+            check("progress", &mut |ui| {
+                progress(ui, "Working", None, true);
+            });
+        });
+        for (name, w, max) in width {
+            assert!(w <= max + 0.1, "{name} reaches {w}, the panel ends at {max}");
         }
     }
 
