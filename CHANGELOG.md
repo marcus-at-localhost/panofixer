@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.5.0] - 2026-12-21
+
 ### Added
 
 - **Insta360 ONE X2 and X5 RAW (DNG) photos**: drop an original `.dng` and Pano360 develops it with RawTherapee's Natural look, stitches both lenses into a full panorama (ONE X2 6080 × 3040, X5 11904 × 5952, X5 leveled automatically) and opens it in the editor. A quick preview shows within a second, the full image after about 5 seconds (ONE X2) or 15–25 seconds (X5), with progress and Cancel. **Save as JPEG…** writes `<name>-Natural.jpg` (quality 95, 360° tags, date and GPS); the DNG is never changed.
