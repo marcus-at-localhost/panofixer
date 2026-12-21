@@ -59,6 +59,36 @@ while Texture produced more natural grass blades. Tiled LaMa took 33 s for 101 a
 these runs, which overlapped a release compilation. The enhanced packaged executable passed all
 17 desktop checks.
 
+### Retouch release handoff
+
+Benchmarking is paused. The last same-mask comparison on the 074 person-and-shadow photo used the
+same 2,296 px crop for tiled LaMa and a single 1,024 px LaMa pass. At full zoom, the tiled repair
+preserved more pavement grain. Patch generation and reprojection took about 38 s tiled and 84 s at
+1,024 px in the bundled Rust runtime, excluding model load. The 1,024 px model ran in about 16 s
+with an alternate runtime outside the app, plus about 1.5 s for patch generation and reprojection
+outside inference. Keep tiled LaMa as the optional AI path and Texture as the initial default for
+this release. The smaller model is a download-size option if its release checks pass. Earlier
+comparisons found it could smear detail or introduce artifacts on busy backgrounds.
+
+- [ ] After the concurrent build finishes, review the final Retouch diff or new commits on `main`.
+  The pending changes at the pause added a 30 MB AI option, per-model download handling, same-mask
+  results, and detail handling for the smaller model in `src/aimodel.rs`, `src/app.rs`,
+  `src/app/retouch_ui.rs`, and `src/retouch.rs`. Leave the sky-color worktree alone.
+- [ ] Check the normal workflow. Paint a multi-part selection, erase overshoot, and click Remove.
+  Compare Texture and each AI method offered by the app on that same mask and source. Verify
+  Before, Undo, and save. Check that selecting an AI method with no model installed leaves the
+  marks intact, and that canceling the download still allows a Texture repair. Use a short
+  functional check with installed models where available and record any paths left unverified.
+- [ ] Confirm the chosen UI stays concise and the Remove action is visible. Update `README.md`
+  and Unreleased in `CHANGELOG.md` to match what ships. If tuning values changed, update
+  `docs/MECHANICS.md` and `mechanics.json` together.
+- [ ] Run `cargo test --locked` and `cargo build --release --locked` from `app/` on `main`.
+  Copy the release executable to `dist/pano360.exe`, run its desktop `--self-test` and confirm
+  every step passes. Capture and inspect the standard and Retouch screenshots. Refresh
+  `docs/pano360.png` and the Retouch screenshot if the UI changed.
+- [ ] Record results and any remaining issues here, then commit the verified release candidate.
+  Tagging and publication require separate authorization.
+
 The architecture review found two distinct image-quality gaps. Flow can improve overlap agreement
 while bending visible edges. RAW tone and color are applied to the dual-fisheye frame before the
 stitcher produces an 8-bit panorama, so the editor can adjust the rendered tones but cannot recover
