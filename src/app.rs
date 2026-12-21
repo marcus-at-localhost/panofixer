@@ -45,6 +45,10 @@ struct Settings {
     x5_stitch: x5::StitchChoice,
     /// Improve seams with optical flow (experimental) for the next DNG or INSP opened.
     seam_flow: bool,
+    /// Retouch: remove each brush stroke right after it is painted.
+    retouch_auto: bool,
+    /// Retouch: remove with the optional AI model (when installed) instead of texture.
+    retouch_ai: bool,
 }
 
 impl Default for Settings {
@@ -63,6 +67,8 @@ impl Default for Settings {
             export_dir: None,
             x5_stitch: x5::StitchChoice::Classic,
             seam_flow: false,
+            retouch_auto: true,
+            retouch_ai: false,
         }
     }
 }
@@ -3710,6 +3716,8 @@ impl App {
                     f.retouch = true;
                     self.look_down(ctx.input(|i| i.time));
                     self.rt.tool = retouch_ui::Tool::Mark;
+                    // Keep the marks on screen: show the "Remove marked area" button instead.
+                    self.settings.retouch_auto = false;
                     self.rt.nadir_deg = 14.0;
                     self.mark_nadir();
                     let c = self.frame_rect(self.viewer_rect).center();

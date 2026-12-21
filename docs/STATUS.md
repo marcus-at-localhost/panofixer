@@ -3,6 +3,8 @@
 _Last updated: 2026-12-21, after reviewing the Retouch tool (tripod/nadir removal). Update this file after
 every completed task._
 
+**Retouch AI (unreleased):** marks are removed on release; optional MI-GAN AI method (30 MB, on demand, pure-Rust inference, about 1 s). On the person's sand and leaf nadir samples texture looked cleaner than AI; AI is softer on large areas. Texture fill now caps the work picture at 3072 px with a margin-based context, which fixed the blurry long-shadow result.
+
 **Retouch (unreleased):** Mark / Mark the nadir + Remove marked area (patch-based content-aware fill,
 no AI) and a Clone brush. Checked by the self-test on the demo and on one real 11968 × 5984 photo
 (20° nadir disk filled in about 3 s; plausible texture with some repetition). Not yet checked on the

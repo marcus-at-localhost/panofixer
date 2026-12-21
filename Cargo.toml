@@ -27,6 +27,8 @@ ureq = { version = "2.12", default-features = false, features = ["json", "native
 zip = { version = "2", default-features = false, features = ["deflate"] }
 # Lossless compression of the one previous RAW development kept for comparing profiles.
 flate2 = "1"
+# Optional Retouch AI fill: pure-Rust ONNX inference (the model is downloaded on demand).
+tract-onnx = "0.23"
 
 [target.'cfg(windows)'.dependencies]
 # Ends a running RawTherapee if Pano360 exits unexpectedly (Job Object, kill on close).

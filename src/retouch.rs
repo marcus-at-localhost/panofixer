@@ -20,14 +20,17 @@ use std::sync::Arc;
 /// Patch side of the content-aware fill: 7 × 7 pixels.
 pub const PATCH_RADIUS: i32 = 3;
 /// Longest side of the flat work picture for Fill and Clone.
-pub const FILL_MAX_PX: usize = 2048;
+pub const FILL_MAX_PX: usize = 3072;
 pub const CLONE_MAX_PX: usize = 3072;
 /// Largest marked area (angular radius from its center) one fix can handle.
 pub const MAX_AREA_DEG: f32 = 65.0;
-/// Context around the marks the fill may copy from: work picture half angle =
-/// marked radius × CONTEXT_FACTOR + CONTEXT_EXTRA_DEG (at most CONTEXT_MAX_DEG).
-pub const CONTEXT_FACTOR: f32 = 1.7;
-pub const CONTEXT_EXTRA_DEG: f32 = 3.0;
+/// Context around the marks the fill may copy from: work picture half angle = marked radius +
+/// marked radius × CONTEXT_FACTOR, clamped to CONTEXT_MIN_DEG..CONTEXT_EXTRA_MAX_DEG (at most
+/// CONTEXT_MAX_DEG in total). A fixed-size margin keeps large or long marks (a shadow) at full
+/// detail instead of spreading the work picture over a huge, stretched view.
+pub const CONTEXT_FACTOR: f32 = 0.5;
+pub const CONTEXT_MIN_DEG: f32 = 4.0;
+pub const CONTEXT_EXTRA_MAX_DEG: f32 = 15.0;
 pub const CONTEXT_MAX_DEG: f32 = 72.0;
 /// The fill grows the marked area by this share of the work picture (at least 2 px) so the
 /// object's edge is replaced too, and blends over a soft edge of the same width.
@@ -37,6 +40,8 @@ pub const FEATHER_SHARE: f32 = 1.0 / 250.0;
 /// sources mixed); the last pass at full size uses the sharper value.
 pub const VOTE_SHARP: f32 = 0.25;
 pub const VOTE_SHARP_FINAL: f32 = 0.1;
+/// AI fill: the model sees the hole's bounding box × this factor (context), scaled to 512 × 512.
+pub const AI_CONTEXT: f32 = 2.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Stamp {
@@ -50,8 +55,11 @@ pub type Stroke = Vec<Stamp>;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Method {
+    /// Content-aware fill from texture around the area (built in).
     Fill,
     Clone,
+    /// AI fill (optional model), refined with texture from around the area.
+    Ai,
 }
 
 /// One finished fix: a flat picture with a soft-edged mask, placed on the sphere.
@@ -290,11 +298,11 @@ pub fn make_patch(pano: &Pano, job: &Job) -> Result<Patch, String> {
     }
     let frame = frame_for(center);
     let half = match job.method {
-        Method::Fill => (radius * CONTEXT_FACTOR + CONTEXT_EXTRA_DEG.to_radians()).min(CONTEXT_MAX_DEG.to_radians()),
+        Method::Fill | Method::Ai => (radius + (radius * CONTEXT_FACTOR).clamp(CONTEXT_MIN_DEG.to_radians(), CONTEXT_EXTRA_MAX_DEG.to_radians())).min(CONTEXT_MAX_DEG.to_radians()),
         Method::Clone => radius + 1.0f32.to_radians(),
     };
     let tan_half = half.tan();
-    let max_px = if job.method == Method::Fill { FILL_MAX_PX } else { CLONE_MAX_PX };
+    let max_px = if job.method == Method::Clone { CLONE_MAX_PX } else { FILL_MAX_PX };
     // About one panorama pixel per work pixel in the middle.
     let n = ((2.0 * tan_half * pano.px_per_rad()).ceil() as usize).clamp(64, max_px);
     let grid = Grid { frame, tan_half, n };
@@ -308,7 +316,7 @@ pub fn make_patch(pano: &Pano, job: &Job) -> Result<Patch, String> {
     let mut rgb = vec![[0.0f32; 3]; n * n];
     let mut valid = vec![true; n * n];
     match job.method {
-        Method::Fill => {
+        Method::Fill | Method::Ai => {
             rgb.par_chunks_mut(n).zip(valid.par_chunks_mut(n)).enumerate().for_each(|(y, (row, vrow))| {
                 for x in 0..n {
                     match pano.sample_rgb(grid.dir(x, y)) {
@@ -322,7 +330,11 @@ pub fn make_patch(pano: &Pano, job: &Job) -> Result<Patch, String> {
                 *h = *dv <= grow as f32;
             }
             let usable: Vec<bool> = hole.iter().zip(&valid).map(|(&h, &v)| !h && v).collect();
-            inpaint(&mut rgb, n, n, &hole, &usable)?;
+            if job.method == Method::Ai {
+                ai_fill(&mut rgb, n, &hole, &usable)?;
+            } else {
+                inpaint(&mut rgb, n, n, &hole, &usable)?;
+            }
         }
         Method::Clone => {
             let q = job.clone_rot.ok_or("Alt+click where to copy from first.")?;
@@ -352,6 +364,111 @@ pub fn make_patch(pano: &Pano, job: &Job) -> Result<Patch, String> {
     }
     let rgb8: Vec<u8> = rgb.iter().flat_map(|c| [c[0].round().clamp(0.0, 255.0) as u8, c[1].round().clamp(0.0, 255.0) as u8, c[2].round().clamp(0.0, 255.0) as u8]).collect();
     Ok(Patch { method: job.method, frame, tan_half, n, rgb: rgb8, alpha, reach: reach + 0.002 })
+}
+
+/// Square crop around the hole for the AI model: the hole's bounding box × AI_CONTEXT, inside the
+/// work picture. Returns (x0, y0, side).
+fn ai_crop(hole: &[bool], n: usize) -> Option<(usize, usize, usize)> {
+    let (mut x0, mut y0, mut x1, mut y1) = (n, n, 0, 0);
+    for y in 0..n {
+        for x in 0..n {
+            if hole[y * n + x] {
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x + 1);
+                y1 = y1.max(y + 1);
+            }
+        }
+    }
+    if x1 <= x0 {
+        return None;
+    }
+    let side = ((((x1 - x0).max(y1 - y0)) as f32 * AI_CONTEXT).ceil() as usize).clamp(64, n);
+    let cx = (x0 + x1) / 2;
+    let cy = (y0 + y1) / 2;
+    let sx = cx.saturating_sub(side / 2).min(n - side);
+    let sy = cy.saturating_sub(side / 2).min(n - side);
+    Some((sx, sy, side))
+}
+
+/// Resample a `side` × `side` region of `img` (stride `n`) to `to` × `to` (box average when shrinking,
+/// bilinear when enlarging).
+fn resample(img: &[[f32; 3]], n: usize, x0: usize, y0: usize, side: usize, to: usize) -> Vec<[f32; 3]> {
+    let k = side as f32 / to as f32;
+    let mut out = vec![[0.0f32; 3]; to * to];
+    out.par_chunks_mut(to).enumerate().for_each(|(y, row)| {
+        for (x, px) in row.iter_mut().enumerate() {
+            if k > 1.0 {
+                let (a0, a1) = ((x as f32 * k) as usize, (((x + 1) as f32 * k).ceil() as usize).min(side));
+                let (b0, b1) = ((y as f32 * k) as usize, (((y + 1) as f32 * k).ceil() as usize).min(side));
+                let mut acc = [0.0f32; 3];
+                let mut c = 0.0;
+                for yy in b0..b1.max(b0 + 1) {
+                    for xx in a0..a1.max(a0 + 1) {
+                        let p = img[(y0 + yy.min(side - 1)) * n + x0 + xx.min(side - 1)];
+                        for i in 0..3 {
+                            acc[i] += p[i];
+                        }
+                        c += 1.0;
+                    }
+                }
+                *px = [acc[0] / c, acc[1] / c, acc[2] / c];
+            } else {
+                let fx = ((x as f32 + 0.5) * k - 0.5).clamp(0.0, (side - 1) as f32);
+                let fy = ((y as f32 + 0.5) * k - 0.5).clamp(0.0, (side - 1) as f32);
+                let (xa, ya) = (fx as usize, fy as usize);
+                let (xb, yb) = ((xa + 1).min(side - 1), (ya + 1).min(side - 1));
+                let (tx, ty) = (fx - xa as f32, fy - ya as f32);
+                let g = |xx: usize, yy: usize| img[(y0 + yy) * n + x0 + xx];
+                for i in 0..3 {
+                    let t = g(xa, ya)[i] + (g(xb, ya)[i] - g(xa, ya)[i]) * tx;
+                    let b = g(xa, yb)[i] + (g(xb, yb)[i] - g(xa, yb)[i]) * tx;
+                    px[i] = t + (b - t) * ty;
+                }
+            }
+        }
+    });
+    out
+}
+
+/// AI fill: the model fills a 512 × 512 version of the area around the hole; the result is enlarged
+/// into the hole. (Texture refinement on top was tried and made results worse; see DECISIONS.)
+fn ai_fill(rgb: &mut [[f32; 3]], n: usize, hole: &[bool], usable: &[bool]) -> Result<(), String> {
+    let (x0, y0, side) = ai_crop(hole, n).ok_or("The marked area is too small.")?;
+    let m = crate::aimodel::SIZE;
+    let small = resample(rgb, n, x0, y0, side, m);
+    let k = side as f32 / m as f32;
+    // Keep a model pixel only if its whole footprint is known.
+    let mut keep = vec![true; m * m];
+    for y in 0..side {
+        for x in 0..side {
+            let i = (y0 + y) * n + x0 + x;
+            if !usable[i] {
+                let (sx, sy) = (((x as f32 / k) as usize).min(m - 1), ((y as f32 / k) as usize).min(m - 1));
+                keep[sy * m + sx] = false;
+            }
+        }
+    }
+    let small8: Vec<u8> = small.iter().flat_map(|c| [c[0].round().clamp(0.0, 255.0) as u8, c[1].round().clamp(0.0, 255.0) as u8, c[2].round().clamp(0.0, 255.0) as u8]).collect();
+    let out = crate::aimodel::inpaint(&small8, &keep)?;
+    #[cfg(test)]
+    if let Some(dir) = std::env::var_os("PANO360_RETOUCH_DEBUG") {
+        let d = std::path::Path::new(&dir);
+        let _ = image::RgbImage::from_raw(m as u32, m as u32, small8.clone()).unwrap().save(d.join("ai_in.png"));
+        let _ = image::GrayImage::from_raw(m as u32, m as u32, keep.iter().map(|&k| if k { 255 } else { 0 }).collect()).unwrap().save(d.join("ai_keep.png"));
+        let _ = image::RgbImage::from_raw(m as u32, m as u32, out.clone()).unwrap().save(d.join("ai_out.png"));
+    }
+    let outf: Vec<[f32; 3]> = out.chunks_exact(3).map(|c| [c[0] as f32, c[1] as f32, c[2] as f32]).collect();
+    let big = resample(&outf, m, 0, 0, m, side);
+    for y in 0..side {
+        for x in 0..side {
+            let i = (y0 + y) * n + x0 + x;
+            if hole[i] {
+                rgb[i] = big[y * side + x];
+            }
+        }
+    }
+    Ok(())
 }
 
 #[inline]
@@ -778,7 +895,7 @@ pub fn inpaint(img: &mut [[f32; 3]], w: usize, h: usize, hole: &[bool], usable: 
         let l = &mut levels[li];
 
         let em_iters = if li == top {
-            8
+8
         } else if li == 0 {
             4
         } else {
@@ -1072,6 +1189,74 @@ mod tests {
         println!("fill {:.2} s, total {:.2} s", t1.as_secs_f32(), t0.elapsed().as_secs_f32());
         let l = &out.levels[0];
         image::RgbImage::from_raw(l.w as u32, l.h as u32, l.rgb.clone()).unwrap().save("target/retouch-sample.jpg").unwrap();
+    }
+
+
+    /// Manual comparison on a real photo: marks given in a straight-down 110° view of 700 px
+    /// (`PANO360_RETOUCH_MARKS="x,y,r_deg;..."`), method from `PANO360_RETOUCH_METHOD` (fill/ai).
+    #[test]
+    #[ignore]
+    fn real_marks_fill() {
+        let Some(p) = std::env::var_os("PANO360_RETOUCH_SAMPLE") else { return };
+        let marks = std::env::var("PANO360_RETOUCH_MARKS").unwrap_or_default();
+        let method = if std::env::var("PANO360_RETOUCH_METHOD").as_deref() == Ok("ai") { Method::Ai } else { Method::Fill };
+        let img = image::open(&p).unwrap().to_rgb8();
+        let (w, h) = (img.width() as usize, img.height() as usize);
+        let placement = Placement { full_w: w as f32, full_h: h as f32, left: 0.0, top: 0.0, crop_w: w as f32, crop_h: h as f32 };
+        let pano = Pano::new(Level { w, h, rgb: img.into_raw() }, placement);
+        let t = 55f32.to_radians().tan();
+        let stroke: Stroke = marks
+            .split(';')
+            .filter(|m| !m.is_empty())
+            .map(|m| {
+                let v: Vec<f32> = m.split(',').map(|x| x.trim().parse().unwrap()).collect();
+                let u = -t + 2.0 * t * v[0] / 699.0;
+                let z = t - 2.0 * t * v[1] / 699.0;
+                Stamp { dir: norm([u, -1.0, z]), r: v[2].to_radians() }
+            })
+            .collect();
+        let job = Job { method, strokes: vec![stroke], clone_rot: None };
+        let t0 = std::time::Instant::now();
+        let patch = make_patch(&pano, &job).unwrap();
+        println!("{method:?} {:.2} s", t0.elapsed().as_secs_f32());
+        let out = rebuild(&pano, &[Arc::new(patch)]);
+        let l = &out.levels[0];
+        image::RgbImage::from_raw(l.w as u32, l.h as u32, l.rgb.clone()).unwrap().save(format!("target/retouch-{method:?}.jpg")).unwrap();
+    }
+
+
+    /// Manual comparison on a flat picture with a hole mask (`PANO360_FLAT_IMG`, `PANO360_FLAT_HOLE`).
+    #[test]
+    #[ignore]
+    fn flat_fill_compare() {
+        let (Some(ip), Some(hp)) = (std::env::var_os("PANO360_FLAT_IMG"), std::env::var_os("PANO360_FLAT_HOLE")) else { return };
+        let im = image::open(ip).unwrap().to_rgb8();
+        let hm = image::open(hp).unwrap().to_luma8();
+        let (w, h) = (im.width() as usize, im.height() as usize);
+        let n = w.max(h);
+        let mut rgb = vec![[0.0f32; 3]; n * n];
+        let mut hole = vec![false; n * n];
+        let mut usable = vec![false; n * n];
+        for y in 0..h {
+            for x in 0..w {
+                let p = im.get_pixel(x as u32, y as u32);
+                rgb[y * n + x] = [p[0] as f32, p[1] as f32, p[2] as f32];
+                hole[y * n + x] = hm.get_pixel(x as u32, y as u32)[0] > 127;
+                usable[y * n + x] = !hole[y * n + x];
+            }
+        }
+        for (name, ai) in [("fill", false), ("ai", true)] {
+            let mut r = rgb.clone();
+            let t0 = std::time::Instant::now();
+            if ai {
+                ai_fill(&mut r, n, &hole, &usable).unwrap();
+            } else {
+                inpaint(&mut r, n, n, &hole, &usable).unwrap();
+            }
+            println!("{name} {:.2} s", t0.elapsed().as_secs_f32());
+            let out: Vec<u8> = (0..h).flat_map(|y| (0..w).map(move |x| (y, x))).flat_map(|(y, x)| r[y * n + x].map(|v| v.round().clamp(0.0, 255.0) as u8)).collect();
+            image::RgbImage::from_raw(w as u32, h as u32, out).unwrap().save(format!("target/flat-{name}.png")).unwrap();
+        }
     }
 
 }

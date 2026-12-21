@@ -6,6 +6,7 @@ use crate::retouch::{self, Method, Stamp, Stroke};
 use crate::theme::{self, ACCENT, BAD, TEXT, WEAK};
 use eframe::egui::{self, Color32, ColorImage, Pos2, Rect, RichText, Stroke as Line, TextureHandle, TextureOptions, Ui, Vec2};
 use egui_phosphor::regular as ic;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{channel, Receiver, TryRecvError};
 use std::sync::Arc;
 
@@ -31,8 +32,20 @@ pub enum Tool {
     Clone,
 }
 
+/// AI model download in progress.
+pub struct ModelDownload {
+    done: Arc<AtomicU64>,
+    cancel: Arc<AtomicBool>,
+    rx: Receiver<Result<(), String>>,
+}
+
 /// What a background retouch run finished with.
 pub struct Done {
+    /// The fix's method and marks (for "Try again with …").
+    method: Method,
+    strokes: Vec<Stroke>,
+    /// Marks of the waiting list this fix used (removed when it succeeds).
+    consumed: usize,
     /// Identity of the document's original pixels when the run started.
     base: usize,
     /// A new fix (true) or a rebuild after undo/redo (false).
@@ -63,6 +76,15 @@ pub struct RetouchUi {
     pub last_secs: f32,
     overlay: Option<TextureHandle>,
     overlay_key: Option<(RenderKey, u64)>,
+    /// The last Fill/AI fix (method, marks, the patch) – "Try again with …" redoes it the other way.
+    last_fix: Option<(Method, Vec<Stroke>, usize)>,
+    /// Run the last fix again with this method once the undo is applied.
+    redo_with: Option<Method>,
+    /// Marks state at a failed automatic fix (no retry until the marks change).
+    failed_at: Option<u64>,
+    pub download: Option<ModelDownload>,
+    /// Cached "AI model installed" check.
+    ai_installed: Option<bool>,
 }
 
 impl Default for RetouchUi {
@@ -85,6 +107,11 @@ impl Default for RetouchUi {
             last_secs: 0.0,
             overlay: None,
             overlay_key: None,
+            last_fix: None,
+            redo_with: None,
+            failed_at: None,
+            download: None,
+            ai_installed: None,
         }
     }
 }
@@ -194,7 +221,9 @@ impl App {
             (i.pointer.primary_pressed(), i.pointer.primary_down(), i.pointer.primary_released(), i.pointer.hover_pos(), i.modifiers.alt)
         });
         let inside = hover.map(|p| frame.contains(p)).unwrap_or(false) && resp.hovered();
-        if painting && !self.busy() {
+        // Marks can be painted while a fix runs (they wait their turn); a clone needs current pixels.
+        let free = self.job.is_none() && self.develop.is_none() && (self.rt.tool == Tool::Mark || self.rt.job.is_none());
+        if painting && free {
             if pressed && inside {
                 let p = hover.unwrap();
                 if self.rt.tool == Tool::Clone && alt {
@@ -243,7 +272,7 @@ impl App {
             self.rt.last_paint = None;
             if self.rt.tool == Tool::Clone {
                 if let Some(st) = self.rt.clone_stroke.take().filter(|s| !s.is_empty()) {
-                    self.start_fix(ctx, Method::Clone, vec![st]);
+                    self.start_fix(ctx, Method::Clone, vec![st], 0);
                 }
             } else if self.rt.strokes.last().map(|s| s.is_empty()).unwrap_or(false) {
                 self.rt.strokes.pop();
@@ -296,7 +325,8 @@ impl App {
     }
 
     /// Start a fix in the background from the current (already retouched) pixels.
-    pub(super) fn start_fix(&mut self, ctx: &egui::Context, method: Method, strokes: Vec<Stroke>) {
+    /// `consumed`: how many marks of the waiting list this fix uses (removed when it succeeds).
+    pub(super) fn start_fix(&mut self, ctx: &egui::Context, method: Method, strokes: Vec<Stroke>, consumed: usize) {
         let Some(doc) = &self.doc else { return };
         if self.rt.job.is_some() || doc.applied != self.retouch || self.switch.is_some() {
             return;
@@ -304,10 +334,14 @@ impl App {
         let pano = doc.pano.clone();
         let base = Arc::as_ptr(&doc.base) as usize;
         let stack = self.retouch.clone();
-        let job = retouch::Job { method, strokes, clone_rot: self.rt.clone_rot };
+        let job = retouch::Job { method, strokes: strokes.clone(), clone_rot: self.rt.clone_rot };
         let (tx, rx) = channel();
         let c = ctx.clone();
-        self.rt.job_label = if method == Method::Fill { "Removing the marked area…".into() } else { "Cloning…".into() };
+        self.rt.job_label = match method {
+            Method::Fill => "Removing (texture)…".into(),
+            Method::Ai => "Removing (AI)…".into(),
+            Method::Clone => "Cloning…".into(),
+        };
         self.rt.error = None;
         std::thread::spawn(move || {
             let t0 = std::time::Instant::now();
@@ -316,7 +350,7 @@ impl App {
                 let out = retouch::rebuild(&pano, std::slice::from_ref(&p));
                 (stack.with(p), Arc::new(out))
             });
-            let _ = tx.send(Done { base, fix: true, res, secs: t0.elapsed().as_secs_f32() });
+            let _ = tx.send(Done { method, strokes, consumed, base, fix: true, res, secs: t0.elapsed().as_secs_f32() });
             c.request_repaint();
         });
         self.rt.job = Some(rx);
@@ -324,6 +358,7 @@ impl App {
 
     /// Keep the shown pixels in step with the fixes (after undo/redo) and collect finished runs.
     pub(super) fn retouch_sync(&mut self, ctx: &egui::Context) {
+        self.poll_model_download(ctx);
         if let Some(rx) = &self.rt.job {
             match rx.try_recv() {
                 Ok(done) => {
@@ -339,6 +374,20 @@ impl App {
         }
         let Some(doc) = &mut self.doc else { return };
         if doc.applied == self.retouch {
+            // In step: run a waiting "Try again with …" or remove fresh marks right away.
+            if self.job.is_some() || self.rt.painting {
+                return;
+            }
+            if let Some(m) = self.rt.redo_with.take() {
+                if let Some((_, strokes, _)) = self.rt.last_fix.clone() {
+                    self.start_fix(ctx, m, strokes, 0);
+                }
+            } else if self.settings.retouch_auto && self.rt.tool == Tool::Mark && self.rt.mark_count() > 0 && self.rt.failed_at != Some(self.rt.marks_gen) {
+                let strokes = self.rt.strokes.clone();
+                let n = strokes.len();
+                let m = self.fill_method();
+                self.start_fix(ctx, m, strokes, n);
+            }
             return;
         }
         if self.retouch.is_empty() {
@@ -355,7 +404,7 @@ impl App {
         std::thread::spawn(move || {
             let t0 = std::time::Instant::now();
             let out = retouch::rebuild(&base, &stack.0);
-            let _ = tx.send(Done { base: Arc::as_ptr(&base) as usize, fix: false, res: Ok((stack, Arc::new(out))), secs: t0.elapsed().as_secs_f32() });
+            let _ = tx.send(Done { method: Method::Fill, strokes: Vec::new(), consumed: 0, base: Arc::as_ptr(&base) as usize, fix: false, res: Ok((stack, Arc::new(out))), secs: t0.elapsed().as_secs_f32() });
             c.request_repaint();
         });
         self.rt.job = Some(rx);
@@ -370,8 +419,11 @@ impl App {
             Ok((stack, pano)) => {
                 if done.fix {
                     self.retouch = stack.clone();
-                    if stack.0.last().map(|p| p.method) == Some(Method::Fill) {
-                        self.rt.strokes.clear();
+                    if done.method != Method::Clone {
+                        let k = done.consumed.min(self.rt.strokes.len());
+                        self.rt.strokes.drain(..k);
+                        let top = stack.0.last().map(|p| Arc::as_ptr(p) as usize).unwrap_or(0);
+                        self.rt.last_fix = Some((done.method, done.strokes, top));
                     }
                     self.rt.remap();
                     self.rt.last_secs = done.secs;
@@ -385,10 +437,126 @@ impl App {
                 }
             }
             Err(e) => {
+                self.rt.failed_at = Some(self.rt.marks_gen);
                 self.rt.error = Some(e.clone());
                 self.toast(ctx, format!("{} {e}", ic::WARNING_CIRCLE), true);
             }
         }
+    }
+
+    /// Whether the AI model is installed (checked once, refreshed after a download or removal).
+    /// Automated runs never use it, so checks stay repeatable.
+    fn ai_ready(&mut self) -> bool {
+        if self.auto.is_some() {
+            return false;
+        }
+        *self.rt.ai_installed.get_or_insert_with(crate::aimodel::installed)
+    }
+
+    /// The method "Remove" uses now: AI when chosen and installed, else texture.
+    fn fill_method(&mut self) -> Method {
+        if self.settings.retouch_ai && self.ai_ready() {
+            Method::Ai
+        } else {
+            Method::Fill
+        }
+    }
+
+    fn start_model_download(&mut self, ctx: &egui::Context) {
+        if self.rt.download.is_some() {
+            return;
+        }
+        let done = Arc::new(AtomicU64::new(0));
+        let cancel = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = channel();
+        let (d, c, cx) = (done.clone(), cancel.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let res = crate::aimodel::install(
+                &|n, _| {
+                    d.store(n, Ordering::Relaxed);
+                    cx.request_repaint();
+                },
+                &c,
+            );
+            let _ = tx.send(res);
+            cx.request_repaint();
+        });
+        self.rt.download = Some(ModelDownload { done, cancel, rx });
+    }
+
+    fn poll_model_download(&mut self, ctx: &egui::Context) {
+        let Some(dl) = &self.rt.download else { return };
+        match dl.rx.try_recv() {
+            Ok(res) => {
+                self.rt.download = None;
+                self.rt.ai_installed = None;
+                match res {
+                    Ok(()) => self.toast(ctx, format!("{} AI model ready", ic::CHECK_CIRCLE), false),
+                    Err(e) => {
+                        self.rt.error = Some(e.clone());
+                        self.toast(ctx, format!("{} {e}", ic::WARNING_CIRCLE), true);
+                    }
+                }
+            }
+            Err(TryRecvError::Empty) => ctx.request_repaint_after(std::time::Duration::from_millis(100)),
+            Err(TryRecvError::Disconnected) => self.rt.download = None,
+        }
+    }
+
+    /// "Remove with: Texture / AI", the AI model download and the automatic removal switch.
+    fn retouch_method_ui(&mut self, ui: &mut Ui, ctx: &egui::Context) {
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("Remove with").size(13.0).color(TEXT));
+            if ui.selectable_label(!self.settings.retouch_ai, RichText::new(format!("{} Texture", ic::MAGIC_WAND)).size(13.0))
+                .on_hover_text("Rebuilds the area from texture around it. Best for ground: sand, gravel, grass, leaves, floors. Built in.")
+                .clicked()
+            {
+                self.settings.retouch_ai = false;
+            }
+            if ui.selectable_label(self.settings.retouch_ai, RichText::new(format!("{} AI", ic::SPARKLE)).size(13.0))
+                .on_hover_text("A small AI model invents what is behind the object. Can continue lines and edges; softer on large areas. Optional download (30 MB), runs on this PC.")
+                .clicked()
+            {
+                self.settings.retouch_ai = true;
+            }
+        });
+        if self.settings.retouch_ai {
+            let ready = self.ai_ready();
+            if let Some(dl) = &self.rt.download {
+                let done = dl.done.load(Ordering::Relaxed);
+                let frac = done as f32 / crate::aimodel::MODEL_BYTES as f32;
+                ui.horizontal(|ui| {
+                    ui.add(egui::ProgressBar::new(frac).desired_width((ui.available_width() - 70.0).max(80.0)).text(format!("{:.0} of {:.0} MB", done as f64 / 1e6, crate::aimodel::MODEL_BYTES as f64 / 1e6)));
+                    if ui.button("Cancel").clicked() {
+                        dl.cancel.store(true, Ordering::Relaxed);
+                    }
+                });
+            } else if !ready {
+                theme::hint(ui, "The AI model is not on this PC yet. Texture is used until it is.");
+                let full = ui.available_width();
+                if theme::secondary(ui, self.auto.is_none(), format!("{}  Download AI model (30 MB)", ic::DOWNLOAD_SIMPLE), full)
+                    .on_hover_text("Downloads the model once from its public page, checks its checksum and keeps it in Pano360's data folder. Photos never leave this PC.")
+                    .clicked()
+                {
+                    self.start_model_download(ctx);
+                }
+            } else {
+                ui.horizontal(|ui| {
+                    theme::hint(ui, &format!("{} AI model ready (runs on this PC)", ic::CHECK));
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add(egui::Button::new(RichText::new(format!("{} Remove", ic::TRASH)).size(12.0)).frame(false)).on_hover_text("Delete the AI model from this PC").clicked() {
+                            if let Err(e) = crate::aimodel::remove() {
+                                self.rt.error = Some(e);
+                            }
+                            self.rt.ai_installed = None;
+                        }
+                    });
+                });
+            }
+            ui.label(RichText::new(crate::aimodel::MODEL_CREDIT).size(10.5).color(WEAK));
+        }
+        ui.checkbox(&mut self.settings.retouch_auto, RichText::new("Remove right after painting").size(12.5))
+            .on_hover_text("Each brush stroke is removed as soon as you release the mouse. Off: mark several areas, then press Remove.");
     }
 
     pub(super) fn retouch_card(&mut self, ui: &mut Ui) {
@@ -448,6 +616,7 @@ impl App {
                         theme::hint(ui, &t);
                     }
                     _ => {
+                        self.retouch_method_ui(ui, &ctx);
                         ui.horizontal(|ui| {
                             if ui.button(RichText::new(format!("{} Mark the nadir", ic::CIRCLE_DASHED)).size(13.0))
                                 .on_hover_text("Mark a circle around the spot under the camera (tripod, stick, shadow)")
@@ -460,13 +629,29 @@ impl App {
                                 .on_hover_text("Size of the nadir circle (angle from straight down)");
                         });
                         let n = self.rt.mark_count();
-                        let label = format!("{}  Remove marked area", ic::MAGIC_WAND);
-                        if theme::primary(ui, n > 0 && can_fix, label, full)
-                            .on_hover_text("Rebuild the marked area from the texture around it")
-                            .clicked()
-                        {
-                            let strokes = self.rt.strokes.clone();
-                            self.start_fix(&ctx, Method::Fill, strokes);
+                        if !self.settings.retouch_auto || self.rt.failed_at == Some(self.rt.marks_gen) {
+                            let label = format!("{}  Remove marked area", ic::MAGIC_WAND);
+                            if theme::primary(ui, n > 0 && can_fix, label, full).on_hover_text("Remove everything marked now").clicked() {
+                                let strokes = self.rt.strokes.clone();
+                                let k = strokes.len();
+                                let m = self.fill_method();
+                                self.rt.failed_at = None;
+                                self.start_fix(&ctx, m, strokes, k);
+                            }
+                        }
+                        // The last removal can be tried the other way in one click.
+                        let top = self.retouch.0.last().map(|p| Arc::as_ptr(p) as usize);
+                        if let Some((m, _, id)) = self.rt.last_fix.clone().filter(|f| Some(f.2) == top) {
+                            let _ = id;
+                            let other = if m == Method::Ai { Method::Fill } else { Method::Ai };
+                            let ai_ok = self.ai_ready();
+                            let label = if other == Method::Ai { "Try again with AI" } else { "Try again with Texture" };
+                            let enabled = can_fix && (other == Method::Fill || ai_ok);
+                            let tip = if other == Method::Ai && !ai_ok { "Download the AI model first (choose AI above)" } else { "Undo the last removal and do it the other way" };
+                            if theme::secondary(ui, enabled, format!("{}  {label}", ic::ARROWS_CLOCKWISE), full).on_hover_text(tip).clicked() {
+                                self.undo();
+                                self.rt.redo_with = Some(other);
+                            }
                         }
                         ui.horizontal(|ui| {
                             let t = match n {
@@ -496,7 +681,7 @@ impl App {
                     ui.label(RichText::new(format!("{} {e}", ic::WARNING_CIRCLE)).size(12.5).color(BAD));
                 }
                 if !self.retouch.is_empty() {
-                    let fills = self.retouch.0.iter().filter(|p| p.method == Method::Fill).count();
+                    let fills = self.retouch.0.iter().filter(|p| p.method != Method::Clone).count();
                     let clones = self.retouch.len() - fills;
                     let mut parts = Vec::new();
                     if fills > 0 {
@@ -543,8 +728,9 @@ fn dark_share(p: &Pano) -> f32 {
 }
 
 impl App {
-    /// `--self-test`: mark the demo's tripod spot with the brush and the nadir circle, remove it,
-    /// clone with Alt+click and a stroke, undo the clone, save a copy and check it.
+    /// `--self-test`: mark the demo's tripod spot with the brush (removed on release) and the nadir
+    /// circle (removed right away), clone with Alt+click and a stroke, undo the clone, save a copy
+    /// and check it.
     pub(super) fn self_test_retouch(&mut self, ctx: &egui::Context, a: &mut crate::auto::Auto) {
         let frame = self.frame_rect(self.viewer_rect);
         let c = frame.center();
@@ -553,6 +739,9 @@ impl App {
             40 => {
                 if a.phase_frame >= 2 && self.job.is_none() {
                     self.settings.folds.retouch = true;
+                    // The built-in texture method, removing each mark right after painting.
+                    self.settings.retouch_auto = true;
+                    self.settings.retouch_ai = false;
                     self.look_down(ctx.input(|i| i.time));
                     self.rt.tool = Tool::Mark;
                     a.next_phase();
@@ -560,6 +749,8 @@ impl App {
             }
             41 => {
                 if a.phase_frame >= 3 {
+                    let before = self.doc.as_ref().map(|d| dark_share(&d.pano)).unwrap_or(0.0);
+                    a.raw_notes.push(format!("{before:.3}"));
                     a.pointer_move(c);
                     a.pointer_button(c, true);
                     a.next_phase();
@@ -574,24 +765,34 @@ impl App {
                 }
             }
             43 => {
-                if a.phase_frame >= 2 {
-                    let stamps: usize = self.rt.strokes.iter().map(|s| s.len()).sum();
+                // Releasing the brush removes the stroke on its own (no button press).
+                if let Some(e) = self.rt.error.clone() {
+                    a.record("retouch", false, format!("removing the brush stroke failed: {e}"));
+                    self.retouch_test_done(a);
+                } else if synced && self.retouch.len() == 1 {
+                    let stamps: usize = self.rt.last_fix.as_ref().map(|f| f.1.iter().map(|s| s.len()).sum()).unwrap_or(0);
                     a.mark = stamps as f32;
-                    let before = self.doc.as_ref().map(|d| dark_share(&d.pano)).unwrap_or(0.0);
-                    a.scratch = self.doc.as_ref().map(|d| d.pano.levels[0].rgb.clone()).unwrap_or_default();
+                    if !self.rt.strokes.is_empty() || self.retouch.0[0].method != Method::Fill {
+                        a.record("retouch", false, format!("the brush stroke was not removed on release ({} marks left)", self.rt.strokes.len()));
+                        self.retouch_test_done(a);
+                        return;
+                    }
+                    a.raw_notes.push(format!("brush stroke removed on release in {:.1} s", self.rt.last_secs));
+                    // "Mark the nadir" is removed right away too.
                     self.mark_nadir();
-                    let strokes = self.rt.strokes.clone();
-                    a.raw_notes.push(format!("{before:.3}"));
-                    self.start_fix(ctx, Method::Fill, strokes);
                     a.next_phase();
+                } else if a.phase_frame > 2400 {
+                    a.record("retouch", false, "the brush stroke was not removed in time");
+                    self.retouch_test_done(a);
                 }
             }
             44 => {
                 if let Some(e) = self.rt.error.clone() {
                     a.record("retouch", false, format!("removing failed: {e}"));
                     self.retouch_test_done(a);
-                } else if synced && !self.retouch.is_empty() {
-                    let before: f32 = a.raw_notes.pop().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+                } else if synced && self.retouch.len() == 2 {
+                    let before: f32 = a.raw_notes.first().and_then(|s| s.parse().ok()).unwrap_or(0.0);
+                    a.raw_notes.remove(0);
                     let doc = self.doc.as_ref().unwrap();
                     let after = dark_share(&doc.pano);
                     let l = &doc.pano.levels[0];
@@ -601,7 +802,7 @@ impl App {
                     let brushed = a.mark >= 2.0;
                     let ok = before > 0.9 && after < 0.05 && untouched && brushed && self.rt.strokes.is_empty();
                     a.raw_notes.push(format!(
-                        "brush stroke of {} stamps and the 20° nadir circle marked the tripod spot; removed in {:.1} s: dark nadir pixels {:.0} % → {:.1} %, rows above 55° down byte-identical",
+                        "brush stroke of {} stamps and the 20° nadir circle removed without a button (nadir in {:.1} s): dark nadir pixels {:.0} % → {:.1} %, rows above 55° down byte-identical",
                         a.mark, self.rt.last_secs, before * 100.0, after * 100.0
                     ));
                     if !ok {
@@ -652,10 +853,10 @@ impl App {
                 if self.rt.error.is_some() || (self.rt.clone_src.is_none() && a.phase_frame > 4) {
                     a.record("retouch", false, format!("clone failed: {}", self.rt.error.clone().unwrap_or("no source picked with Alt+click".into())));
                     self.retouch_test_done(a);
-                } else if synced && self.retouch.len() == 2 {
+                } else if synced && self.retouch.len() == 3 {
                     let l = &self.doc.as_ref().unwrap().pano.levels[0].rgb;
                     let changed = l.iter().zip(&a.scratch).filter(|(x, y)| x != y).count();
-                    if changed == 0 || self.retouch.0[1].method != Method::Clone {
+                    if changed == 0 || self.retouch.0[2].method != Method::Clone {
                         a.record("retouch", false, "the clone stroke changed no pixels");
                         self.retouch_test_done(a);
                         return;
@@ -670,8 +871,8 @@ impl App {
             }
             49 => {
                 if a.phase_frame >= 2 && synced {
-                    if self.retouch.len() != 1 {
-                        a.record("retouch", false, format!("Ctrl+Z left {} fixes instead of 1", self.retouch.len()));
+                    if self.retouch.len() != 2 {
+                        a.record("retouch", false, format!("Ctrl+Z left {} fixes instead of 2", self.retouch.len()));
                         self.retouch_test_done(a);
                         return;
                     }
