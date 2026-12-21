@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.7.0] - 2026-12-21
+
 ### Added
 
 - **Retouch:** Brush and Eraser refine the selection before Remove applies a repair. Before previews the
