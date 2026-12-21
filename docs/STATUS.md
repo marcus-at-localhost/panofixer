@@ -1,12 +1,14 @@
 # Status
 
-_Last updated: 2026-12-21, after planning the X5 RAW sharpness study. Update this file after every
-completed task._
+_Last updated: 2026-12-21, after recording the X5 RAW sharpness baseline. Update this file after
+every completed task.
 
 Project instructions now require English for prompts, handoffs, documentation, and similar deliverables.
 
-The [X5 RAW sharpness plan](superpowers/plans/2026-12-21-x5-raw-sharpness.md) uses archived
-full-resolution DNG and camera JPEG pairs. The baseline renders and candidate test are pending.
+The [X5 RAW sharpness study](superpowers/specs/2026-12-21-x5-raw-sharpness-results.md) has its
+full-resolution Soft/Natural baseline renders and edge measurements recorded for frames 074, 083
+and 140. Wider lens-interior edges recur on frames 083 and 140 and texture is visibly weaker on
+074 and the other frames; the opt-in 20 % / 40 % sharpening test from Task 2 is pending.
 
 ## Snapshot
 
