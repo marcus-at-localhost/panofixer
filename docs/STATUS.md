@@ -2,7 +2,7 @@
 
 _Last updated: 2026-12-22, after the interface redesign. Update this file after every completed task._
 
-**Interface redesign (unreleased):** The app follows [DESIGN.md](DESIGN.md): an icon
+**Interface redesign (0.8.0):** The app follows [DESIGN.md](DESIGN.md): an icon
 strip, one panel at a time, saving in the top bar, state in the footer, shared controls in `src/widgets.rs`.
 Verification on 2026-12-22 (Windows x64 GNU): 147 unit tests passed, 4 ignored; all 17 default self-test steps passed.
 The release build passed all 20 steps with a real DNG and an INSP photo
@@ -129,8 +129,7 @@ are unchanged. The gap to the camera JPEG remains open for a future decision.
 
 ## Snapshot
 
-- **Version:** 0.7.1 is the latest release. The interface redesign is on local `main` and listed under Unreleased,
-  prepared as 0.8.0.
+- **Version:** 0.8.0 is the latest release (2026-12-22). It contains the interface redesign.
 - **Code state:** The redesign changes the interface only. Saving, RAW development, stitching and retouch processing
   work as in 0.7.1.
 - **Verification (2026-12-22, Windows x64 GNU toolchain):**
