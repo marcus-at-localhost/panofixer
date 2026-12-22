@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.8.0] - 2026-12-22
+
 ### Changed
 
 - **New layout:** The stacked cards are gone. An icon strip at the right opens one panel at a time (View, Color,
