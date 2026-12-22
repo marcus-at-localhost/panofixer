@@ -14,6 +14,20 @@ The highest-value open work because it needs real camera files and cannot be set
 - Confirm INSP stitching quality and save output on more ONE X2 360° photos.
 - Keep the experimental shared X5 geometry opt-in until real-photo evidence favors it.
 
+## 1b. Stitching panel
+
+Switching the stitching method is too hard to reach: it sits in Settings and only applies to the next
+photo opened. Supports the comparisons in section 1.
+
+- Move the stitching choices (X5 geometry, seam alignment) from Settings to an easily reached panel.
+- Apply a changed method to the open DNG or INSP, without opening the file again. Edits and the view
+  stay, as they do when the RAW profile changes.
+- Avoid a second RAW development for this: the method only affects the steps after it. Keeping the
+  developed lens image costs about 425 MB for an X5 photo and 110 MB for a ONE X2 photo.
+- Candidates after that, each to be checked on real photos first: color matching of the two lenses
+  near the seam, and an adjustable seam blend width. Calibrating the lenses per photo is a larger,
+  separate study.
+
 ## 2. Settle the starting-view heading convention
 
 Check in the person's target 360° viewer or publishing site whether
