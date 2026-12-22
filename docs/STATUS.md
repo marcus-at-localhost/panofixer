@@ -129,13 +129,16 @@ are unchanged. The gap to the camera JPEG remains open for a future decision.
 
 ## Snapshot
 
-- **Version:** 0.6.1 is the latest release. Retouch is available on local `main` and listed under Unreleased.
-- **Code state:** Retouch handles local repairs after a panorama is created. RAW development and stitch alignment use the 0.6.0 rendering behavior.
-- **Verification (2026-12-21, Windows x64 GNU toolchain):**
-  - `cargo test`: 117 tests, 113 passed, 0 failed, 4 ignored (`grade_8k_benchmark`, `real_nadir_fill`, `real_marks_fill`, `flat_fill_compare` manual checks).
-  - `cargo build --release`: succeeds; `dist/pano360.exe` rebuilt from the current source.
-  - `--screenshot` and `--self-test`: both pass on the generated demo panorama; all 17 self-test steps green (new: retouch move with brush).
-  - `mechanics.json`: 143 values, 5 estimated; runtime behavior is not measured against them automatically.
+- **Version:** 0.7.1 is the latest release. The interface redesign is on local `main` and listed under Unreleased,
+  prepared as 0.8.0.
+- **Code state:** The redesign changes the interface only. Saving, RAW development, stitching and retouch processing
+  work as in 0.7.1.
+- **Verification (2026-12-22, Windows x64 GNU toolchain):**
+  - `cargo test`: 147 passed, 0 failed, 4 ignored (`grade_8k_benchmark`, `real_nadir_fill`, `real_marks_fill`,
+    `flat_fill_compare` manual checks).
+  - `cargo build --release` succeeds without warnings; its `--self-test` passes all 20 steps, including a real X5 DNG
+    with profile changes and a generated INSP photo.
+  - `mechanics.json`: 153 values; runtime behavior is not measured against them automatically.
 
 ## Working functionality
 
