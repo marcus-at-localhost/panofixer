@@ -5,7 +5,7 @@ _Last updated: 2026-12-22, after the interface redesign. Update this file after 
 **Interface redesign (unreleased, branch `interface-redesign`):** The app follows [DESIGN.md](DESIGN.md): an icon
 strip, one panel at a time, saving in the top bar, state in the footer, shared controls in `src/widgets.rs`.
 Verification on 2026-12-22 (Windows x64 GNU): 147 unit tests passed, 4 ignored; all 17 default self-test steps passed.
-The release build before the review fixes also passed all 20 steps with a real DNG and an INSP photo
+The release build passed all 20 steps with a real DNG and an INSP photo
 (`PANO360_SELFTEST_DNG`).
 
 - Keyboard pass with scripted keys (`PANO360_SCREENSHOT_SCENE="keys …"`): opened panels from the strip, changed Enhance
