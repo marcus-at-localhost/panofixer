@@ -2437,7 +2437,7 @@ dependencies = [
 
 [[package]]
 name = "pano360"
-version = "0.7.0"
+version = "0.7.1"
 dependencies = [
  "ab_glyph",
  "arboard",

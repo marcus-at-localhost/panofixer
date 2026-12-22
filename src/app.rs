@@ -1795,8 +1795,8 @@ impl App {
 
     fn update_title(&mut self, ctx: &egui::Context) {
         let title = match &self.doc {
-            Some(d) => format!("{}{} — Pano360", if self.dirty() { "● " } else { "" }, d.name()),
-            None => "Pano360".to_string(),
+            Some(d) => format!("{}{} — {}", if self.dirty() { "● " } else { "" }, d.name(), crate::WINDOW_TITLE),
+            None => crate::WINDOW_TITLE.to_string(),
         };
         if title != self.last_title {
             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title.clone()));

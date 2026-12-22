@@ -26,6 +26,12 @@
   replace the original by accident.
 - **File info** no longer offers an unrelated DNG after an INSP photo was saved.
 
+## [0.7.1] - 2026-12-22
+
+### Changed
+
+- **Window title:** Shows the version number after the app name.
+
 ## [0.7.0] - 2026-12-21
 
 ### Added

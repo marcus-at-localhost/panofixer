@@ -2,7 +2,7 @@
 
 _Last updated: 2026-12-22, after the interface redesign. Update this file after every completed task._
 
-**Interface redesign (unreleased, branch `interface-redesign`):** The app follows [DESIGN.md](DESIGN.md): an icon
+**Interface redesign (unreleased):** The app follows [DESIGN.md](DESIGN.md): an icon
 strip, one panel at a time, saving in the top bar, state in the footer, shared controls in `src/widgets.rs`.
 Verification on 2026-12-22 (Windows x64 GNU): 147 unit tests passed, 4 ignored; all 17 default self-test steps passed.
 The release build passed all 20 steps with a real DNG and an INSP photo
@@ -18,7 +18,9 @@ The release build passed all 20 steps with a real DNG and an INSP photo
 - Not tried in the window: a real Street View sign-in and upload, the engine and AI model downloads, and a screen
   reader. Their code moved but their logic did not change.
 
-**Small AI and Clear marks (this release):** Retouch offers Texture, LaMa AI (208 MB) and Small AI
+**Window title (0.7.1):** Shows the version from `Cargo.toml` (`WINDOW_TITLE` in `src/main.rs`).
+
+**Small AI and Clear marks (0.7.0):** Retouch offers Texture, LaMa AI (208 MB) and Small AI
 (MI-GAN, 30 MB) as removal methods; both models download on request and can be installed together.
 Small AI tiles invented sharp ladder/grid lines in large holes, so its tile detail is faded with the
 distance to real context and clamped to the photo's own local detail strength (`AI_SMALL_DETAIL_*`).
