@@ -26,10 +26,13 @@ photo opened. Supports the comparisons in section 1.
   developed lens image costs about 425 MB for an X5 photo and 110 MB for a ONE X2 photo.
 - Candidates after that, each to be checked on real photos first: color matching of the two lenses
   near the seam, and an adjustable seam blend width.
-- Lens calibration stored in each X5 photo (tested outside the app on six photos on 2026-12-23, without seam
-  alignment): less error along the seam than Classic in all six and than Shared in four. Offsets across the seam grow
-  for near objects, and the overall difference between the lenses was lowest in only one photo. Not worth adding
-  alone; test it together with seam alignment next. Results: `research/factory-calibration-test` beside this repository.
+- **Camera-matched stitching for the X5 (first choice, tested outside the app on 2026-12-23).** The lens calibration in
+  each photo matches the camera's own panorama to about 0.3 px up to 75° from the lens center. With one shift per seam angle, half per
+  lens, fading over 15°, the seam is much closer to the camera's in all six test photos than Classic with Align seams.
+- Shared bends the picture away from the seam: about 1° in the median and up to 3.4° against the camera's own
+  panorama. The ONE X2 uses the same kind of model: about 0.5° in the median against two desktop exports. Refit it.
+- Results: `research/camera-reference-test` beside this repository. An earlier test without alignment
+  (`research/factory-calibration-test`) could not show this.
 
 ## 2. Settle the starting-view heading convention
 
