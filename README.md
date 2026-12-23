@@ -30,7 +30,8 @@ returns a failure status when no INSP files are found, a file is refused or the 
   dot something that is missing.
 - **Top bar**: open and browse, 360° or flat view, undo and redo, export, shortcuts, settings and **Save**. The arrow
   beside Save holds the JPEG quality, the `.bak` backup, **Save as copy…** and **Discard changes**.
-- **Footer**: where you look, what saving will do, horizon guides, reset view and full screen.
+- **Footer**: where you look, what saving will do, horizon guides, lens seams (stitched photos only),
+  reset view and full screen.
 - Double-click a slider to reset it, or click its value to type a number. Every icon has a tooltip.
 - Everything except painting works from the keyboard: Tab moves between controls, Enter or Space presses them, the
   arrow keys move a slider, and Esc closes menus and windows. With no control selected, the arrow keys turn the view.
@@ -193,6 +194,11 @@ few seconds, and applies to the next photo you open (open the photo again to cha
 correction wherever it does not clearly help, and File info shows what was used and on how much of the seam.
 Colors and all other edits are not affected.
 
+**Lens seams** (footer icon or `S`) shows where to look: the seam runs in the middle between two dashed lines, 4° away
+on each side, and stays uncovered. When no seam is in view, an arrow at the edge points to the nearest one. It follows
+Turn, Tilt and Roll and works for DNG and INSP photos and for the JPEG saved from them until you close Pano360. Other
+JPEGs do not say where their seams are, so the icon is hidden for them. The lines are never saved or exported.
+
 ## ONE X2 360° photos (INSP)
 
 Drop an original ONE X2 360° photo (`.insp`) into the window and Pano360 stitches it into an editable
@@ -251,6 +257,7 @@ opened the same way.
 | `1` `2` `3` `4` | Lens: Dewarp, Wide, Fisheye, Tiny planet |
 | `F` | Switch between 360° and flat view |
 | `G` | Horizon guides |
+| `S` | Lens seams (photos stitched by Pano360) |
 | `R` | Reset the view |
 | Page Up / Page Down | Previous / next image in the folder |
 | Ctrl+O / Ctrl+S | Open / Save |
@@ -301,7 +308,8 @@ Automated checks (they open the window without focus, behind other windows, and 
   undoes the erase, then presses Remove to fix the demo's dark tripod spot, clones with Alt+click, undoes
   the clone and saves a copy, checking that the spot is gone and the rest is unchanged. It then opens a
   generated ONE X2 360° photo, checks that it is
-  stitched without a RAW engine, saves it and checks the saved file and that the photo is unchanged.
+  stitched without a RAW engine, turns on the lens seams, saves it and checks the saved file and that the photo is
+  unchanged.
   Results go to the JSON file.
 
 Without a file both use a generated demo panorama in `%TEMP%\pano360-auto`. All numbers behind the viewer and

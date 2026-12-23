@@ -236,6 +236,7 @@ const SHORTCUTS: [(&str, &[(&str, &str)]); 3] = [
             ("Lens", "1 2 3 4"),
             ("360° or flat", "F"),
             ("Horizon guides", "G"),
+            ("Lens seams", "S"),
             ("Reset view", "R"),
             ("Full screen", "F11"),
         ],
@@ -428,6 +429,10 @@ impl App {
                 }
                 if w::bar_icon(ui, ic::GRID_FOUR, "Horizon guides (G)", self.settings.show_grid, no_doc).clicked() {
                     self.settings.show_grid = !self.settings.show_grid;
+                }
+                // Only photos stitched here have a known seam.
+                if self.seam_frame().is_some() && w::bar_icon(ui, ic::INTERSECT, "Lens seams (S)", self.settings.show_seams, None).clicked() {
+                    self.settings.show_seams = !self.settings.show_seams;
                 }
             });
         });

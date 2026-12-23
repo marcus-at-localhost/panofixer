@@ -310,6 +310,19 @@
    "source": "src/app.rs App::handle_global_input"
   },
   {
+   "name": "lens seams key",
+   "group": "controls",
+   "value": "S",
+   "source": "src/app.rs App::handle_global_input"
+  },
+  {
+   "name": "lens seam marker distance",
+   "group": "controls",
+   "value": 4.0,
+   "unit": "deg",
+   "source": "src/app.rs SEAM_MARK_DEG"
+  },
+  {
    "name": "reset view key",
    "group": "controls",
    "value": "R",

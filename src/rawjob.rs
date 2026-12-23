@@ -224,6 +224,8 @@ pub struct Provenance {
     /// The X5 stitch choice used (kept when the profile changes).
     pub stitch_choice: StitchChoice,
     pub leveled: bool,
+    /// Viewer direction → seam frame: where the two lenses meet (for the seam marker).
+    pub seam: Option<crate::render::Mat3>,
     /// Balanced baked into the pixels (command line only): "balanced-x5-v1 50%".
     pub balanced: Option<String>,
     /// Seam alignment requested and what it did.
@@ -417,6 +419,7 @@ pub fn run(path: &Path, engine: &Engine, profile: &Profile, opts: Options, cance
         source_kind: layout.format,
         stitch_choice: opts.stitch,
         leveled: geo.leveled(),
+        seam: Some(geo.seam_in_view()),
         alignment: seam::Report {
             requested: opts.alignment,
             result: "standard",
@@ -555,6 +558,7 @@ pub fn run_insp(path: &Path, opts: Options, cancel: &AtomicBool, send: &(dyn Fn(
         source_kind: layout.format,
         stitch_choice: opts.stitch,
         leveled: geo.leveled(),
+        seam: Some(geo.seam_in_view()),
         alignment: seam::Report {
             requested: opts.alignment,
             result: "standard",

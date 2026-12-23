@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Added
+
+- **Lens seams (S):** Shows where the two lenses meet in a photo stitched by Pano360, in the 360° and flat views. Two
+  dashed lines run beside each seam, so the seam itself stays uncovered. When no seam is in view, an arrow at the
+  edge of the picture points to the nearest one. The switch is in the footer next to the horizon guides.
+
 ## [0.8.0] - 2026-12-22
 
 ### Changed

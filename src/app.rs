@@ -44,6 +44,8 @@ struct Settings {
     /// 4:4:4 (no chroma subsampling) for "Custom".
     full_color: bool,
     show_grid: bool,
+    /// Mark where the two lenses meet (photos stitched here).
+    show_seams: bool,
     last_dir: Option<PathBuf>,
     /// The panel that is open, or opens next, and whether it is open.
     panel: PanelId,
@@ -71,6 +73,7 @@ impl Default for Settings {
             quality: 92,
             full_color: true,
             show_grid: false,
+            show_seams: false,
             last_dir: None,
             panel: PanelId::default(),
             show_panel: true,
@@ -427,6 +430,8 @@ pub struct App {
     request_id: u64,
     /// After saving a developed panorama: (saved JPEG, the DNG it came from).
     developed_from: Option<(PathBuf, PathBuf)>,
+    /// Lens seams of the panoramas saved in this session (viewer direction → seam frame).
+    saved_seams: std::collections::HashMap<PathBuf, render::Mat3>,
     /// Last engine lookup for the RAW card (time, result).
     engine_seen: Option<(f64, Option<rawengine::Engine>)>,
     history: History,
@@ -647,6 +652,7 @@ impl App {
             doc_id: 0,
             request_id: 0,
             developed_from: None,
+            saved_seams: Default::default(),
             engine_seen: None,
             history: History::default(),
             list: Vec::new(),
@@ -744,6 +750,16 @@ impl App {
 
     fn edit_matrix(&self) -> render::Mat3 {
         render::edit_matrix(self.e_yaw, self.e_pitch, self.e_roll)
+    }
+
+    /// Direction in the picture as shown → seam frame, for a photo whose lens seam is known.
+    fn seam_frame(&self) -> Option<render::Mat3> {
+        let doc = self.doc.as_ref()?;
+        let m = match &doc.raw {
+            Some(raw) => raw.info.seam?,
+            None => *self.saved_seams.get(&doc.path)?,
+        };
+        Some(render::mul(&m, &self.edit_matrix()))
     }
 
     /// The GPano values that would be written (or the file's own).
@@ -1281,6 +1297,11 @@ impl App {
                     Ok(path) => {
                         let same = self.doc.as_ref().is_some_and(|d| same_file(&d.path, &path));
                         self.toast(ctx, format!("Saved {}", file_name(&path)), false);
+                        // The saved pixels include Turn, Tilt and Roll, so the seam moved with them.
+                        match self.seam_frame() {
+                            Some(m) => self.saved_seams.insert(path.clone(), m),
+                            None => self.saved_seams.remove(&path),
+                        };
                         let after = self.after_save.take();
                         if self.is_raw_doc() && is_jpeg(&path) {
                             // The stitched panorama now exists as a file: continue with it. Only
@@ -1405,6 +1426,9 @@ impl App {
             }
             if g {
                 self.settings.show_grid = !self.settings.show_grid;
+            }
+            if s && self.seam_frame().is_some() {
+                self.settings.show_seams = !self.settings.show_seams;
             }
             if r {
                 self.reset_view();
@@ -1568,6 +1592,7 @@ impl App {
                     if self.settings.show_grid {
                         self.draw_sphere_guides(&ui.painter_at(frame), frame);
                     }
+                    self.draw_sphere_seams(&ui.painter_at(frame), frame);
                 }
                 Mode::Flat => {
                     let avail = rect.shrink2(Vec2::new(24.0, 34.0));
@@ -1622,6 +1647,7 @@ impl App {
                         painter.image(t.id(), img, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
                     }
                     painter.rect_stroke(img, CornerRadius::ZERO, Stroke::new(1.0, LINE), egui::StrokeKind::Outside);
+                    self.draw_flat_seams(&painter.with_clip_rect(img), img);
                     self.draw_flat_guides(&painter, img);
                 }
             }
@@ -1679,17 +1705,62 @@ impl App {
         }
     }
 
-    fn draw_sphere_guides(&self, painter: &egui::Painter, rect: Rect) {
+    /// Screen position of a direction in the 360° view shown in `rect`.
+    fn sphere_projection(&self, rect: Rect) -> impl Fn([f32; 3]) -> Option<Pos2> {
         let vt = render::transpose(&self.view_m());
         let tx = (self.fov.to_radians() / 2.0).tan();
         let ty = tx * rect.height() / rect.width();
         let dist = self.dist;
-        let project = |d: [f32; 3]| -> Option<Pos2> {
+        move |d| {
             let (u, v) = render::project_dir(render::apply(&vt, d), dist)?;
             let x = rect.center().x + u / tx * rect.width() / 2.0;
             let y = rect.center().y - v / ty * rect.height() / 2.0;
             Some(Pos2::new(x, y))
-        };
+        }
+    }
+
+    /// The lens seam in the 360° view: a dashed line on each side, the seam itself stays clear.
+    fn draw_sphere_seams(&self, painter: &egui::Painter, rect: Rect) {
+        let Some(m) = self.seam_frame().filter(|_| self.settings.show_seams) else { return };
+        let project = self.sphere_projection(rect);
+        let bounds = rect.expand(400.0);
+        let mut visible = false;
+        for dash in seam_dashes(&m) {
+            let line: Option<Vec<Pos2>> = dash.iter().map(|&d| project(d).filter(|p| bounds.contains(*p))).collect();
+            if let Some(line) = line {
+                visible |= line.iter().any(|p| rect.contains(*p));
+                draw_dash(painter, line);
+            }
+        }
+        if !visible {
+            // An arrow at the edge of the picture, towards the nearest seam.
+            let dir = seam_direction(&render::mul(&m, &self.view_m()));
+            let half = rect.size() * 0.5 - Vec2::splat(18.0);
+            let tip = rect.center() + dir * (half.x / dir.x.abs().max(1e-3)).min(half.y / dir.y.abs().max(1e-3));
+            let back = tip - dir * 9.0;
+            draw_dash(painter, vec![back + dir.rot90() * 9.0, tip, back - dir.rot90() * 9.0]);
+        }
+    }
+
+    fn draw_flat_seams(&self, painter: &egui::Painter, img: Rect) {
+        let Some(m) = self.seam_frame().filter(|_| self.settings.show_seams) else { return };
+        for dash in seam_dashes(&m) {
+            let line: Vec<Pos2> = dash
+                .iter()
+                .map(|&d| {
+                    let (lon, lat) = render::dir_to_lonlat(d);
+                    Pos2::new(img.min.x + (lon / std::f32::consts::TAU + 0.5) * img.width(), img.min.y + (0.5 - lat / std::f32::consts::PI) * img.height())
+                })
+                .collect();
+            // A dash across the left and right edge would run through the whole picture.
+            if line.windows(2).all(|p| (p[0].x - p[1].x).abs() < img.width() / 2.0) {
+                draw_dash(painter, line);
+            }
+        }
+    }
+
+    fn draw_sphere_guides(&self, painter: &egui::Painter, rect: Rect) {
+        let project = self.sphere_projection(rect);
         let bounds = rect.expand(400.0);
         let draw_curve = |points: Vec<[f32; 3]>, stroke: Stroke| {
             let mut run: Vec<Pos2> = Vec::new();
@@ -2715,7 +2786,13 @@ impl App {
                     if !(stitched && size) {
                         a.record("insp photo", false, format!("no stitched panorama: {}", self.load_error.clone().unwrap_or_default()));
                         a.finished = true;
-                    } else if a.phase_frame >= 2 {
+                    } else if !self.settings.show_seams && a.phase_frame < 900 {
+                        // One press, then wait until it has arrived.
+                        if a.mark != 31.0 {
+                            a.mark = 31.0;
+                            a.tap(Key::S);
+                        }
+                    } else {
                         self.start_save(ctx, work.join("selftest-insp.jpg"));
                         a.next_phase();
                     }
@@ -2754,7 +2831,10 @@ impl App {
                             if !reopened || self.developed_from.is_some() {
                                 return Err("after saving, the JPEG did not open as a normal photo".into());
                             }
-                            Ok(format!("photo checked, stitched and saved as a 6080 × 3040 JPEG with 360° tags and camera EXIF without a RAW engine; photo unchanged; the saved JPEG reopened as a normal photo"))
+                            if !self.settings.show_seams || self.seam_frame().is_none() {
+                                return Err("S did not mark the lens seams, or the saved JPEG lost them".into());
+                            }
+                            Ok(format!("photo checked, stitched and saved as a 6080 × 3040 JPEG with 360° tags and camera EXIF without a RAW engine; photo unchanged; the saved JPEG reopened as a normal photo; S marks the lens seams, also in the saved JPEG"))
                         })(),
                         Some(Err(e)) => Err(e),
                         None => Err("no result".into()),
@@ -2861,9 +2941,70 @@ impl eframe::App for App {
     }
 }
 
+/// Distance of the seam marker from the middle of the seam, degrees: outside the widest blend (±2.4°).
+const SEAM_MARK_DEG: f32 = 4.0;
+/// Dashes of the seam marker per line around the sphere.
+const SEAM_DASHES: usize = 72;
+
+/// Directions of the seam marker's dashes: two circles beside the seam. `m`: shown direction → seam frame.
+fn seam_dashes(m: &render::Mat3) -> Vec<[[f32; 3]; 5]> {
+    let back = render::transpose(m);
+    let step = std::f32::consts::TAU / SEAM_DASHES as f32;
+    let mut out = Vec::with_capacity(2 * SEAM_DASHES);
+    for side in [-SEAM_MARK_DEG, SEAM_MARK_DEG] {
+        let (sb, cb) = side.to_radians().sin_cos();
+        for k in 0..SEAM_DASHES {
+            out.push(std::array::from_fn(|i| {
+                let (sa, ca) = ((k as f32 + i as f32 / 8.0) * step).sin_cos();
+                render::apply(&back, [cb * ca, cb * sa, sb])
+            }));
+        }
+    }
+    out
+}
+
+/// Screen direction (y down) from the middle of the view to the nearest seam. `m`: camera direction
+/// → seam frame. Right when every way is equally far.
+fn seam_direction(m: &render::Mat3) -> Vec2 {
+    let c = render::apply(m, [0.0, 0.0, 1.0]);
+    // Against the slope of the distance to the seam.
+    let up = render::apply(&render::transpose(m), [0.0, 0.0, -c[2].signum()]);
+    let v = Vec2::new(up[0], -up[1]);
+    if v.length() < 0.02 { Vec2::RIGHT } else { v.normalized() }
+}
+
+/// White on a dark edge, so that it shows on sky and on shadow.
+fn draw_dash(painter: &egui::Painter, line: Vec<Pos2>) {
+    painter.add(Shape::line(line.clone(), Stroke::new(3.5, Color32::from_black_alpha(130))));
+    painter.add(Shape::line(line, Stroke::new(1.5, Color32::WHITE)));
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn seam_marker_stays_beside_the_seam() {
+        // Also after Turn, Tilt and Roll: every dash keeps its distance, on both sides.
+        let m = render::mul(&render::edit_matrix(20.0, 5.0, -3.0), &render::edit_matrix(70.0, -12.0, 8.0));
+        let dashes = seam_dashes(&m);
+        let want = SEAM_MARK_DEG.to_radians().sin();
+        let sides: Vec<f32> = dashes.iter().flatten().map(|&d| render::apply(&m, d)[2]).collect();
+        assert!(sides.iter().all(|z| (z.abs() - want).abs() < 1e-4));
+        assert_eq!(sides.iter().filter(|z| **z > 0.0).count(), sides.len() / 2);
+    }
+
+    #[test]
+    fn seam_arrow_points_the_shorter_way() {
+        // The lenses look forward and back, so the seams are 90° to the left and right.
+        let m = render::edit_matrix(0.0, 0.0, 0.0);
+        let at = |yaw: f32, pitch: f32| seam_direction(&render::mul(&m, &render::view_matrix(yaw, pitch)));
+        assert!(at(30.0, 0.0).x > 0.99 && at(-30.0, 0.0).x < -0.99);
+        assert!(at(150.0, 0.0).x < -0.99 && at(-150.0, 0.0).x > 0.99);
+        // The seam also passes straight up and down.
+        assert!(at(0.0, 40.0).y < -0.99 && at(0.0, -40.0).y > 0.99);
+        assert_eq!(at(0.0, 0.0), Vec2::RIGHT);
+    }
 
     #[test]
     fn replacing_retouch_variant_preserves_other_history_steps() {

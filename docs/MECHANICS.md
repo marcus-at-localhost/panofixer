@@ -175,6 +175,7 @@ Full description: docs/RAW.md.
 | Retouch: left mouse / Move / Space+drag or right-drag / Alt+click / Esc | paint or clone / look around / look around while painting / clone source / end brush |
 | F11 | full screen |
 | `G` | horizon guides |
+| `S` | lens seams: dashes 4° beside the seam, 72 per line; edge arrow when none is in view |
 | `R` | reset the view |
 | Page Up / Page Down | previous / next image |
 | Ctrl+O / Ctrl+S | open / save |

@@ -25,8 +25,11 @@ photo opened. Supports the comparisons in section 1.
 - Avoid a second RAW development for this: the method only affects the steps after it. Keeping the
   developed lens image costs about 425 MB for an X5 photo and 110 MB for a ONE X2 photo.
 - Candidates after that, each to be checked on real photos first: color matching of the two lenses
-  near the seam, and an adjustable seam blend width. Calibrating the lenses per photo is a larger,
-  separate study.
+  near the seam, and an adjustable seam blend width.
+- Lens calibration stored in each X5 photo (tested outside the app on six photos on 2026-12-23, without seam
+  alignment): less error along the seam than Classic in all six and than Shared in four. Offsets across the seam grow
+  for near objects, and the overall difference between the lenses was lowest in only one photo. Not worth adding
+  alone; test it together with seam alignment next. Results: `research/factory-calibration-test` beside this repository.
 
 ## 2. Settle the starting-view heading convention
 

@@ -1115,6 +1115,12 @@ impl Geometry {
         }
     }
 
+    /// Viewer direction (`render::lonlat_to_dir`) → seam frame. The viewer's axes all point the
+    /// other way than those of `pixel_ray`.
+    pub fn seam_in_view(&self) -> Mat3 {
+        self.seam_frame().map(|row| row.map(|v| -v))
+    }
+
     /// Blend slope across the seam (weight of lens 0 = 0.5 + slope · z in the seam frame).
     pub fn blend_slope(&self) -> f32 {
         match self {
@@ -1994,6 +2000,23 @@ mod tests {
             }
         }
         (Decoded { pixels: Pixels::Rgb16(stacked), w: side, h: 2 * side }, Decoded { pixels: Pixels::Rgb8(sbs), w: 2 * side, h: side })
+    }
+
+    #[test]
+    fn seam_in_view_follows_the_blend() {
+        use crate::render::{apply, lonlat_to_dir};
+        let level = rotvec([0.2, 0.0, -0.1]);
+        let c = compact_record(&trailer(&[X5_CAL]), &X5).unwrap();
+        for geo in [Geometry::Shared(Shared::new(&X5, &c, Some(level)).unwrap()), Geometry::for_capture(&X5, &trailer(&[X5_EXT]), StitchChoice::Classic).unwrap()] {
+            let m = geo.seam_in_view();
+            for (x, y) in [(10.5f32, 300.5f32), (500.5, 511.5), (1023.5, 100.5), (1800.5, 900.5)] {
+                // The same picture position, as the stitcher and as the viewer see it.
+                let ray = pixel_ray(x, y, 2048);
+                let dir = lonlat_to_dir((x / 2048.0 * 360.0 - 180.0).to_radians(), (90.0 - y / 1024.0 * 180.0).to_radians());
+                let want = (0.5 + geo.blend_slope() * apply(&m, dir)[2]).clamp(0.0, 1.0);
+                assert!((geo.weight0(ray).0 - want).abs() < 1e-3, "{} at {x}, {y}", geo.id());
+            }
+        }
     }
 
     #[test]

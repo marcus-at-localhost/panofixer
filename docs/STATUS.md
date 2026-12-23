@@ -1,6 +1,13 @@
 # Status
 
-_Last updated: 2026-12-22, after the interface redesign. Update this file after every completed task._
+_Last updated: 2026-12-23, after the lens seam marker. Update this file after every completed task._
+
+**Lens seams (unreleased):** `S` or the footer icon marks where the two lenses meet with dashes 4° beside the seam, and
+an edge arrow when no seam is in view. `Provenance::seam` holds the seam position of a stitched photo;
+`App::saved_seams` keeps it for JPEGs saved in the same session only. Verification on 2026-12-23: 150 unit tests passed,
+4 ignored; all 17 default self-test steps passed; looked at on a ONE X2 INSP photo (flat, 360°, fisheye, planet) and an
+X5 DNG with Classic (flat). Not looked at: X5 Shared, and a changed Turn/Tilt/Roll (both covered by unit tests).
+- Open: `--screenshot` without a file hung twice in one build, then finished in all eight runs of the next. Cause unknown.
 
 **Interface redesign (0.8.0):** The app follows [DESIGN.md](DESIGN.md): an icon
 strip, one panel at a time, saving in the top bar, state in the footer, shared controls in `src/widgets.rs`.
