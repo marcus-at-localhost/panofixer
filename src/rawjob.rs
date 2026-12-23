@@ -228,7 +228,7 @@ pub struct Provenance {
     pub profile_id: &'static str,
     pub profile_name: &'static str,
     pub profile_revision: &'static str,
-    /// Stitch geometry ID (`x5-72mp-1`, `dual-x5-1`, `dual-x2-1`).
+    /// Stitch geometry ID (`x5-factory-1`, `x2-factory-1`, `x5-72mp-1`, …).
     pub stitch: String,
     /// Camera model from the DNG.
     pub camera: String,
@@ -982,9 +982,10 @@ mod tests {
         assert_eq!((d.w, d.h, d.full), (1024, 512, true));
         assert!(d.embedded.is_err());
         assert_eq!(d.info.source_kind, x5::Format::Insp);
-        assert_eq!((d.info.camera.as_str(), d.info.stitch.as_str()), ("Insta360 ONE X2", "dual-x2-1"));
+        assert_eq!((d.info.camera.as_str(), d.info.stitch.as_str()), ("Insta360 ONE X2", "x2-factory-1"));
         assert!(!d.info.leveled);
-        assert_eq!(d.info.alignment.result, "standard");
+        // Plain colors: nothing to align.
+        assert_eq!(d.info.alignment.result, "fallback");
         assert!(d.info.software().contains("photo stitched") && !d.info.software().contains("RawTherapee"));
         // The left edge looks along lens 0 (stored left), the center along lens 1 (stored right).
         let px = |x: usize| [d.rgb[(256 * 1024 + x) * 3], d.rgb[(256 * 1024 + x) * 3 + 1], d.rgb[(256 * 1024 + x) * 3 + 2]];

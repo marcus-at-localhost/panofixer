@@ -530,6 +530,8 @@ const PREV_PREVIEW_W: usize = 6144;
 pub(super) struct SwitchJob {
     doc_id: u64,
     request: u64,
+    /// The fixes it makes again on the new pixels.
+    retouch: retouch::Stack,
     /// The change this job makes.
     pub(super) change: Change,
     /// What stays when it is canceled ("Natural").
@@ -649,12 +651,12 @@ fn reduced_pano(src: &Level, max_w: usize) -> Pano {
     Pano::new(Level { w, h, rgb }, placement)
 }
 
-/// Pack the current development as the "previous" one.
-fn keep_previous(pano: &Pano, jpeg: &Jpeg, raw: &RawDoc, profile: &'static Profile, cancel: &AtomicBool) -> Option<PrevBase> {
-    let src = &pano.levels[0];
+/// Pack the current development as the "previous" one; the preview shows it with the retouch fixes.
+fn keep_previous(base: &Pano, pano: &Pano, jpeg: &Jpeg, raw: &RawDoc, profile: &'static Profile, cancel: &AtomicBool) -> Option<PrevBase> {
+    let src = &base.levels[0];
     let packed = pack(&src.rgb, src.w, src.h, cancel)?;
     let packed = (packed.bytes() <= PREV_MAX_BYTES).then_some(packed);
-    let preview = Arc::new(reduced_pano(src, PREV_PREVIEW_W));
+    let preview = Arc::new(reduced_pano(&pano.levels[0], PREV_PREVIEW_W));
     Some(PrevBase {
         profile,
         raw: raw.clone(),
@@ -707,7 +709,12 @@ impl PrevBase {
 /// What a profile change starts from: the open document's development.
 struct Current {
     path: PathBuf,
+    /// As developed and as shown (with retouch fixes).
+    base: Arc<Pano>,
     pano: Arc<Pano>,
+    retouch: retouch::Stack,
+    /// See `RetouchUi::versions`.
+    known: Vec<Arc<retouch::Patch>>,
     jpeg: Jpeg,
     raw: RawDoc,
     profile: &'static Profile,
@@ -730,7 +737,7 @@ fn switch_worker(cur: Current, target: Target, cancel: &AtomicBool, send: &(dyn 
     }
     let (doc, prev) = std::thread::scope(|s| {
         // Keep the current development (compressed) while the new one is made.
-        let keep = s.spawn(|| keep_previous(&cur.pano, &cur.jpeg, &cur.raw, cur.profile, cancel));
+        let keep = s.spawn(|| keep_previous(&cur.base, &cur.pano, &cur.jpeg, &cur.raw, cur.profile, cancel));
         let fwd = |m: rawjob::Msg| {
             if let rawjob::Msg::Stage(t, f) = m {
                 send(SwitchMsg::Stage(t, f));
@@ -763,7 +770,13 @@ fn switch_worker(cur: Current, target: Target, cancel: &AtomicBool, send: &(dyn 
     if cancel.load(Ordering::Relaxed) {
         return Err("Canceled.".into());
     }
-    let doc = doc?;
+    let mut doc = doc?;
+    if !cur.retouch.is_empty() {
+        send(SwitchMsg::Stage("Applying retouch…".into(), None));
+        let (pano, stack) = retouch::renew(&doc.base, &cur.retouch, &cur.known, doc.made_on(), cancel).ok_or("Canceled.")?;
+        doc.pano = Arc::new(pano);
+        doc.applied = stack;
+    }
     Ok((doc, prev.ok_or("Canceled.")?))
 }
 
@@ -781,6 +794,7 @@ impl App {
         self.cancel_switch(true);
         self.doc_id += 1;
         self.prev = None;
+        self.rt.versions.clear();
         self.profile_compare = None;
         self.profile_pick = None;
         self.balanced_last = balanced::DEFAULT_AMOUNT;
@@ -813,10 +827,6 @@ impl App {
     /// Start developing the open DNG with `to`, or return to the kept previous development.
     pub(super) fn start_profile_switch(&mut self, ctx: &egui::Context, to: &'static Profile) {
         if self.switch.is_some() || self.busy() {
-            return;
-        }
-        if !self.retouch.is_empty() {
-            self.toast(ctx, "Undo the retouch fixes first (Ctrl+Z)", true);
             return;
         }
         let Some(doc) = &self.doc else { return };
@@ -853,8 +863,6 @@ impl App {
             Some("Only for RAW and INSP photos")
         } else if !raw.is_some_and(|r| r.full) || self.switch.is_some() || self.busy() {
             Some("Wait until the current job ends")
-        } else if !self.retouch.is_empty() {
-            Some("Undo the retouch fixes first")
         } else {
             None
         }
@@ -896,7 +904,8 @@ impl App {
         let Some(raw) = doc.raw.clone() else { return };
         let restoring = matches!(target, Target::Restore(_));
         let from = raw.profile();
-        let cur = Current { path: doc.path.clone(), pano: doc.pano.clone(), jpeg: doc.jpeg.clone(), raw, profile: from, w: doc.w };
+        let retouch = self.retouch.clone();
+        let cur = Current { path: doc.path.clone(), base: doc.base.clone(), pano: doc.pano.clone(), retouch: retouch.clone(), known: self.rt.versions.clone(), jpeg: doc.jpeg.clone(), raw, profile: from, w: doc.w };
         let (tx, rx) = channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let (c, cc) = (ctx.clone(), cancel.clone());
@@ -915,6 +924,7 @@ impl App {
         self.switch = Some(SwitchJob {
             doc_id: self.doc_id,
             request: self.request_id,
+            retouch,
             change,
             from: from.name,
             restoring,
@@ -948,7 +958,10 @@ impl App {
                         Ok((doc, prev)) if current => {
                             // One swap: base pixels, JPEG bytes, provenance and the view texture.
                             // View, edits, Balanced choice, look and history stay as they are.
+                            let fixes = doc.applied.clone();
                             self.doc = Some(doc);
+                            self.set_retouch_before(false);
+                            self.fixes_renewed(&job.retouch, &fixes);
                             self.doc_serial += 1;
                             self.prev = Some(Arc::new(prev));
                             self.profile_pick = None;
@@ -960,7 +973,8 @@ impl App {
                                     format!("Stitched again in {secs:.0} s")
                                 }
                             };
-                            self.toast(ctx, t, false);
+                            let no_model = job.retouch.0.iter().zip(fixes.0.iter()).any(|(a, b)| a.method != b.method);
+                            self.toast(ctx, if no_model { format!("{t}. AI model missing: retouch redone with Texture") } else { t }, no_model);
                         }
                         Ok(_) => {}
                         Err(e) if e == "Canceled." => {

@@ -50,8 +50,7 @@ const RING_TARGET: usize = 6080;
 
 /// Shift alignment: the correction fades out over this many degrees on each side of the seam.
 const RAMP_DEG: f32 = 15.0;
-/// Half shifts tried, degrees: slightly negative (measured down to −0.3°) up to very near objects.
-const SHIFT_MIN_DEG: f32 = -0.3;
+/// Largest half shift tried, degrees (very near objects). `Optics::shift_min` is the smallest.
 const SHIFT_MAX_DEG: f32 = 2.4;
 /// Compared window: half-width across the seam (1°) and length along it (2.9°), strip pixels of the
 /// X5's 11904-pixel ring.
@@ -768,10 +767,10 @@ fn detail(g: &Gray) -> Gray {
 
 /// Half shift per ring position (strip pixels) and the share of the seam with a clear match: the
 /// dissimilarity of the lenses for every shift, then the best smooth path through it around the ring.
-fn best_shifts(s: &Strip, cancel: &AtomicBool) -> Option<(Vec<f32>, f32)> {
+fn best_shifts(s: &Strip, min_deg: f32, cancel: &AtomicBool) -> Option<(Vec<f32>, f32)> {
     let (a, b) = (detail(&s.a), detail(&s.b));
     let px = |deg: f32| (deg.to_radians() / s.pitch).round() as i32;
-    let shifts: Vec<i32> = (px(SHIFT_MIN_DEG)..=px(SHIFT_MAX_DEG)).collect();
+    let shifts: Vec<i32> = (px(min_deg)..=px(SHIFT_MAX_DEG)).collect();
     let (n, mid, len) = (s.n, s.a.w as i32 / 2, s.n / SHIFT_STEP);
     // Per shift: 1 − normalized correlation in the window around each knot. The constant keeps noise
     // in plain sky from counting as detail; the last term prefers no shift where nothing matches.
@@ -841,7 +840,7 @@ fn estimate_shift(src: &Decoded, geo: &Geometry, layout: &Layout, cancel: &Atomi
     // The compared window at the largest shift, plus what the blur reaches.
     let half = SHIFT_HALF + (SHIFT_MAX_DEG / 360.0 * n as f32).ceil() as usize + 37;
     let s = strip(src, geo, layout, &frame, n, 2 * half, 1, cancel).ok_or_else(canceled)?;
-    let (shift, coverage) = best_shifts(&s, cancel).ok_or_else(canceled)?;
+    let (shift, coverage) = best_shifts(&s, layout.optics.shift_min, cancel).ok_or_else(canceled)?;
     let mut report = Report { requested: Alignment::Flow, result: "fallback", algorithm: SHIFT_ALGORITHM, coverage, proposed: coverage, ..Default::default() };
     // `Field` holds the whole distance between the lenses; positive shifts pull lens 0 outwards.
     let field = Field { frame, back: render::transpose(&frame), d: shift.iter().map(|h| [-2.0 * h * s.pitch, 0.0]).collect(), ramp: true };
@@ -1192,20 +1191,20 @@ mod tests {
         // Lens 1 shows everything `-dx` further out: each lens moves half of it.
         for dx in [-6.0f32, -20.0, 4.0] {
             let s = textured_with(1024, dx, 0.0, 0.8, false, 0.0, 6.0);
-            let (h, clear) = best_shifts(&s, &none).unwrap();
+            let (h, clear) = best_shifts(&s, -0.3, &none).unwrap();
             assert_eq!(h.len(), 1024);
             assert!(clear > 0.9, "{dx}: {clear}");
             assert!(h.iter().all(|v| (v + dx / 2.0).abs() < 0.6), "{dx}: {:?}", &h[..8]);
         }
-        let (h, clear) = best_shifts(&textured(1024, 0.0, 0.0, 1.0, true), &none).unwrap();
+        let (h, clear) = best_shifts(&textured(1024, 0.0, 0.0, 1.0, true), -0.3, &none).unwrap();
         assert!(clear == 0.0 && h.iter().all(|v| v.abs() < 1e-3));
         // Plain on one half of the ring: the shift there follows its neighbors.
         let mut s = textured_with(1024, -10.0, 0.0, 1.0, false, 0.0, 6.0);
         for g in [&mut s.a, &mut s.b] {
             g.p[400 * STRIP_W..600 * STRIP_W].fill(120.0);
         }
-        let (h, _) = best_shifts(&s, &none).unwrap();
+        let (h, _) = best_shifts(&s, -0.3, &none).unwrap();
         assert!(h.iter().all(|v| (v - 5.0).abs() < 1.5), "{:?}", &h[400..600]);
-        assert!(best_shifts(&s, &AtomicBool::new(true)).is_none());
+        assert!(best_shifts(&s, -0.3, &AtomicBool::new(true)).is_none());
     }
 }

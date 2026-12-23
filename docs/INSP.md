@@ -44,8 +44,8 @@ frame size and component count, color profile segments), the end of the image da
 EOI marker after the start of scan; it cannot occur inside the coded data) and the records that
 follow it (the last 160 kB, as for a DNG). The layout comes from `x5::identify` with the format
 `Insp`; the calibration is the same compact record the DNG carries, read in the photo's own canvas
-(6080 × 3040, the second lens center in the right half) through the shared `dual-x2-1` projection
-(see docs/RAW.md, "Inputs, layouts and camera optics"). `x5::Insp::decode` then decodes the image
+(6080 × 3040, the second lens center in the right half) through the shared `dual-x2-1` projection (Classic). The default,
+`x2-factory-1`, reads the camera's full record, which only the INSP carries (see docs/RAW.md, "Inputs, layouts and camera optics"). `x5::Insp::decode` then decodes the image
 data to RGB and checks the decoded size against the layout.
 
 `rawjob::run_insp` runs on the same background worker as a RAW development with the same messages:

@@ -265,6 +265,18 @@ struct Doc {
     applied: retouch::Stack,
 }
 
+impl Doc {
+    /// Identifies the development and stitching of the pixels in `base` (see `retouch::renew`).
+    fn made_on(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let Some(raw) = &self.raw else { return 0 };
+        let mut h = DefaultHasher::new();
+        let i = &raw.info;
+        (raw.full, i.profile_id, i.profile_revision, &i.engine_version, &i.stitch, i.alignment.requested.id(), i.alignment.algorithm, self.w).hash(&mut h);
+        h.finish()
+    }
+}
+
 #[derive(Clone)]
 struct RawDoc {
     /// Full development (false = quick preview while it runs).
@@ -351,6 +363,13 @@ impl History {
             if snapshot.retouch == *old {
                 snapshot.retouch = new.clone();
             }
+        }
+    }
+
+    /// The fixes of `old` were made again as `new`: every step that has them follows.
+    fn renew_retouch(&mut self, old: &retouch::Stack, new: &retouch::Stack) {
+        for snapshot in self.undo.iter_mut().chain(&mut self.redo).chain(std::iter::once(&mut self.base)) {
+            snapshot.retouch = snapshot.retouch.remapped(old, new);
         }
     }
 }
@@ -3027,6 +3046,8 @@ mod tests {
             rgb: vec![0; 3],
             alpha: vec![255],
             reach: 0.1,
+            job: Arc::new(retouch::Job { method, strokes: vec![], clone_rot: None }),
+            made_on: 0,
         });
         let initial = Snapshot::default();
         let old = initial.retouch.with(patch(retouch::Method::Fill));

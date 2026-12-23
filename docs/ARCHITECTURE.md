@@ -70,7 +70,7 @@ never change the person's settings.
 | `src/lut.rs` | `.cube` LUT reader (1D, 3D, shaper+cube), tetrahedral application, 33³ `.cube` export of the whole grade. |
 | `src/balanced.rs` | Camera-specific Balanced tables for developed RAW panoramas and eligibility rules (camera, profile, engine version). |
 | `src/x5.rs` | Insta360 ONE X2 / X5 support: identify files, parse DNG and INSP containers, lens calibration, geometry registry (`assets/raw/geometry/*.json`), preview/full stitching, output JPEG assembly, `--develop` / `--stitch` checks. |
-| `src/seam.rs` | Seam alignment: one shift per angle for the camera-matched X5 geometry (`seam-shift-1`), sparse optical flow for the others (`seam-flow-2`) with patch matching, consensus, smoothing and local safeguard. |
+| `src/seam.rs` | Seam alignment: one shift per angle for the camera-matched geometries (`seam-shift-1`), sparse optical flow for the others (`seam-flow-2`) with patch matching, consensus, smoothing and local safeguard. |
 | `src/rawjob.rs` | Off-UI RAW jobs: DNG read, stitching an open photo again from its kept lens image (`restitch`), quick preview, RawTherapee run, stitch, 16-bit output, INSP decode/stitch, profile definitions (`PROFILES`). |
 | `src/rawengine.rs` | Optional RawTherapee engine: approved version list (`assets/raw/engines.json`), download, SHA-256 check, extraction, portable/installed discovery, state file, Job Object cleanup. |
 | `src/streetview.rs` | Street View Publish API: OAuth 2.0 for desktop apps with PKCE and a loopback redirect listener, token storage in `%APPDATA%\Pano360`, upload request and response parsing. |
@@ -115,7 +115,8 @@ they cover 360° horizontally; Tilt/Roll require a full 360 × 180° sphere.
 **Retouch.** `App::retouch` (a `retouch::Stack` of `Patch`es) is part of the edit snapshot and undo
 history. `Doc::base` keeps the decoded pixels; `Doc::pano` is `base` with the fixes in `Doc::applied`.
 A new fix runs `retouch::make_patch` on the current `Doc::pano` in the background and blends it in;
-after undo/redo `App::retouch_sync` rebuilds from `base`. Saving, exporting and fixes wait until
+after undo/redo `App::retouch_sync` rebuilds from `base`. Fixes made on another development or stitching are made again there and in
+`switch_worker` (`retouch::renew`). Saving, exporting and fixes wait until
 `applied` matches the history. Saves then use `Doc::pano` as the source pixels (before Turn/Tilt/Roll
 and the grade). The Retouch panel exposes Move, Brush, Eraser, and Clone; while a paint tool is active,
 Space+drag or right/middle-drag moves the view, and the tool returns to Move after a repair or Mark

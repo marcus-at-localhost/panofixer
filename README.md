@@ -187,14 +187,15 @@ need it. Settings (gear icon) shows the engine and lets you switch back or remov
 Stitching is Pano360's own. The **Stitching** panel changes it for the open photo. Your edits and the view stay, a DNG
 is not developed again, and the next photos open the same way:
 
-- **Camera-matched** (X5, default) uses the lens calibration the camera stores in each photo. On six test photos the
-  result matched the camera's own picture to about 0.02° away from the seam and closely at the seam.
-- **Classic** (X5) is the earlier method, for comparing. ONE X2 photos have one method, a shared lens model.
+- **Camera-matched** (default) uses the lens calibration the camera stores in each photo. On six X5 test photos the
+  result matched the camera's own picture to about 0.02° away from the seam and closely at the seam. Two ONE X2 photos
+  matched the maker's export to about 0.1° (Classic: 0.5°).
+- **Classic** is the earlier method of each camera, for comparing.
 - **Align seams** shifts the two lenses' pictures so that near things such as branches or hands meet at the seam. It is
-  on for Camera-matched, and off by default for Classic and the ONE X2, where it can bend straight edges.
+  on for Camera-matched, and off by default for Classic, where it can bend straight edges.
 - The eye icon shows the stitching before your last change while you hold it. Going back to that one is quick.
 
-Undo retouch fixes before you change the stitching. File info shows what was used. The quick preview of a DNG is not
+Retouch fixes are made again on the new picture by themselves. File info shows what was used. The quick preview of a DNG is not
 aligned yet; the seam settles when the full picture appears.
 
 **Lens seams** (footer icon or `S`) shows where to look: the seam runs in the middle between two dashed lines, 4° away

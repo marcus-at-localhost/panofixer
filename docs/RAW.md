@@ -17,8 +17,8 @@ self-test, before any engine is offered or downloaded.
 
 | TIFF model | Sensor (w × h) | Lens layout | Panorama | Horizon | Geometry |
 | --- | --- | --- | --- | --- | --- |
-| Insta360 ONE X2 | 3040 × 6080 | top / bottom | 6080 × 3040 | as shot (manual leveling) | `dual-x2-1` |
-| Insta360 X5 | 11904 × 5952 | left / right | 11904 × 5952 | gravity leveling, applied once | `x5-72mp-1` (default) or `dual-x5-1` |
+| Insta360 ONE X2 | 3040 × 6080 | top / bottom | 6080 × 3040 | as shot (manual leveling) | `x2-factory-1` (default) or `dual-x2-1` |
+| Insta360 X5 | 11904 × 5952 | left / right | 11904 × 5952 | gravity leveling, applied once | `x5-factory-1` (default) or `x5-72mp-1` |
 
 Everything else is refused with the detected model and size, for example ONE X2 3040 × 3040 and X5 5888 × 2944
 (not validated), other cameras, compressed or non-16-bit data, an orientation other than 1, damaged headers,
@@ -133,7 +133,7 @@ name or aspect ratio. Each layout states, separately:
 | record canvas | 3040 × 6080 | 10752 × 5376 | 6080 × 3040 |
 | storage offset of lens 1 (stored − canonical) | 0, 0 | 0, 0 | +3040, −3040 |
 | horizon | as shot | gravity (once, when readable) | as shot |
-| geometries (default first) | `dual-x2-1` | `x5-72mp-1`, `dual-x5-1` | `dual-x2-1` |
+| geometries (default first) | `x2-factory-1`, `dual-x2-1` | `x5-factory-1`, `x5-72mp-1`, `dual-x5-1` | `x2-factory-1`, `dual-x2-1` |
 | output | 6080 × 3040 | 11904 × 5952 | 6080 × 3040 |
 
 The arrangement only decides the lens rectangles. Calibration, horizon, projection, preview color and profile
@@ -200,22 +200,47 @@ rotate into the lens, add ξ to z, divide, distort, scale by the focal length, a
 288 px more than the calibration's on each side, at the same scale. Leveling is the same as in Classic; the seam blend
 weight is `clip(0.5 + 12·z)`. The last valid record counts; implausible values are refused (`x5::factory_record`).
 
-### Choosing the X5 geometry
+### Camera-matched ONE X2 geometry (`x2-factory-1`, the default)
 
-The **Stitching** panel or `--stitch camera|classic` chooses. A photo without the full record uses Classic, and one with
+The same projection, seam blend and alignment with the ONE X2's own record: version 3, 19 values per lens (ξ, focal
+lengths, center, three angles, three unused, 3 radial and 2 tangential terms, canvas 6080 × 3040, lens type), no border.
+Each lens has its own square in the stored frame, so DNG and INSP use the same values.
+
+- INSP photos carry this record. DNGs carry only the compact one. For them (`x5::one_x2_from_compact`) one camera's full
+  record is moved by the difference between the photo's compact record and that camera's. On the measured camera this gives
+  exactly its full record; a DNG and the INSP of the same shot matched to 0.012° in the median. For another ONE X2 body the
+  distortion terms are that camera's, not its own.
+- The two lenses of the measured camera have moved against each other since calibration: over 27 photos from April 2025 to
+  September 2026 they differ across the seam by a wave of about ±1.2° around the ring. The maker's export has the
+  calibrated angles (within 0.1°) and hides the difference at the seam, half per lens. `seam-shift-1` does the same, so it searches
+  half shifts from −1.2° here (`Optics::shift_min`). Without **Align seams** the difference stays visible.
+
+Measured on photos 498 and 499 against two exports of the maker's software (`research/x2-factory-test`): similarity within 3° of
+the seam 0.777 and 0.764 (`dual-x2-1`: 0.452 and 0.517); direction error 0.13° and 0.11° in the median (0.57° and
+0.51°). On 20 varied INSP photos the mean color difference of the lenses at the seam fell from 21.6 to 15.3 levels
+(`dual-x2-1` with `seam-flow-2`: 19.4; two of the 20 were slightly worse than Classic).
+
+### Choosing the geometry
+
+The **Stitching** panel or `--stitch camera|classic` (`--method` for INSP) chooses. Classic means `x5-72mp-1` for the X5 and
+`dual-x2-1` for the ONE X2. An X5 photo without the full record uses Classic, and one with
 only the compact record uses the shared model. The geometry ID is part of the provenance (`Software` EXIF tag, File
 info, `--develop` report).
 
 A change in the panel runs `rawjob::restitch`: the kept lens image is read, aligned and stitched again. INSP photos are
 decoded again. The stitching before is kept losslessly in memory like a previous RAW profile (one of them at a time), so
-going back is quick and gives identical pixels. Retouch fixes must be undone first, because they are patches of the old
-picture.
+going back is quick and gives identical pixels.
+
+Retouch fixes are patches of the old picture. Each keeps what was marked and how it was made (`Patch::job`), so
+`retouch::renew` makes them again in order as part of the change; a new RAW profile does the same. Undo and redo steps
+follow. The version for each picture is kept while the photo is open, so going back gives the same fix. If an AI model
+is gone, the built-in fill is used and a message says so.
 
 ### Seam alignment of the camera-matched geometry (`seam-shift-1`)
 
 1. Both lenses are unrolled along the seam at full resolution (11904 positions around it) and reduced to fine detail
    (Gaussian σ 1.5 minus σ 12).
-2. For 90 half shifts from −0.3° to 2.4°, each window (2° across, 2.9° along the seam) gets a dissimilarity:
+2. For the half shifts from −0.3° (ONE X2 −1.2°) to 2.4°, each window (2° across, 2.9° along the seam) gets a dissimilarity:
    1 − normalized correlation, with a constant that keeps sky noise from counting.
 3. The best smooth path around the ring picks one shift every 0.5°; jumps cost 0.02 per pixel, at most 1. The path is
    smoothed over 13 positions. Plain areas follow their neighbors.
@@ -228,7 +253,7 @@ Measured on six X5 photos (083, 087, 102, 103, 135, 140) against the camera's ow
 error of matched points over the whole picture 0.015–0.019° in the median, 0.034–0.044° at the 90th percentile.
 Estimation takes about 1 s.
 
-### Seam alignment with optical flow (Classic and ONE X2, optional, `seam.rs`)
+### Seam alignment with optical flow (Classic, optional, `seam.rs`)
 
 Off by default; **Align seams** in the Stitching panel turns it on for the open photo and the next ones.
 

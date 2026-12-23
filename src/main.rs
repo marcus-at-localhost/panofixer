@@ -238,21 +238,29 @@ fn engine_cli(args: &[std::ffi::OsString]) -> i32 {
     if res.is_ok() { 0 } else { 1 }
 }
 
-/// `--stitch <photo.insp> <out.jpg> [--alignment standard|flow] [--width N]`: stitch one of the
+/// `--stitch <photo.insp> <out.jpg> [--method camera|classic] [--alignment standard|flow] [--width N]`: stitch one of the
 /// camera's 360° photos without the window (for testing and unattended use), checked the same way
 /// as when it is dropped into the window; no RAW engine is involved. Writes `<out.jpg>.json` with
 /// the timings, the alignment result or the error. `--stitch <photo.insp | folder> <report.json>
 /// --check` only checks the photo, or every photo in the folder, and writes the results.
 fn stitch_cli(args: &[std::ffi::OsString]) -> i32 {
     use std::sync::atomic::AtomicBool;
-    const USAGE: &str = "usage: pano360 --stitch <photo.insp> <out.jpg> [--alignment standard|flow] [--width N] | --stitch <photo.insp | folder> <report.json> --check";
+    const USAGE: &str = "usage: pano360 --stitch <photo.insp> <out.jpg> [--method camera|classic] [--alignment standard|flow] [--width N] | --stitch <photo.insp | folder> <report.json> --check";
     let (mut path, mut out, mut width) = (None, None, None::<usize>);
     let mut check = false;
     let mut alignment = seam::Wish::default();
+    let mut method = x5::StitchChoice::Camera;
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.to_str() {
             Some("--check") => check = true,
+            Some("--method") => match it.next().and_then(|v| v.to_str()).and_then(x5::StitchChoice::parse) {
+                Some(v) => method = v,
+                None => {
+                    eprintln!("--method must be camera or classic");
+                    return 2;
+                }
+            },
             Some("--alignment") => match it.next().and_then(|v| v.to_str()).and_then(seam::Alignment::parse) {
                 Some(v) => alignment = seam::Wish::both(v),
                 None => {
@@ -337,7 +345,7 @@ fn stitch_cli(args: &[std::ffi::OsString]) -> i32 {
     };
     let (tx, rx) = std::sync::mpsc::channel();
     let cancel = Arc::new(AtomicBool::new(false));
-    rawjob::spawn_insp(path, rawjob::Options { width, alignment, ..Default::default() }, cancel, tx, || {});
+    rawjob::spawn_insp(path, rawjob::Options { stitch: method, width, alignment, ..Default::default() }, cancel, tx, || {});
     let mut last = String::new();
     let res = loop {
         match rx.recv() {

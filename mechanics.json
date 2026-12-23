@@ -567,13 +567,13 @@
   {
    "name": "RAW stitch geometry",
    "group": "raw",
-   "value": "ONE X2 dual-x2-1; X5 x5-factory-1 (default) or x5-72mp-1; dual-x5-1 only without both records",
+   "value": "ONE X2 x2-factory-1 (default) or dual-x2-1; X5 x5-factory-1 (default) or x5-72mp-1; dual-x5-1 only without both records",
    "source": "src/x5.rs Geometry::for_capture, StitchChoice"
   },
   {
    "name": "RAW seam blend slope",
    "group": "raw",
-   "value": "x5-factory-1 and x5-72mp-1: 12; dual-*: 18",
+   "value": "x5-factory-1, x2-factory-1 and x5-72mp-1: 12; dual-*: 18",
    "unit": "per unit z",
    "source": "src/x5.rs FACTORY_SLOPE, CLASSIC_SLOPE, assets/raw/geometry/*.json blend_slope"
   },
@@ -642,15 +642,15 @@
   },
   {
    "name": "Seam alignment",
-   "value": "on for x5-factory-1, off for other geometries",
+   "value": "on for x5-factory-1 and x2-factory-1, off for other geometries",
    "group": "raw",
    "source": "src/seam.rs Wish; src/app.rs Settings::align_camera, Settings::seam_flow"
   },
   {
-   "name": "Seam shift alignment (x5-factory-1)",
-   "value": "seam-shift-1: half shift -0.3 to 2.4 degrees, window 66 x 97 of 11904 ring positions, one shift every 16",
+   "name": "Seam shift alignment (x5-factory-1, x2-factory-1)",
+   "value": "seam-shift-1: half shift -0.3 (ONE X2 -1.2) to 2.4 degrees, window 66 x 97 of 11904 ring positions, one shift every 16",
    "group": "raw",
-   "source": "src/seam.rs SHIFT_MIN_DEG, SHIFT_MAX_DEG, SHIFT_HALF, SHIFT_ROWS, SHIFT_STEP"
+   "source": "src/seam.rs SHIFT_MAX_DEG, SHIFT_HALF, SHIFT_ROWS, SHIFT_STEP"
   },
   {
    "name": "Seam shift alignment fade",

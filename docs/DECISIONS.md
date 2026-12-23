@@ -114,7 +114,7 @@ gravity records; ONE X2 files stay as shot and are leveled manually.
 **Decision:** The stitcher is split into a format/layout layer (DNG vs INSP, camera, optics, seam
 capability), a geometry layer (shared-model calibrations stored as JSON in `assets/raw/geometry/`:
 `dual-x2-1` and `dual-x5-1`; the classic X5 geometry `x5-72mp-1` is built in), and a stitching
-stage. ONE X2 always uses the shared model; X5 defaults to classic and offers the experimental
+stage (since D26 and D27 both cameras default to their own calibration). ONE X2 always used the shared model; X5 defaults to classic and offers the experimental
 shared model in Settings → Stitching.
 **Why:** INSP photos, ONE X2 DNGs and X5 DNGs share the same seam and output code without
 duplicating the math. The classic X5 path is the tested default; the shared model (which won on four
@@ -309,3 +309,15 @@ would cost about 425 MB on top of the panorama; developing again takes 15 s or m
 <https://github.com/rgryta/insta360-stitch>; the 288-pixel border of the RAW image and the alignment come from our own
 measurements (`research/camera-reference-test`). The code is our own. The camera maker holds patents on template
 matching with region expansion for this purpose; `seam-shift-1` searches a cost table for the smoothest path instead.
+
+## D27 – The ONE X2 uses its own lens calibration too, and retouch fixes follow the picture
+
+**Decision:** `x2-factory-1` with `seam-shift-1` is the ONE X2 default for INSP and DNG. `dual-x2-1` stays as Classic.
+DNGs lack the full record, so it is derived from their compact one and a built-in record of one camera. The lens tilt that
+the measured camera has gained since calibration is not corrected; the seam alignment absorbs it.
+**Why:** Refitting the shared model was the plan, but the camera's own values were already in every INSP. Against two exports
+of the maker's software they cut the direction error from about 0.5° to 0.1°. The exports keep the calibrated angles as well,
+and the tilt belongs to one body, so correcting it would move away from the reference and could be wrong for others.
+**Retouch:** A new stitching or RAW profile makes the fixes again instead of asking the person to undo them first: nobody
+can know that rule, and the marks are directions that fit every stitching. Old patches are kept per picture because the
+built-in fill is not repeatable to the pixel and an AI fill takes seconds.

@@ -13,10 +13,9 @@ The highest-value open work because it needs real camera files and cannot be set
   study scene. Tune the safeguard or default from evidence.
 - Confirm INSP stitching quality and save output on more ONE X2 360° photos.
 
-## 1b. Stitching after the camera-matched X5 method
+## 1b. Stitching after the camera-matched method
 
-- **ONE X2 lens model:** its shared model is about 0.5° off in the median against two desktop exports. Refit it, then try
-  `seam-shift-1` there too.
+- Check camera-matched stitching on a second ONE X2 and a second X5, above all a ONE X2 DNG (its full record is derived).
 - Color matching of the two lenses near the seam, checked on real photos first.
 - Align the seam in the quick preview of a DNG.
 

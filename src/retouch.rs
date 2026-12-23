@@ -18,7 +18,7 @@
 use crate::render::{self, Level, Mat3, Pano, Placement};
 use rayon::prelude::*;
 use std::f32::consts::PI;
-use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::sync::Arc;
 
 /// Patch side of the content-aware fill: 7 × 7 pixels.
@@ -190,6 +190,10 @@ pub struct Patch {
     pub alpha: Vec<u8>,
     /// Angular radius (radians) of the area the mask covers.
     pub reach: f32,
+    /// How it was made, to make it again when the pixels below change. The versions of one fix share it.
+    pub job: Arc<Job>,
+    /// The development and stitching it was made on.
+    pub made_on: u64,
 }
 
 /// The applied fixes, in order (part of the edit history; compared by identity).
@@ -213,6 +217,12 @@ impl Stack {
         let mut v: Vec<Arc<Patch>> = self.0.as_ref().clone();
         v.push(p);
         Stack(Arc::new(v))
+    }
+
+    /// The same steps with the fixes of `old` replaced by those at the same place in `new`.
+    pub fn remapped(&self, old: &Stack, new: &Stack) -> Stack {
+        let swap = |p: &Arc<Patch>| old.0.iter().position(|o| Arc::ptr_eq(o, p)).and_then(|i| new.0.get(i)).unwrap_or(p).clone();
+        Stack(Arc::new(self.0.iter().map(swap).collect()))
     }
 
     pub fn replacing_last(&self, patch: Arc<Patch>) -> Stack {
@@ -417,7 +427,8 @@ fn distance_to(mask: &[bool], w: usize, h: usize) -> Vec<f32> {
 // ---------------------------------------------------------------------------------------------
 // Making a fix
 
-/// What a fix needs from the open panorama.
+/// What a fix needs from the open panorama. Directions, so it fits any stitching of the photo.
+#[derive(Clone, Debug)]
 pub struct Job {
     pub method: Method,
     pub strokes: Vec<Stroke>,
@@ -425,8 +436,8 @@ pub struct Job {
     pub clone_rot: Option<Mat3>,
 }
 
-/// Compute one fix from the current (already retouched) panorama.
-pub fn make_patch(pano: &Pano, job: &Job) -> Result<Patch, String> {
+/// Compute one fix from the current (already retouched) panorama. `made_on` identifies its base.
+pub fn make_patch(pano: &Pano, job: &Job, made_on: u64) -> Result<Patch, String> {
     let (center, radius) = extent(&job.strokes).ok_or("Mark the area first.")?;
     if radius.to_degrees() > MAX_AREA_DEG {
         return Err(format!("The marked area is too large ({:.0}° across). Fix it in parts of up to {:.0}°.", radius.to_degrees() * 2.0, MAX_AREA_DEG * 2.0));
@@ -499,7 +510,7 @@ pub fn make_patch(pano: &Pano, job: &Job) -> Result<Patch, String> {
         }
     }
     let rgb8: Vec<u8> = rgb.iter().flat_map(|c| [c[0].round().clamp(0.0, 255.0) as u8, c[1].round().clamp(0.0, 255.0) as u8, c[2].round().clamp(0.0, 255.0) as u8]).collect();
-    Ok(Patch { method: job.method, frame, tan_half, n, rgb: rgb8, alpha, reach: reach + 0.002 })
+    Ok(Patch { method: job.method, frame, tan_half, n, rgb: rgb8, alpha, reach: reach + 0.002, job: Arc::new(job.clone()), made_on })
 }
 
 /// Square crop around the hole for the AI model: the hole's bounding box × AI_CONTEXT, inside the
@@ -942,6 +953,38 @@ pub fn rebuild(base: &Pano, patches: &[Arc<Patch>]) -> Pano {
     let mut l0 = Level { w: src.w, h: src.h, rgb: src.rgb.clone() };
     apply(&mut l0, &base.placement, patches);
     Pano::new(l0, base.placement)
+}
+
+/// Blend `stack` into `base`. Fixes made on another development or stitching are made again first,
+/// each on the result of those before it. An AI fix whose model is gone gets the built-in fill; one
+/// that cannot be made again at all keeps its old pixels. A version in `known` is used as it is, so
+/// going back gives the same pixels at once. `None` when canceled.
+pub fn renew(base: &Pano, stack: &Stack, known: &[Arc<Patch>], made_on: u64, cancel: &AtomicBool) -> Option<(Pano, Stack)> {
+    if stack.0.iter().all(|p| p.made_on == made_on) {
+        return Some((rebuild(base, &stack.0), stack.clone()));
+    }
+    let src = &base.levels[0];
+    // Without the smaller levels: only full-resolution pixels are read here.
+    let mut work = Pano { levels: vec![Level { w: src.w, h: src.h, rgb: src.rgb.clone() }], placement: base.placement };
+    let mut done = Stack::default();
+    for p in stack.0.iter() {
+        if cancel.load(Relaxed) {
+            return None;
+        }
+        let again = |job: &Job| make_patch(&work, job, made_on).ok().map(|new| Arc::new(Patch { job: p.job.clone(), ..new }));
+        let new = if p.made_on == made_on {
+            p.clone()
+        } else if let Some(k) = known.iter().find(|k| k.made_on == made_on && Arc::ptr_eq(&k.job, &p.job)) {
+            k.clone()
+        } else {
+            let builtin = || p.job.method.ai_model().and_then(|_| again(&Job { method: Method::Fill, ..(*p.job).clone() }));
+            again(&p.job).or_else(builtin).unwrap_or_else(|| p.clone())
+        };
+        apply(&mut work.levels[0], &base.placement, std::slice::from_ref(&new));
+        done = done.with(new);
+    }
+    let level = work.levels.pop()?;
+    Some((Pano::new(level, base.placement), done))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1490,8 +1533,47 @@ mod tests {
     }
 
     #[test]
+    fn fixes_are_made_again_on_another_stitching() {
+        // The same scene in two brightnesses with a black spot: each fix must take its surroundings
+        // from the picture it is shown on.
+        let (w, h) = (1024usize, 512usize);
+        let spot = |v: u8| {
+            let mut rgb = vec![v; w * h * 3];
+            for y in 246..266 {
+                for x in 502..522 {
+                    rgb[(y * w + x) * 3..][..3].fill(0);
+                }
+            }
+            let placement = Placement { full_w: w as f32, full_h: h as f32, left: 0.0, top: 0.0, crop_w: w as f32, crop_h: h as f32 };
+            Pano::new(Level { w, h, rgb }, placement)
+        };
+        let (a, b, go) = (spot(90), spot(180), AtomicBool::new(false));
+        let job = |method| Job { method, strokes: vec![vec![Stamp { dir: render::lonlat_to_dir(0.0, 0.0), r: 6.0f32.to_radians() }].into()], clone_rot: None };
+        let first = Arc::new(make_patch(&a, &job(Method::Fill), 1).unwrap());
+        let turn = rotation_between(render::lonlat_to_dir(0.0, 0.0), render::lonlat_to_dir(0.5, 0.0));
+        let second = Arc::new(make_patch(&a, &Job { clone_rot: Some(turn), ..job(Method::Clone) }, 1).unwrap());
+        let old = Stack::default().with(first.clone()).with(second);
+        let middle = |p: &Pano| p.levels[0].rgb[(256 * w + 512) * 3];
+
+        let (same, kept) = renew(&a, &old, &[], 1, &go).unwrap();
+        assert!(kept == old && middle(&same).abs_diff(90) < 3);
+        let (pano, new) = renew(&b, &old, &[], 2, &go).unwrap();
+        assert!(middle(&pano).abs_diff(180) < 3, "{}", middle(&pano));
+        assert!(new.len() == 2 && new.0.iter().all(|p| p.made_on == 2) && new.0[1].method == Method::Clone);
+        // Going back gives the first fixes and pixels again.
+        let (back, first_again) = renew(&a, &new, &old.0, 1, &go).unwrap();
+        assert!(first_again == old);
+        assert!(back.levels[0].rgb == same.levels[0].rgb);
+        // Other steps that share a fix follow; the rest stays.
+        let one = Stack::default().with(first);
+        assert!(Arc::ptr_eq(&one.remapped(&old, &new).0[0], &new.0[0]));
+        assert!(new.remapped(&old, &one) == new);
+        assert!(renew(&b, &old, &[], 2, &AtomicBool::new(true)).is_none());
+    }
+
+    #[test]
     fn stack_compares_by_identity() {
-        let p = Arc::new(Patch { method: Method::Fill, frame: frame_for([0.0, -1.0, 0.0]), tan_half: 0.5, n: 2, rgb: vec![0; 12], alpha: vec![0; 4], reach: 0.1 });
+        let p = Arc::new(Patch { method: Method::Fill, frame: frame_for([0.0, -1.0, 0.0]), tan_half: 0.5, n: 2, rgb: vec![0; 12], alpha: vec![0; 4], reach: 0.1, job: Arc::new(Job { method: Method::Fill, strokes: vec![], clone_rot: None }), made_on: 0 });
         let a = Stack::default().with(p.clone());
         let b = Stack::default().with(p);
         assert!(a == b);
@@ -1550,7 +1632,7 @@ mod tests {
             }
         });
         let job = Job { method: Method::Fill, strokes: vec![vec![Stamp { dir: [0.0, -1.0, 0.0], r: 15f32.to_radians() }].into()], clone_rot: None };
-        let patch = make_patch(&pano, &job).unwrap();
+        let patch = make_patch(&pano, &job, 0).unwrap();
         let out = rebuild(&pano, &[Arc::new(patch)]);
         let l = &out.levels[0];
         // Nadir rows are no longer dark.
@@ -1576,7 +1658,7 @@ mod tests {
         let t = render::lonlat_to_dir(-0.6, 0.0);
         let s = render::lonlat_to_dir(0.6, 0.0);
         let job = Job { method: Method::Clone, strokes: vec![vec![Stamp { dir: t, r: 0.1 }].into()], clone_rot: Some(rotation_between(t, s)) };
-        let patch = make_patch(&pano, &job).unwrap();
+        let patch = make_patch(&pano, &job, 0).unwrap();
         let out = rebuild(&pano, &[Arc::new(patch)]);
         let (lon, _) = (-0.6f32, 0.0f32);
         let x = ((lon / (2.0 * PI) + 0.5) * w as f32) as usize;
@@ -1598,7 +1680,7 @@ mod tests {
         let deg: f32 = std::env::var("PANO360_RETOUCH_DEG").ok().and_then(|v| v.parse().ok()).unwrap_or(20.0);
         let job = Job { method: Method::Fill, strokes: vec![vec![Stamp { dir: [0.0, -1.0, 0.0], r: deg.to_radians() }].into()], clone_rot: None };
         let t0 = std::time::Instant::now();
-        let patch = make_patch(&pano, &job).unwrap();
+        let patch = make_patch(&pano, &job, 0).unwrap();
         let t1 = t0.elapsed();
         let out = rebuild(&pano, &[Arc::new(patch)]);
         println!("fill {:.2} s, total {:.2} s", t1.as_secs_f32(), t0.elapsed().as_secs_f32());
@@ -1636,7 +1718,7 @@ mod tests {
             .collect();
         let job = Job { method, strokes: vec![stamps.into()], clone_rot: None };
         let t0 = std::time::Instant::now();
-        let patch = make_patch(&pano, &job).unwrap();
+        let patch = make_patch(&pano, &job, 0).unwrap();
         println!("{method:?} {:.2} s", t0.elapsed().as_secs_f32());
         let out = rebuild(&pano, &[Arc::new(patch)]);
         let l = &out.levels[0];

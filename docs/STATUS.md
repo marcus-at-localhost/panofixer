@@ -1,6 +1,6 @@
 # Status
 
-_Last updated: 2026-12-23, after camera-matched stitching. Update this file after every completed task._
+_Last updated: 2026-12-24, after camera-matched stitching for the ONE X2. Update this file after every completed task._
 
 **Camera-matched stitching and Stitching panel (unreleased):** the X5 default is `x5-factory-1` with `seam-shift-1` (D26,
 [RAW.md](RAW.md)); the panel stitches the open photo again from the lens image kept in its job folder. Verification on 2026-12-23
@@ -8,6 +8,13 @@ _Last updated: 2026-12-23, after camera-matched stitching. Update this file afte
 (18 of 18); both kinds of photo switched by keyboard; six X5 photos compared with the camera's JPEGs (RAW.md). Stitching
 again takes about 7 s for an X5 DNG and 2 s for a ONE X2 INSP on the test PC.
 - Not tested: a second X5 body, an X5 photo from another firmware than 1.13.21, near objects closer than the 2.4° limit.
+
+**Camera-matched ONE X2 and retouch across stitchings (unreleased):** `x2-factory-1` is the ONE X2 default (D27, RAW.md);
+retouch fixes are made again after a new stitching or RAW profile. Verification on 2026-12-24 (Windows x64 GNU): 158 unit
+tests passed, 4 ignored; the self-test passed with a real X5 DNG (22 of 22 steps), including a fix that comes along and returns
+to identical pixels; two photos compared with the maker's exports, 23 more INSP photos measured, one DNG compared with its INSP.
+- Not tested: a second ONE X2 body, AI fixes across a new stitching with a real model, fixes across a new RAW profile in
+  the window (same code).
 
 **Lens seams (unreleased):** `S` or the footer icon marks where the two lenses meet with dashes 4° beside the seam, and
 an edge arrow when no seam is in view. `Provenance::seam` holds the seam position of a stitched photo;
@@ -186,7 +193,7 @@ The items below are implemented and covered by tests and/or the self-test.
   previous development kept for instant compare, save as new JPEG.
 - **INSP (ONE X2 360° photos):** parsed, decoded and stitched without a RAW engine; save as new
   JPEG; source never changed.
-- **Optical-flow seam alignment (Classic and ONE X2):** off by default, local safeguard.
+- **Optical-flow seam alignment (Classic):** off by default, local safeguard.
 - **Google Street View publishing:** checks, confirmation, OAuth via the person's own Google Cloud
   desktop client, upload, and a lossless XMP marker in the photo; history fallback file.
 - **Windows integration:** files as arguments ("Open With", drag many files), Page Up/Down browsing
@@ -224,7 +231,7 @@ Feature detail is in [README.md](../README.md), [MECHANICS.md](MECHANICS.md),
   when they cover 360° horizontally.
 - **XMP size:** a main XMP packet larger than 65,533 bytes (rare) cannot be rewritten; Extended XMP
   segments are kept unchanged.
-- **Optical-flow seam alignment (Classic and ONE X2):** experimental; the quick preview keeps the base geometry; can bend
+- **Optical-flow seam alignment (Classic):** experimental; the quick preview keeps the base geometry; can bend
   straight edges despite improved average lens agreement (see open questions).
 - **Publishing:** requires the person's own Google Cloud project; Google reviews new photos before
   they appear on the map. The executable is unsigned.

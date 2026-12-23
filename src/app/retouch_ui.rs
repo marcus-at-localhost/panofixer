@@ -46,8 +46,14 @@ pub struct Done {
     base: Arc<Pano>,
     expected: retouch::Stack,
     action: FixAction,
-    res: Result<(Option<Arc<retouch::Patch>>, Arc<Pano>), String>,
+    res: Result<(Fixed, Arc<Pano>), String>,
     secs: f32,
+}
+
+/// What a run made.
+enum Fixed {
+    One(Arc<retouch::Patch>),
+    All(retouch::Stack),
 }
 
 enum FixAction {
@@ -71,6 +77,8 @@ pub struct RetouchUi {
     /// The clone stroke being painted.
     pub clone_stroke: Option<Vec<Stamp>>,
     map: retouch::MarkMap,
+    /// Every version of this photo's fixes, one per development and stitching they were shown on.
+    pub(super) versions: Vec<Arc<retouch::Patch>>,
     marks_gen: u64,
     /// A stroke is being painted (the press started in the view).
     painting: bool,
@@ -131,6 +139,7 @@ impl Default for RetouchUi {
             nadir_deg: NADIR_DEFAULT_DEG,
             strokes: Vec::new(),
             clone_stroke: None,
+            versions: Vec::new(),
             map: retouch::MarkMap::default(),
             marks_gen: 0,
             painting: false,
@@ -436,6 +445,7 @@ impl App {
         }
         let doc = self.doc.as_ref().unwrap();
         let base = doc.base.clone();
+        let made_on = doc.made_on();
         let source = doc.pano.clone();
         let job = retouch::Job { method, strokes: strokes.clone(), clone_rot: self.rt.clone_rot };
         let build_from = source.clone();
@@ -446,9 +456,9 @@ impl App {
         };
         self.set_retouch_before(false);
         self.run_fix(ctx, &label, base, action, move || {
-            let patch = Arc::new(retouch::make_patch(&build_from, &job)?);
+            let patch = Arc::new(retouch::make_patch(&build_from, &job, made_on)?);
             let pano = retouch::rebuild(&build_from, std::slice::from_ref(&patch));
-            Ok((Some(patch), Arc::new(pano)))
+            Ok((Fixed::One(patch), Arc::new(pano)))
         });
     }
 
@@ -464,7 +474,7 @@ impl App {
             return;
         }
         let comparison = self.active_comparison().unwrap();
-        let base = self.doc.as_ref().unwrap().base.clone();
+        let (base, made_on) = self.doc.as_ref().map(|d| (d.base.clone(), d.made_on())).unwrap();
         let source = comparison.source.clone();
         let job = retouch::Job { method, strokes: comparison.strokes.clone(), clone_rot: None };
         self.set_retouch_before(false);
@@ -472,10 +482,10 @@ impl App {
         self.run_fix(ctx, &label, base, FixAction::Compare, move || {
             let patch = match cached {
                 Some(patch) => patch,
-                None => Arc::new(retouch::make_patch(&source, &job)?),
+                None => Arc::new(retouch::make_patch(&source, &job, made_on)?),
             };
             let pano = retouch::rebuild(&source, std::slice::from_ref(&patch));
-            Ok((Some(patch), Arc::new(pano)))
+            Ok((Fixed::One(patch), Arc::new(pano)))
         });
     }
 
@@ -485,7 +495,7 @@ impl App {
         label: &str,
         base: Arc<Pano>,
         action: FixAction,
-        run: impl FnOnce() -> Result<(Option<Arc<retouch::Patch>>, Arc<Pano>), String> + Send + 'static,
+        run: impl FnOnce() -> Result<(Fixed, Arc<Pano>), String> + Send + 'static,
     ) {
         let expected = self.retouch.clone();
         let (tx, rx) = channel();
@@ -539,11 +549,29 @@ impl App {
             return;
         }
         let base = doc.base.clone();
+        let made_on = doc.made_on();
+        let known = self.rt.versions.clone();
         let source = base.clone();
         let stack = self.retouch.clone();
         self.run_fix(ctx, "Applying retouch…", base, FixAction::Rebuild, move || {
-            Ok((None, Arc::new(retouch::rebuild(&source, &stack.0))))
+            let (pano, stack) = retouch::renew(&source, &stack, &known, made_on, &Default::default()).ok_or("Canceled.")?;
+            Ok((Fixed::All(stack), Arc::new(pano)))
         });
+    }
+
+    /// Fixes were made again for other pixels: the edit state and every history step follow.
+    pub(super) fn fixes_renewed(&mut self, old: &retouch::Stack, new: &retouch::Stack) {
+        if old != new {
+            self.history.renew_retouch(old, new);
+            self.retouch = self.retouch.remapped(old, new);
+            for p in old.0.iter().chain(new.0.iter()) {
+                if !self.rt.versions.iter().any(|v| Arc::ptr_eq(v, p)) {
+                    self.rt.versions.push(p.clone());
+                }
+            }
+            // Its other results belong to the old pixels.
+            self.rt.comparison = None;
+        }
     }
 
     fn finish_fix(&mut self, ctx: &egui::Context, done: Done) {
@@ -553,7 +581,7 @@ impl App {
         match done.res {
             Ok((patch, pano)) => {
                 match (done.action, patch) {
-                    (FixAction::Apply { method, strokes, source }, Some(patch)) => {
+                    (FixAction::Apply { method, strokes, source }, Fixed::One(patch)) => {
                         self.retouch = self.retouch.with(patch.clone());
                         self.rt.comparison = (method != Method::Clone).then(|| Comparison {
                             source, strokes, options: vec![patch],
@@ -569,7 +597,7 @@ impl App {
                         self.rt.tool = Tool::Look;
                         self.rt.last_secs = done.secs;
                     }
-                    (FixAction::Compare, Some(patch)) => {
+                    (FixAction::Compare, Fixed::One(patch)) => {
                         let old = self.retouch.clone();
                         let new = old.replacing_last(patch.clone());
                         self.history.replace_retouch(&old, &new);
@@ -581,7 +609,7 @@ impl App {
                             }
                         }
                     }
-                    (FixAction::Rebuild, None) => {}
+                    (FixAction::Rebuild, Fixed::All(stack)) => self.fixes_renewed(&done.expected, &stack),
                     _ => return,
                 }
                 let doc = self.doc.as_mut().unwrap();
