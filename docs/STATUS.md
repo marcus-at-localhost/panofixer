@@ -2,21 +2,21 @@
 
 _Last updated: 2026-12-24, after camera-matched stitching for the ONE X2. Update this file after every completed task._
 
-**Camera-matched stitching and Stitching panel (unreleased):** the X5 default is `x5-factory-1` with `seam-shift-1` (D26,
+**Camera-matched stitching and Stitching panel (0.9.0):** the X5 default is `x5-factory-1` with `seam-shift-1` (D26,
 [RAW.md](RAW.md)); the panel stitches the open photo again from the lens image kept in its job folder. Verification on 2026-12-23
 (Windows x64 GNU): 156 unit tests passed, 4 ignored; the self-test passed with a real X5 DNG (22 of 22 steps) and without
 (18 of 18); both kinds of photo switched by keyboard; six X5 photos compared with the camera's JPEGs (RAW.md). Stitching
 again takes about 7 s for an X5 DNG and 2 s for a ONE X2 INSP on the test PC.
 - Not tested: a second X5 body, an X5 photo from another firmware than 1.13.21, near objects closer than the 2.4° limit.
 
-**Camera-matched ONE X2 and retouch across stitchings (unreleased):** `x2-factory-1` is the ONE X2 default (D27, RAW.md);
+**Camera-matched ONE X2 and retouch across stitchings (0.9.0):** `x2-factory-1` is the ONE X2 default (D27, RAW.md);
 retouch fixes are made again after a new stitching or RAW profile. Verification on 2026-12-24 (Windows x64 GNU): 158 unit
 tests passed, 4 ignored; the self-test passed with a real X5 DNG (22 of 22 steps), including a fix that comes along and returns
 to identical pixels; two photos compared with the maker's exports, 23 more INSP photos measured, one DNG compared with its INSP.
 - Not tested: a second ONE X2 body, AI fixes across a new stitching with a real model, fixes across a new RAW profile in
   the window (same code).
 
-**Lens seams (unreleased):** `S` or the footer icon marks where the two lenses meet with dashes 4° beside the seam, and
+**Lens seams (0.9.0):** `S` or the footer icon marks where the two lenses meet with dashes 4° beside the seam, and
 an edge arrow when no seam is in view. `Provenance::seam` holds the seam position of a stitched photo;
 `App::saved_seams` keeps it for JPEGs saved in the same session only. Verification on 2026-12-23: 150 unit tests passed,
 4 ignored; all 17 default self-test steps passed; looked at on a ONE X2 INSP photo (flat, 360°, fisheye, planet) and an
@@ -152,7 +152,8 @@ are unchanged. The gap to the camera JPEG remains open for a future decision.
 
 ## Snapshot
 
-- **Version:** 0.8.0 is the latest release (2026-12-22). It contains the interface redesign.
+- **Version:** 0.9.0 is the latest release (2026-12-24). It contains camera-matched stitching for the X5 and ONE X2, the
+  Stitching panel and the lens seam marker. The published file passed its checksum and the self-test (18 of 18).
 - **Code state:** The redesign changes the interface only. Saving, RAW development, stitching and retouch processing
   work as in 0.7.1.
 - **Verification (2026-12-22, Windows x64 GNU toolchain):**
