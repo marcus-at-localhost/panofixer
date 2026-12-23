@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.9.0] - 2026-12-24
+
 ### Added
 
 - **Camera-matched stitching for the X5 and the ONE X2, now the default:** It uses the lens calibration the camera stores in each photo
