@@ -122,6 +122,8 @@ of five study scenes and lost on one) stays opt-in until it is more reliable.
 
 ## D12 – Optical-flow seam alignment is opt-in and locally guarded
 
+_Changed by D26 for the camera-matched X5 geometry; the switch is now **Align seams** in the Stitching panel._
+
 **Decision:** "Improve seams with optical flow" (Settings → Stitching, off by default) estimates
 how the two lenses' images are offset along the seam and moves both halfway within a band around
 the seam, leaving blend weights unchanged. A local safeguard keeps a correction only where
@@ -289,3 +291,21 @@ strength; LaMa tiles stay unguarded.
 5–7× faster on large areas but its tiles invented sharp ladder and grid lines in large holes; the
 guard removed them on real photos while keeping texture next to real detail. Keeping both as methods
 reuses the existing same-mask comparison instead of a separate model setting.
+
+## D26 – The X5 is stitched with the camera's own lens calibration
+
+**Decision:** `x5-factory-1` ("Camera-matched") is the X5 default: the lens values stored in each photo, with the
+standard unified lens formula, and `seam-shift-1`, one shift across the seam per angle, half per lens, fading out over
+15°. It is aligned by default; D12 still holds for all other geometries. Classic stays selectable. The shared model
+only opens X5 photos that have neither other record. Saved settings got new names, so everybody starts with the new
+default once.
+**Why:** The camera writes its own panorama beside each DNG, which gives a reference. Against it, on six photos, the
+new method scored 0.88–0.94 at the seam (Classic with alignment 0.47–0.66; 1 is identical) and was 0.02° off
+over the whole picture. On the one photo measured with all three, Classic was 0.05° off and shared 1°. With exact lenses, near objects can only move across the seam, so one number per angle
+is enough and nothing can bend along it.
+**Stitching again:** The developed lens image stays on disk in the job folder while the photo is open. In memory it
+would cost about 425 MB on top of the panorama; developing again takes 15 s or more.
+**Provenance:** The meaning of the record's fields was found with the help of the open-source project
+<https://github.com/rgryta/insta360-stitch>; the 288-pixel border of the RAW image and the alignment come from our own
+measurements (`research/camera-reference-test`). The code is our own. The camera maker holds patents on template
+matching with region expansion for this purpose; `seam-shift-1` searches a cost table for the smoothest path instead.

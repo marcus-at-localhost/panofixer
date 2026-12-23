@@ -25,7 +25,8 @@ returns a failure status when no INSP files are found, a file is refused or the 
 
 ## Find your way around
 
-- **Icon strip** (far right): View, Color, Recenter & level, Retouch, 360° metadata, Street View and File info. One
+- **Icon strip** (far right): View, Stitching (RAW and INSP photos), Color, Recenter & level, Retouch, 360° metadata,
+  Street View and File info. One
   panel is open at a time; click its icon again to close it. A blue dot marks a tool that changed something, a red
   dot something that is missing.
 - **Top bar**: open and browse, 360° or flat view, undo and redo, export, shortcuts, settings and **Save**. The arrow
@@ -181,18 +182,20 @@ and size, before anything is downloaded.
 Developing uses [RawTherapee](https://rawtherapee.com) (free, open source, GPL-3.0), which is not included. The first
 DNG asks once: **Download** fetches the tested version from the official release and checks its SHA-256
 checksum (no admin rights), or point Pano360 to an existing installation. Everything runs on your PC; JPEG users never
-need it. Stitching is Pano360's own, not the camera maker's:
-ONE X2 photos use a shared lens model fitted on overlap matches; X5 photos use the tested classic geometry by
-default, and **Settings → Stitching → X5 geometry → Shared** switches to the experimental shared one (tighter seams in
-most test scenes, worse in one). Settings (gear icon) also shows the engine and lets you switch back or remove it.
-Details: [docs/RAW.md](docs/RAW.md).
+need it. Settings (gear icon) shows the engine and lets you switch back or remove it. Details: [docs/RAW.md](docs/RAW.md).
 
-**Align seams** (Settings → Stitching, off by default) helps when fine lines, branches or hands
-look doubled or broken where the two lenses meet: Pano360 measures how the two lenses' pictures are offset along the
-whole seam and moves both halfway before stitching. It works for ONE X2 and X5 photos with either geometry, adds a
-few seconds, and applies to the next photo you open (open the photo again to change it). A local check drops the
-correction wherever it does not clearly help, and File info shows what was used and on how much of the seam.
-Colors and all other edits are not affected.
+Stitching is Pano360's own. The **Stitching** panel changes it for the open photo. Your edits and the view stay, a DNG
+is not developed again, and the next photos open the same way:
+
+- **Camera-matched** (X5, default) uses the lens calibration the camera stores in each photo. On six test photos the
+  result matched the camera's own picture to about 0.02° away from the seam and closely at the seam.
+- **Classic** (X5) is the earlier method, for comparing. ONE X2 photos have one method, a shared lens model.
+- **Align seams** shifts the two lenses' pictures so that near things such as branches or hands meet at the seam. It is
+  on for Camera-matched, and off by default for Classic and the ONE X2, where it can bend straight edges.
+- The eye icon shows the stitching before your last change while you hold it. Going back to that one is quick.
+
+Undo retouch fixes before you change the stitching. File info shows what was used. The quick preview of a DNG is not
+aligned yet; the seam settles when the full picture appears.
 
 **Lens seams** (footer icon or `S`) shows where to look: the seam runs in the middle between two dashed lines, 4° away
 on each side, and stays uncovered. When no seam is in view, an arrow at the edge points to the nearest one. It follows
@@ -308,7 +311,7 @@ Automated checks (they open the window without focus, behind other windows, and 
   undoes the erase, then presses Remove to fix the demo's dark tripod spot, clones with Alt+click, undoes
   the clone and saves a copy, checking that the spot is gone and the rest is unchanged. It then opens a
   generated ONE X2 360° photo, checks that it is
-  stitched without a RAW engine, turns on the lens seams, saves it and checks the saved file and that the photo is
+  stitched without a RAW engine, turns on the lens seams, stitches it another way and back, saves it and checks the saved file and that the photo is
   unchanged.
   Results go to the JSON file.
 

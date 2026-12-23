@@ -4,9 +4,22 @@
 
 ### Added
 
+- **Camera-matched stitching for the X5, now the default:** It uses the lens calibration the camera stores in each photo
+  and aligns the seam for every direction. The result is much closer to the camera's own picture, at the seam and away
+  from it.
+- **Stitching panel:** Switch between Camera-matched and Classic and turn **Align seams** on or off for the open DNG or
+  INSP photo, without opening it again. Edits and view stay. Hold the eye icon to see the stitching before.
 - **Lens seams (S):** Shows where the two lenses meet in a photo stitched by Pano360, in the 360° and flat views. Two
   dashed lines run beside each seam, so the seam itself stays uncovered. When no seam is in view, an arrow at the
   edge of the picture points to the nearest one. The switch is in the footer next to the horizon guides.
+
+### Changed
+
+- The stitching options moved from Settings to the new panel. Every X5 photo starts with Camera-matched once, whatever
+  was chosen before.
+- The experimental **Shared** geometry is no longer offered for the X5: in a test photo it bent the picture by about 1°
+  away from the seam. The command line takes `--stitch camera|classic`, and `--develop` aligns camera-matched seams by default.
+- While a DNG is open, its developed lens image (X5 about 425 MB) stays in the temporary work folder.
 
 ## [0.8.0] - 2026-12-22
 

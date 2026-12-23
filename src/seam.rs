@@ -1,4 +1,9 @@
-//! Optional seam alignment by sparse optical flow along the join of the two lenses.
+//! Seam alignment along the join of the two lenses. Two methods, picked by the geometry:
+//!
+//! - **`seam-shift-1`** for the camera-matched geometry (`estimate_shift`): with exact lenses, near
+//!   objects only move across the seam. One shift per angle around it, half per lens, fading out 15°
+//!   from the seam. This is how the camera's own pictures are joined.
+//! - **`seam-flow-2`** for the other geometries: sparse optical flow, described below.
 //!
 //! Works on any resolved geometry and either decoded source (developed RGB16 or decoded RGB8):
 //!
@@ -19,7 +24,7 @@
 //!    source is still sampled once per lens and rounded once.
 
 use crate::render::{self, Mat3};
-use crate::x5::{Decoded, Geometry, Layout, Pixels};
+use crate::x5::{Decoded, Geometry, GeometryKind, Layout, Pixels};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::f32::consts::TAU;
@@ -27,6 +32,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// Changes whenever the estimator or the warp changes (part of cache identities and provenance).
 pub const ALGORITHM: &str = "seam-flow-2";
+
+/// The same for the shift alignment of the camera-matched geometry.
+pub const SHIFT_ALGORITHM: &str = "seam-shift-1";
 
 /// Matching rows are this many strip pixels apart.
 const STEP: usize = 8;
@@ -39,6 +47,18 @@ const TAPER_DEG: f32 = 4.3;
 const MAX_DEG: f32 = 1.5;
 /// Working ring length: about 6000 positions (finer outputs are filtered 2 × 2).
 const RING_TARGET: usize = 6080;
+
+/// Shift alignment: the correction fades out over this many degrees on each side of the seam.
+const RAMP_DEG: f32 = 15.0;
+/// Half shifts tried, degrees: slightly negative (measured down to −0.3°) up to very near objects.
+const SHIFT_MIN_DEG: f32 = -0.3;
+const SHIFT_MAX_DEG: f32 = 2.4;
+/// Compared window: half-width across the seam (1°) and length along it (2.9°), strip pixels of the
+/// X5's 11904-pixel ring.
+const SHIFT_HALF: usize = 33;
+const SHIFT_ROWS: usize = 97;
+/// One shift every this many ring positions, then a smooth curve through them.
+const SHIFT_STEP: usize = 16;
 
 /// Requested seam alignment.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -68,7 +88,7 @@ impl Alignment {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Report {
     pub requested: Alignment,
-    /// "standard", "flow", "fallback", or "pending" for the quick preview.
+    /// "standard", "flow", "shift", "fallback", or "pending" for the quick preview.
     pub result: &'static str,
     /// Estimator revision when flow was requested (part of cache identities).
     pub algorithm: &'static str,
@@ -89,19 +109,56 @@ impl Report {
     pub fn standard() -> Report {
         Report { requested: Alignment::Standard, result: "standard", ..Default::default() }
     }
-    /// Effective flow was used.
-    pub fn flow_used(&self) -> bool {
-        self.result == "flow"
+    /// Before the estimate ran: what was asked for `geo`.
+    pub fn requested(want: Alignment, geo: &Geometry) -> Report {
+        Report { requested: want, result: "standard", algorithm: if want == Alignment::Flow { algorithm(geo) } else { "" }, ..Default::default() }
+    }
+    /// A correction was applied.
+    pub fn applied(&self) -> bool {
+        matches!(self.result, "flow" | "shift")
     }
     /// One line for the interface.
     pub fn status(&self) -> String {
         match self.result {
-            "pending" => "optical flow – the seam updates in the full render".into(),
+            "pending" => "in the full render".into(),
+            "shift" => format!("{} ({:.0} % of the seam matched)", self.algorithm, self.coverage * 100.0),
             "flow" => format!("optical flow ({}, {:.0} % of the seam)", ALGORITHM, self.coverage * 100.0),
-            "fallback" => format!("standard (optical flow skipped: {})", self.reason.as_deref().unwrap_or("no reliable matches")),
+            "fallback" => format!("none ({})", self.reason.as_deref().unwrap_or("no reliable matches")),
             _ => "standard".into(),
         }
     }
+}
+
+/// Whether to align the seam: by default only the camera-matched geometry is aligned (D12, D26).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Wish {
+    /// For the camera-matched geometry.
+    pub camera: bool,
+    /// For all others.
+    pub other: bool,
+}
+
+impl Default for Wish {
+    fn default() -> Self {
+        Wish { camera: true, other: false }
+    }
+}
+
+impl Wish {
+    pub fn both(a: Alignment) -> Wish {
+        Wish { camera: a == Alignment::Flow, other: a == Alignment::Flow }
+    }
+    pub fn on(self, kind: GeometryKind) -> bool {
+        if kind == GeometryKind::Factory { self.camera } else { self.other }
+    }
+    pub fn for_geometry(self, geo: &Geometry) -> Alignment {
+        if self.on(geo.kind()) { Alignment::Flow } else { Alignment::Standard }
+    }
+}
+
+/// The estimator that belongs to a geometry.
+pub fn algorithm(geo: &Geometry) -> &'static str {
+    if geo.kind() == GeometryKind::Factory { SHIFT_ALGORITHM } else { ALGORITHM }
 }
 
 /// An accepted displacement field around the seam circle.
@@ -113,6 +170,8 @@ pub struct Field {
     back: Mat3,
     /// Per ring position: displacement across and along the seam, radians.
     d: Vec<[f32; 2]>,
+    /// Shift alignment: each lens fades with the angle from its own axis instead of `taper`.
+    ramp: bool,
 }
 
 fn ease(v: f32) -> f32 {
@@ -126,6 +185,13 @@ fn taper(b: f32) -> f32 {
     ease((BAND_DEG - b.abs().to_degrees()) / TAPER_DEG)
 }
 
+/// Share of the shift for a lens at cross-seam angle `b` as seen from its own side (radians, positive
+/// away from its axis): 0 up to 75° from the axis, 1 at the seam, still rising beyond.
+#[inline]
+fn ramp(b: f32) -> f32 {
+    ((b.to_degrees() + RAMP_DEG) / RAMP_DEG).max(0.0)
+}
+
 #[inline]
 fn seam_ray(a: f32, b: f32) -> [f32; 3] {
     let (sb, cb) = b.sin_cos();
@@ -136,13 +202,14 @@ fn seam_ray(a: f32, b: f32) -> [f32; 3] {
 impl Field {
     /// Replace the lens points of `lenses` (from `sample_lenses` for `ray`) by the aligned ones.
     /// Weights stay as they are; a lens whose moved point leaves its rectangle keeps the original
-    /// point. Outside the band nothing changes.
+    /// point. Away from the seam nothing changes.
     #[inline]
     pub fn adjust(&self, geo: &Geometry, layout: &Layout, ray: [f32; 3], lenses: &mut [(f32, [f32; 2]); 2]) {
         let c = render::apply(&self.frame, ray);
         let b = (-c[2]).clamp(-1.0, 1.0).asin();
-        let t = taper(b);
-        if t <= 0.0 {
+        // Share of the displacement per lens.
+        let part = if self.ramp { [ramp(b), ramp(-b)] } else { [taper(b); 2] };
+        if (0..2).all(|i| part[i] <= 0.0 || lenses[i].0 <= 0.0) {
             return;
         }
         let n = self.d.len();
@@ -157,12 +224,11 @@ impl Field {
         if dx == 0.0 && dy == 0.0 {
             return;
         }
-        let half = 0.5 * t;
         for (lens, l) in lenses.iter_mut().enumerate() {
-            if l.0 <= 0.0 {
+            if l.0 <= 0.0 || part[lens] <= 0.0 {
                 continue;
             }
-            let o = half * if lens == 0 { -1.0 } else { 1.0 };
+            let o = 0.5 * part[lens] * if lens == 0 { -1.0 } else { 1.0 };
             let moved = render::apply(&self.back, seam_ray(a + o * dy, b + o * dx));
             if let Some(pt) = geo.lens_point(layout, lens, moved) {
                 l.1 = pt;
@@ -265,7 +331,12 @@ fn bilinear<T: Copy + Into<f32>>(rgb: &[T], w: usize, h: usize, x: f32, y: f32) 
 fn make_strip(src: &Decoded, geo: &Geometry, layout: &Layout, frame: &Mat3, cancel: &AtomicBool) -> Option<Strip> {
     // Working pitch: about RING_TARGET positions around the seam; finer layouts are filtered 2 × 2.
     let sub = (layout.out_w as f32 / RING_TARGET as f32).round().max(1.0) as usize;
-    let n = (layout.out_w / sub) / STEP * STEP;
+    strip(src, geo, layout, frame, (layout.out_w / sub) / STEP * STEP, STRIP_W, sub, cancel)
+}
+
+/// Both lenses unrolled along the seam: `n` ring positions, `width` columns, `sub` × `sub` samples each.
+#[allow(clippy::too_many_arguments)]
+fn strip(src: &Decoded, geo: &Geometry, layout: &Layout, frame: &Mat3, n: usize, width: usize, sub: usize, cancel: &AtomicBool) -> Option<Strip> {
     let pitch = TAU / n as f32;
     let back = render::transpose(frame);
     let (sx, sy) = (src.w as f32 / layout.sensor.0 as f32, src.h as f32 / layout.sensor.1 as f32);
@@ -286,13 +357,13 @@ fn make_strip(src: &Decoded, geo: &Geometry, layout: &Layout, frame: &Mat3, canc
                 return None;
             }
             Some(
-                (0..STRIP_W)
+                (0..width)
                     .map(|j| {
                         let (mut la, mut lb, mut ok) = (0.0, 0.0, true);
                         for s in 0..sub * sub {
                             let (di, dj) = ((s / sub) as f32, (s % sub) as f32);
                             let a = ((i * sub) as f32 + di + 0.5) * pitch / sub as f32;
-                            let b = ((j * sub) as f32 + dj + 0.5 - (STRIP_W * sub) as f32 / 2.0) * pitch / sub as f32;
+                            let b = ((j * sub) as f32 + dj + 0.5 - (width * sub) as f32 / 2.0) * pitch / sub as f32;
                             match (sample(0, a, b), sample(1, a, b)) {
                                 (Some(x), Some(y)) => {
                                     la += x;
@@ -308,14 +379,14 @@ fn make_strip(src: &Decoded, geo: &Geometry, layout: &Layout, frame: &Mat3, canc
             )
         })
         .collect();
-    let mut a = Gray::new(STRIP_W, n);
-    let mut b = Gray::new(STRIP_W, n);
-    let mut valid = vec![0u8; STRIP_W * n];
+    let mut a = Gray::new(width, n);
+    let mut b = Gray::new(width, n);
+    let mut valid = vec![0u8; width * n];
     for (i, row) in rows.into_iter().enumerate() {
         for (j, (x, y, v)) in row?.into_iter().enumerate() {
-            a.p[i * STRIP_W + j] = x;
-            b.p[i * STRIP_W + j] = y;
-            valid[i * STRIP_W + j] = v;
+            a.p[i * width + j] = x;
+            b.p[i * width + j] = y;
+            valid[i * width + j] = v;
         }
     }
     Some(Strip { a, b, valid, n, pitch })
@@ -662,11 +733,142 @@ fn reject_bad(knots: &mut [Flow], s: &Strip, ga: &Gray, gb: &Gray, slope: f32, t
     true
 }
 
+// ---- Shift alignment (camera-matched geometry) ------------------------------------------------------
+
+/// Gaussian blur; rows wrap around the ring, columns clamp.
+fn blur(g: &Gray, sigma: f32) -> Gray {
+    let r = (3.0 * sigma).ceil() as i32;
+    let mut k: Vec<f32> = (-r..=r).map(|i| (-0.5 * (i as f32 / sigma).powi(2)).exp()).collect();
+    let sum: f32 = k.iter().sum();
+    k.iter_mut().for_each(|v| *v /= sum);
+    let mut across = Gray::new(g.w, g.h);
+    across.p.par_chunks_mut(g.w).zip(g.p.par_chunks(g.w)).for_each(|(out, row)| {
+        for (x, o) in out.iter_mut().enumerate() {
+            *o = k.iter().enumerate().map(|(i, v)| v * row[(x as i32 + i as i32 - r).clamp(0, g.w as i32 - 1) as usize]).sum();
+        }
+    });
+    let mut out = Gray::new(g.w, g.h);
+    out.p.par_chunks_mut(g.w).enumerate().for_each(|(y, out)| {
+        for (i, v) in k.iter().enumerate() {
+            let at = across.idx(0, y as i32 + i as i32 - r);
+            for (o, s) in out.iter_mut().zip(&across.p[at..at + g.w]) {
+                *o += v * s;
+            }
+        }
+    });
+    out
+}
+
+/// Detail without brightness: what the two lenses are compared on.
+fn detail(g: &Gray) -> Gray {
+    let (mut fine, coarse) = (blur(g, 1.5), blur(g, 12.0));
+    fine.p.iter_mut().zip(&coarse.p).for_each(|(a, b)| *a -= b);
+    fine
+}
+
+/// Half shift per ring position (strip pixels) and the share of the seam with a clear match: the
+/// dissimilarity of the lenses for every shift, then the best smooth path through it around the ring.
+fn best_shifts(s: &Strip, cancel: &AtomicBool) -> Option<(Vec<f32>, f32)> {
+    let (a, b) = (detail(&s.a), detail(&s.b));
+    let px = |deg: f32| (deg.to_radians() / s.pitch).round() as i32;
+    let shifts: Vec<i32> = (px(SHIFT_MIN_DEG)..=px(SHIFT_MAX_DEG)).collect();
+    let (n, mid, len) = (s.n, s.a.w as i32 / 2, s.n / SHIFT_STEP);
+    // Per shift: 1 − normalized correlation in the window around each knot. The constant keeps noise
+    // in plain sky from counting as detail; the last term prefers no shift where nothing matches.
+    let columns: Vec<Option<Vec<f32>>> = shifts
+        .par_iter()
+        .map(|&h| {
+            if cancel.load(Ordering::Relaxed) {
+                return None;
+            }
+            let from = |shift: i32| (mid - SHIFT_HALF as i32 + shift) as usize;
+            let rows: Vec<[f32; 3]> = (0..n)
+                .map(|y| {
+                    let p = &a.p[y * a.w + from(h)..][..2 * SHIFT_HALF];
+                    let q = &b.p[y * b.w + from(-h)..][..2 * SHIFT_HALF];
+                    p.iter().zip(q).fold([0.0; 3], |t, (p, q)| [t[0] + p * q, t[1] + p * p, t[2] + q * q])
+                })
+                .collect();
+            let cost = |k: usize| {
+                let c = k * SHIFT_STEP + SHIFT_STEP / 2 + n - SHIFT_ROWS / 2;
+                let t = (0..SHIFT_ROWS).map(|i| rows[(c + i) % n]).fold([0.0f32; 3], |t, r| [t[0] + r[0], t[1] + r[1], t[2] + r[2]]);
+                let t = t.map(|v| v / (SHIFT_ROWS * 2 * SHIFT_HALF) as f32);
+                1.0 - t[0] / ((t[1] + 6.0) * (t[2] + 6.0)).sqrt() + 0.0005 * h.abs() as f32
+            };
+            Some((0..len).map(cost).collect())
+        })
+        .collect();
+    let columns: Vec<Vec<f32>> = columns.into_iter().collect::<Option<_>>()?;
+    let cost = |k: usize, j: usize| columns[j][k % len];
+    // Shortest path over three laps; the middle one is free of the ends.
+    let m = shifts.len();
+    let step = |i: usize, j: usize| (0.02 * i.abs_diff(j) as f32).min(1.0);
+    let mut total: Vec<f32> = (0..m).map(|j| cost(0, j)).collect();
+    let mut back: Vec<Vec<usize>> = vec![vec![0; m]];
+    for k in 1..3 * len {
+        let from: Vec<usize> = (0..m).map(|j| (0..m).min_by(|&p, &q| (total[p] + step(p, j)).total_cmp(&(total[q] + step(q, j)))).unwrap_or(0)).collect();
+        total = (0..m).map(|j| total[from[j]] + step(from[j], j) + cost(k, j)).collect();
+        back.push(from);
+    }
+    let mut j = (0..m).min_by(|&p, &q| total[p].total_cmp(&total[q])).unwrap_or(0);
+    let mut path = vec![0usize; 3 * len];
+    for k in (0..3 * len).rev() {
+        path[k] = j;
+        j = back[k][j];
+    }
+    let path = &path[len..2 * len];
+    let clear = path.iter().enumerate().filter(|&(k, &j)| cost(k, j) < 0.5).count() as f32 / len as f32;
+    // Smooth over 13 knots (raised cosine), then a straight line between knots.
+    let win: Vec<f32> = (1..14).map(|i| 0.5 - 0.5 * (TAU * i as f32 / 14.0).cos()).collect();
+    let sum: f32 = win.iter().sum();
+    let knot: Vec<f32> = (0..len).map(|k| win.iter().enumerate().map(|(i, w)| w * shifts[path[(k + len + i - 6) % len]] as f32).sum::<f32>() / sum).collect();
+    let line = (0..n)
+        .map(|y| {
+            let t = (y as f32 - SHIFT_STEP as f32 / 2.0) / SHIFT_STEP as f32;
+            let k = (t.floor() as i64).rem_euclid(len as i64) as usize;
+            knot[k] + (knot[(k + 1) % len] - knot[k]) * (t - t.floor())
+        })
+        .collect();
+    Some((line, clear))
+}
+
+/// The shift alignment for a decoded source (see `estimate`).
+fn estimate_shift(src: &Decoded, geo: &Geometry, layout: &Layout, cancel: &AtomicBool) -> Result<(Option<Field>, Report), String> {
+    let t = std::time::Instant::now();
+    let canceled = || "Canceled.".to_string();
+    let frame = geo.seam_frame();
+    let n = layout.out_w / SHIFT_STEP * SHIFT_STEP;
+    // The compared window at the largest shift, plus what the blur reaches.
+    let half = SHIFT_HALF + (SHIFT_MAX_DEG / 360.0 * n as f32).ceil() as usize + 37;
+    let s = strip(src, geo, layout, &frame, n, 2 * half, 1, cancel).ok_or_else(canceled)?;
+    let (shift, coverage) = best_shifts(&s, cancel).ok_or_else(canceled)?;
+    let mut report = Report { requested: Alignment::Flow, result: "fallback", algorithm: SHIFT_ALGORITHM, coverage, proposed: coverage, ..Default::default() };
+    // `Field` holds the whole distance between the lenses; positive shifts pull lens 0 outwards.
+    let field = Field { frame, back: render::transpose(&frame), d: shift.iter().map(|h| [-2.0 * h * s.pitch, 0.0]).collect(), ramp: true };
+    if coverage < 0.02 {
+        report.reason = Some("too little detail along the seam".into());
+    } else {
+        let (before, after) = (disagreement(src, geo, layout, None), disagreement(src, geo, layout, Some(&field)));
+        report.disagreement = Some((before, after));
+        if after < before {
+            report.result = "shift";
+        } else {
+            report.reason = Some("the lenses already match".into());
+        }
+    }
+    report.seconds = t.elapsed().as_secs_f32();
+    let field = report.applied().then_some(field);
+    Ok((field, report))
+}
+
 // ---- Entry point --------------------------------------------------------------------------------
 
 /// Estimate the alignment for a decoded source. `Ok(None)` with a fallback report when there is
 /// not enough reliable support; `Err` only when canceled.
 pub fn estimate(src: &Decoded, geo: &Geometry, layout: &Layout, cancel: &AtomicBool) -> Result<(Option<Field>, Report), String> {
+    if geo.kind() == GeometryKind::Factory && layout.caps.flow {
+        return estimate_shift(src, geo, layout, cancel);
+    }
     let t = std::time::Instant::now();
     let canceled = || "Canceled.".to_string();
     let fallback = |reason: &str, t: std::time::Instant| Report {
@@ -714,7 +916,7 @@ pub fn estimate(src: &Decoded, geo: &Geometry, layout: &Layout, cancel: &AtomicB
             if x.abs() + y.abs() < 0.18 { [0.0, 0.0] } else { [x * strip.pitch, y * strip.pitch] }
         })
         .collect();
-    let field = Field { frame, back: render::transpose(&frame), d };
+    let field = Field { frame, back: render::transpose(&frame), d, ramp: false };
     // What the correction changes where the lenses are blended, on a coarse grid of output pixels.
     let before = disagreement(src, geo, layout, None);
     let after = disagreement(src, geo, layout, Some(&field));
@@ -970,7 +1172,40 @@ mod tests {
         assert_eq!(taper(0.0), 1.0);
         assert_eq!(taper(6.0f32.to_radians()), 0.0);
         assert!(taper(3.0f32.to_radians()) > 0.0 && taper(3.0f32.to_radians()) < 1.0);
-        let f = Field { frame: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], back: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], d: vec![[0.01, 0.0]; 64] };
+        let f = Field { frame: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], back: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], d: vec![[0.01, 0.0]; 64], ramp: false };
         assert!((f.max() - 0.01).abs() < 1e-6);
+    }
+
+    #[test]
+    fn shift_ramp_starts_75_degrees_from_the_lens_axis() {
+        assert_eq!(ramp((-15.0f32).to_radians()), 0.0);
+        assert_eq!(ramp((-40.0f32).to_radians()), 0.0);
+        assert!((ramp(0.0) - 1.0).abs() < 1e-5);
+        assert!((ramp((-7.5f32).to_radians()) - 0.5).abs() < 1e-5);
+        // Beyond the seam it keeps rising: both sides of the blend stay together.
+        assert!((ramp(3.0f32.to_radians()) - 1.2).abs() < 1e-5);
+    }
+
+    #[test]
+    fn half_shifts_are_found_and_plain_areas_stay_put() {
+        let none = AtomicBool::new(false);
+        // Lens 1 shows everything `-dx` further out: each lens moves half of it.
+        for dx in [-6.0f32, -20.0, 4.0] {
+            let s = textured_with(1024, dx, 0.0, 0.8, false, 0.0, 6.0);
+            let (h, clear) = best_shifts(&s, &none).unwrap();
+            assert_eq!(h.len(), 1024);
+            assert!(clear > 0.9, "{dx}: {clear}");
+            assert!(h.iter().all(|v| (v + dx / 2.0).abs() < 0.6), "{dx}: {:?}", &h[..8]);
+        }
+        let (h, clear) = best_shifts(&textured(1024, 0.0, 0.0, 1.0, true), &none).unwrap();
+        assert!(clear == 0.0 && h.iter().all(|v| v.abs() < 1e-3));
+        // Plain on one half of the ring: the shift there follows its neighbors.
+        let mut s = textured_with(1024, -10.0, 0.0, 1.0, false, 0.0, 6.0);
+        for g in [&mut s.a, &mut s.b] {
+            g.p[400 * STRIP_W..600 * STRIP_W].fill(120.0);
+        }
+        let (h, _) = best_shifts(&s, &none).unwrap();
+        assert!(h.iter().all(|v| (v - 5.0).abs() < 1.5), "{:?}", &h[400..600]);
+        assert!(best_shifts(&s, &AtomicBool::new(true)).is_none());
     }
 }

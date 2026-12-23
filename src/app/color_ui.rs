@@ -100,7 +100,7 @@ impl App {
         // The engine lookup reads files: only when a previous development is kept, at most once a second.
         let engine = if self.prev.is_some() { self.engine_cached(ui.input(|i| i.time)) } else { None };
         let Some(doc) = &self.doc else { return };
-        let kept = self.prev.as_ref().map(|p| (p.profile, p.usable_for(p.profile, doc, engine.as_ref())));
+        let kept = self.prev.as_ref().filter(|p| p.profile.id != active.id).map(|p| (p.profile, p.usable_for(p.profile, doc, engine.as_ref())));
         let waiting = (!full || self.switch.is_some() || self.busy()).then_some("Wait until the current job ends");
         let mut start = None;
         w::section(ui, Some("RAW"), |ui| {

@@ -56,6 +56,11 @@ fn mb(b: u64) -> f64 {
 }
 
 impl App {
+    /// Which photos the settings align.
+    pub(super) fn align_wish(&self) -> seam::Wish {
+        seam::Wish { camera: self.settings.align_camera, other: self.settings.seam_flow }
+    }
+
     /// Open a DNG: check it, then develop it (or first ask for an engine).
     pub(super) fn open_dng(&mut self, ctx: &egui::Context, path: PathBuf) {
         if let Err(e) = x5::quick_check(&path) {
@@ -91,8 +96,7 @@ impl App {
         let (tx, rx) = channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let c = ctx.clone();
-        let alignment = if self.settings.seam_flow { seam::Alignment::Flow } else { seam::Alignment::Standard };
-        let opts = rawjob::Options { stitch: self.settings.x5_stitch, width: None, preview: false, balanced: None, alignment };
+        let opts = rawjob::Options { stitch: self.settings.stitch, alignment: self.align_wish(), ..Default::default() };
         rawjob::spawn_insp(path.clone(), opts, cancel.clone(), tx, move || c.request_repaint());
         self.load_error = None;
         self.develop = Some(DevelopJob {
@@ -112,8 +116,7 @@ impl App {
         let (tx, rx) = channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let c = ctx.clone();
-        let alignment = if self.settings.seam_flow { seam::Alignment::Flow } else { seam::Alignment::Standard };
-        let opts = rawjob::Options { stitch: self.settings.x5_stitch, width: None, preview: true, balanced: None, alignment };
+        let opts = rawjob::Options { stitch: self.settings.stitch, preview: true, alignment: self.align_wish(), ..Default::default() };
         rawjob::spawn(path.clone(), engine, rawjob::default_profile(), opts, cancel.clone(), tx, move || c.request_repaint());
         self.load_error = None;
         self.develop = Some(DevelopJob {
@@ -466,18 +469,6 @@ impl App {
                         w::status(ui, w::State::Bad, e, None);
                     }
                 });
-                w::section(ui, Some("Stitching"), |ui| {
-                    let geometry = [
-                        (x5::StitchChoice::Classic, "Classic", "The tested geometry"),
-                        (x5::StitchChoice::Shared, "Shared, experimental", "Uses the lens calibration stored in the photo"),
-                    ]
-                    .map(|(value, label, tip)| w::Choice { value, label, icon: "", tip, blocked: None });
-                    if let Some(g) = w::dropdown(ui, "X5 geometry", self.settings.x5_stitch, &geometry) {
-                        self.settings.x5_stitch = g;
-                    }
-                    w::checkbox(ui, &mut self.settings.seam_flow, "Align seams, experimental", "Matches detail across the seam", None);
-                    w::note(ui, "Used for the next photo you open.");
-                });
                 w::section(ui, Some("AI models"), |ui| self.model_settings(ui));
                 w::section(ui, Some("Credits"), |ui| {
                     w::credit(ui, "RawTherapee · GPL-3.0 · by the RawTherapee project, not part of Pano360");
@@ -535,19 +526,28 @@ const PREV_MAX_BYTES: usize = 192 << 20;
 /// Width limit of the comparison preview of the previous development.
 const PREV_PREVIEW_W: usize = 6144;
 
-/// A same-document RAW profile change running in the background.
+/// A same-document change (RAW profile or stitching) running in the background.
 pub(super) struct SwitchJob {
     doc_id: u64,
     request: u64,
-    pub(super) from: &'static Profile,
-    pub(super) to: &'static Profile,
+    /// The change this job makes.
+    pub(super) change: Change,
+    /// What stays when it is canceled ("Natural").
+    from: &'static str,
     /// Returning to the kept previous development (no engine run).
-    restoring: bool,
+    pub(super) restoring: bool,
     rx: Receiver<SwitchMsg>,
     cancel: Arc<AtomicBool>,
     stage: String,
     fraction: Option<f32>,
     started: f64,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Change {
+    Profile(&'static Profile),
+    /// Method and seam alignment.
+    Stitch(x5::StitchChoice, bool),
 }
 
 pub(super) enum SwitchMsg {
@@ -560,10 +560,7 @@ pub(super) enum SwitchMsg {
 /// its JPEG bytes and a reduced preview for comparing at the same framing.
 pub(super) struct PrevBase {
     pub(super) profile: &'static Profile,
-    info: rawjob::Provenance,
-    embedded: Result<(), String>,
-    source: rawjob::SourceId,
-    exif: rawjob::ExifSource,
+    raw: RawDoc,
     jpeg: Vec<u8>,
     packed: Option<Packed>,
     pub(super) preview: Arc<Pano>,
@@ -660,10 +657,7 @@ fn keep_previous(pano: &Pano, jpeg: &Jpeg, raw: &RawDoc, profile: &'static Profi
     let preview = Arc::new(reduced_pano(src, PREV_PREVIEW_W));
     Some(PrevBase {
         profile,
-        info: raw.info.clone(),
-        embedded: raw.embedded.clone(),
-        source: raw.source.clone(),
-        exif: raw.exif.clone(),
+        raw: raw.clone(),
         jpeg: jpeg.to_bytes(),
         packed,
         preview,
@@ -673,28 +667,40 @@ fn keep_previous(pano: &Pano, jpeg: &Jpeg, raw: &RawDoc, profile: &'static Profi
 }
 
 impl PrevBase {
+    /// Kept in full, from the same photo at the same size.
+    fn same_photo(&self, doc: &Doc) -> bool {
+        self.packed.is_some() && (self.w, self.h) == (doc.w, doc.h) && doc.raw.as_ref().is_some_and(|r| r.source == self.raw.source)
+    }
+
     /// Whether this kept development can stand in for `profile` on the open document: same DNG,
     /// size and geometry, the full pixels kept, and (with an engine set up) the same engine.
     pub(super) fn usable_for(&self, profile: &Profile, doc: &Doc, engine: Option<&Engine>) -> bool {
         let Some(raw) = &doc.raw else { return false };
-        self.profile.id == profile.id
-            && self.info.profile_revision == profile.revision
-            && self.source == raw.source
-            && (self.w, self.h) == (doc.w, doc.h)
-            && self.info.stitch == raw.info.stitch
-            && self.info.source_kind == raw.info.source_kind
-            && (self.info.alignment.requested, self.info.alignment.algorithm) == (raw.info.alignment.requested, raw.info.alignment.algorithm)
-            && self.info.layout.map(|l| (l.key, l.revision)) == raw.info.layout.map(|l| (l.key, l.revision))
-            && self.packed.is_some()
-            && engine.map(|e| e.version == self.info.engine_version).unwrap_or(true)
+        let (old, now) = (&self.raw.info, &raw.info);
+        self.same_photo(doc)
+            && self.profile.id == profile.id
+            && old.profile_revision == profile.revision
+            && old.stitch == now.stitch
+            && old.source_kind == now.source_kind
+            && (old.alignment.requested, old.alignment.algorithm) == (now.alignment.requested, now.alignment.algorithm)
+            && old.layout.map(|l| (l.key, l.revision)) == now.layout.map(|l| (l.key, l.revision))
+            && engine.map(|e| e.version == old.engine_version).unwrap_or(true)
+    }
+
+    /// Whether this is the open development stitched with `choice` and `align`.
+    fn usable_stitch(&self, doc: &Doc, choice: x5::StitchChoice, align: bool) -> bool {
+        let old = &self.raw.info;
+        self.same_photo(doc)
+            && doc.raw.as_ref().is_some_and(|r| (r.info.profile_id, &r.info.engine) == (old.profile_id, &old.engine))
+            && old.stitch_choice == choice
+            && (old.alignment.requested == seam::Alignment::Flow) == align
     }
 
     fn restore(&self, path: PathBuf) -> Result<Doc, String> {
         let packed = self.packed.as_ref().ok_or("The previous development was too large to keep.")?;
         let rgb = unpack(packed)?;
         let jpeg = Jpeg::parse(&self.jpeg)?;
-        let raw = RawDoc { full: true, info: self.info.clone(), embedded: self.embedded.clone(), source: self.source.clone(), exif: self.exif.clone() };
-        Ok(make_doc(path, self.jpeg.len() as u64, jpeg, rgb, self.w, self.h, Some(raw)))
+        Ok(make_doc(path, self.jpeg.len() as u64, jpeg, rgb, self.w, self.h, Some(self.raw.clone())))
     }
 }
 
@@ -711,35 +717,44 @@ struct Current {
 enum Target {
     Develop { engine: Engine, profile: &'static Profile, opts: rawjob::Options },
     Restore(Arc<PrevBase>),
+    /// From the kept lens image (DNG) or the photo itself (INSP).
+    Restitch(rawjob::Options),
 }
 
 fn switch_worker(cur: Current, target: Target, cancel: &AtomicBool, send: &(dyn Fn(SwitchMsg) + Sync)) -> Result<(Doc, PrevBase), String> {
-    // The DNG must still be the one this document was developed from.
-    send(SwitchMsg::Stage("Checking the DNG…".into(), None));
+    // The file must still be the one this document was made from.
+    send(SwitchMsg::Stage("Checking the photo…".into(), None));
     let now = rawjob::SourceId::read(&cur.path)?;
     if now != cur.raw.source {
-        return Err("The DNG changed since it was developed. Open it again to develop the new version.".into());
+        return Err("The photo changed since it was opened. Open it again.".into());
     }
     let (doc, prev) = std::thread::scope(|s| {
         // Keep the current development (compressed) while the new one is made.
         let keep = s.spawn(|| keep_previous(&cur.pano, &cur.jpeg, &cur.raw, cur.profile, cancel));
-        let doc = match &target {
-            Target::Develop { engine, profile, opts } => {
-                let fwd = |m: rawjob::Msg| {
-                    if let rawjob::Msg::Stage(t, f) = m {
-                        send(SwitchMsg::Stage(t, f));
-                    }
-                };
-                rawjob::run(&cur.path, engine, profile, *opts, cancel, &fwd).and_then(|d| {
-                    if d.w as u32 != cur.w {
-                        return Err(format!("The new development is {} pixels wide instead of {}.", d.w, cur.w));
-                    }
-                    send(SwitchMsg::Stage("Preparing the view…".into(), None));
-                    doc_from_developed(cur.path.clone(), d)
-                })
+        let fwd = |m: rawjob::Msg| {
+            if let rawjob::Msg::Stage(t, f) = m {
+                send(SwitchMsg::Stage(t, f));
             }
+        };
+        let show = |d: rawjob::Developed| {
+            if d.w as u32 != cur.w {
+                return Err(format!("The new development is {} pixels wide instead of {}.", d.w, cur.w));
+            }
+            send(SwitchMsg::Stage("Preparing the view…".into(), None));
+            doc_from_developed(cur.path.clone(), d)
+        };
+        let doc = match &target {
+            Target::Develop { engine, profile, opts } => rawjob::run(&cur.path, engine, profile, *opts, cancel, &fwd).and_then(show),
+            Target::Restitch(opts) => match cur.raw.lens.clone() {
+                Some(lens) => {
+                    let r = cur.raw.clone();
+                    rawjob::restitch(&cur.path, lens, r.info, r.embedded, r.source, r.exif, *opts, cancel, &fwd)
+                }
+                None => rawjob::run_insp(&cur.path, *opts, cancel, &fwd),
+            }
+            .and_then(show),
             Target::Restore(p) => {
-                send(SwitchMsg::Stage(format!("Restoring {}…", p.profile.name), None));
+                send(SwitchMsg::Stage("Switching back…".into(), None));
                 p.restore(cur.path.clone())
             }
         };
@@ -821,15 +836,67 @@ impl App {
             (Some(p), _) => Target::Restore(p),
             (None, Some(engine)) => {
                 let width = (doc.w as usize != layout.out_w).then_some(doc.w as usize);
-                Target::Develop { engine, profile: to, opts: rawjob::Options { stitch: raw.info.stitch_choice, width, preview: false, balanced: None, alignment: raw.info.alignment.requested } }
+                Target::Develop { engine, profile: to, opts: rawjob::Options { stitch: raw.info.stitch_choice, width, preview: false, balanced: None, alignment: seam::Wish::both(raw.info.alignment.requested) } }
             }
             (None, None) => {
                 self.toast(ctx, "Set up RAW processing in Settings first", true);
                 return;
             }
         };
+        self.start_switch(ctx, Change::Profile(to), target);
+    }
+
+    /// Why the open photo cannot be stitched again now.
+    pub(super) fn restitch_blocked(&self) -> Option<&'static str> {
+        let raw = self.doc.as_ref().and_then(|d| d.raw.as_ref());
+        if !raw.is_some_and(|r| r.info.layout.is_some()) {
+            Some("Only for RAW and INSP photos")
+        } else if !raw.is_some_and(|r| r.full) || self.switch.is_some() || self.busy() {
+            Some("Wait until the current job ends")
+        } else if !self.retouch.is_empty() {
+            Some("Undo the retouch fixes first")
+        } else {
+            None
+        }
+    }
+
+    /// Stitch the open photo again with another method or alignment. Edits and view stay; a DNG is not
+    /// developed again. The kept previous stitching is used when it is the wanted one.
+    pub(super) fn start_restitch(&mut self, ctx: &egui::Context, choice: x5::StitchChoice, align: bool) {
+        if let Some(why) = self.restitch_blocked() {
+            self.toast(ctx, why, true);
+            return;
+        }
+        let Some(doc) = &self.doc else { return };
+        let Some((raw, layout)) = doc.raw.as_ref().and_then(|r| Some((r, r.info.layout?))) else { return };
+        let width = (doc.w as usize != layout.out_w).then_some(doc.w as usize);
+        let opts = rawjob::Options { stitch: choice, width, preview: false, balanced: None, alignment: seam::Wish { camera: align, other: align } };
+        let target = if let Some(p) = self.prev.clone().filter(|p| p.usable_stitch(doc, choice, align)) {
+            Target::Restore(p)
+        } else if raw.info.source_kind == x5::Format::Insp || raw.lens.as_ref().is_some_and(|l| l.exists()) {
+            Target::Restitch(opts)
+        } else if let Some(engine) = rawengine::active() {
+            // The kept lens image is gone (someone emptied the work folder): develop once more.
+            Target::Develop { engine, profile: raw.profile(), opts }
+        } else {
+            self.toast(ctx, "Set up RAW processing in Settings first", true);
+            return;
+        };
+        self.start_switch(ctx, Change::Stitch(choice, align), target);
+    }
+
+    /// The kept previous version differs in the stitching, not in the RAW profile.
+    pub(super) fn prev_is_stitch(&self) -> bool {
+        let now = self.doc.as_ref().and_then(|d| d.raw.as_ref());
+        self.prev.as_ref().zip(now).is_some_and(|(p, r)| p.raw.info.profile_id == r.info.profile_id)
+    }
+
+    fn start_switch(&mut self, ctx: &egui::Context, change: Change, target: Target) {
+        let Some(doc) = &self.doc else { return };
+        let Some(raw) = doc.raw.clone() else { return };
         let restoring = matches!(target, Target::Restore(_));
-        let cur = Current { path: doc.path.clone(), pano: doc.pano.clone(), jpeg: doc.jpeg.clone(), raw: RawDoc { full: true, info: raw.info.clone(), embedded: raw.embedded.clone(), source: raw.source.clone(), exif: raw.exif.clone() }, profile: from, w: doc.w };
+        let from = raw.profile();
+        let cur = Current { path: doc.path.clone(), pano: doc.pano.clone(), jpeg: doc.jpeg.clone(), raw, profile: from, w: doc.w };
         let (tx, rx) = channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let (c, cc) = (ctx.clone(), cancel.clone());
@@ -843,15 +910,17 @@ impl App {
         });
         self.request_id += 1;
         self.profile_compare = None;
+        // The progress card appears where the last message was.
+        self.toast = None;
         self.switch = Some(SwitchJob {
             doc_id: self.doc_id,
             request: self.request_id,
-            from,
-            to,
+            change,
+            from: from.name,
             restoring,
             rx,
             cancel,
-            stage: if restoring { format!("Restoring {}…", to.name) } else { "Starting…".into() },
+            stage: if restoring { "Switching back…".into() } else { "Starting…".into() },
             fraction: None,
             started: ctx.input(|i| i.time),
         });
@@ -883,21 +952,28 @@ impl App {
                             self.doc_serial += 1;
                             self.prev = Some(Arc::new(prev));
                             self.profile_pick = None;
-                            let t = if job.restoring {
-                                format!("Back to {}", job.to.name)
-                            } else {
-                                format!("Developed with {} in {secs:.0} s", job.to.name)
+                            let t = match job.change {
+                                Change::Profile(p) if job.restoring => format!("Back to {}", p.name),
+                                Change::Profile(p) => format!("Developed with {} in {secs:.0} s", p.name),
+                                Change::Stitch(choice, align) => {
+                                    self.keep_stitch_choice(choice, align);
+                                    format!("Stitched again in {secs:.0} s")
+                                }
                             };
                             self.toast(ctx, t, false);
                         }
                         Ok(_) => {}
                         Err(e) if e == "Canceled." => {
                             if current {
-                                self.toast(ctx, format!("Canceled. Still {}", job.from.name), false);
+                                let t = match job.change {
+                                    Change::Profile(_) => format!("Canceled. Still {}", job.from),
+                                    Change::Stitch(..) => "Canceled. Nothing changed".into(),
+                                };
+                                self.toast(ctx, t, false);
                             }
                         }
                         Err(e) => {
-                            if e.contains("DNG changed") || e.contains("no longer available") {
+                            if e.contains("photo changed") || e.contains("no longer available") {
                                 self.prev = None;
                             }
                             if current {
@@ -971,7 +1047,7 @@ fn own_job_dirs() -> usize {
 }
 
 impl App {
-    fn base_hash(&self) -> String {
+    pub(super) fn base_hash(&self) -> String {
         self.doc.as_ref().map(|d| sha256_hex(&d.pano.levels[0].rgb)).unwrap_or_default()
     }
 
@@ -993,7 +1069,7 @@ impl App {
 
     /// Finish the RAW checks: remember the expected pixels (Natural + Balanced 80 % applied
     /// once) and save; phase 21 checks the file.
-    fn self_test_raw_save(&mut self, ctx: &egui::Context, a: &mut Auto) {
+    pub(super) fn self_test_raw_save(&mut self, ctx: &egui::Context, a: &mut Auto) {
         let mut rgb = self.doc.as_ref().map(|d| d.pano.levels[0].rgb.clone()).unwrap_or_default();
         if let Some(p) = self.effective_grade().prepare() {
             p.apply_buffer(&mut rgb);
@@ -1122,7 +1198,8 @@ impl App {
                 if f == 3 {
                     self.cancel_switch(true);
                 }
-                if f > 3 && own_job_dirs() == 0 {
+                // Only the open photo's own lens image is left.
+                if f > 3 && own_job_dirs() == 1 {
                     if self.base_hash() != a.raw_base || self.switch.is_some() {
                         return fail(a, "raw profiles", "dropping a pending change changed the document".into());
                     }
@@ -1207,7 +1284,8 @@ impl App {
                 a.raw_notes.push("returning to Natural restores identical pixels and Balanced".into());
                 a.record("raw profiles", true, a.raw_notes.join("; "));
                 a.raw_notes.clear();
-                self.self_test_raw_save(ctx, a);
+                a.phase = 33;
+                a.phase_frame = 0;
             }
             _ => a.finished = true,
         }

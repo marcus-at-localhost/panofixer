@@ -1,13 +1,22 @@
 # Status
 
-_Last updated: 2026-12-23, after the lens seam marker. Update this file after every completed task._
+_Last updated: 2026-12-23, after camera-matched stitching. Update this file after every completed task._
+
+**Camera-matched stitching and Stitching panel (unreleased):** the X5 default is `x5-factory-1` with `seam-shift-1` (D26,
+[RAW.md](RAW.md)); the panel stitches the open photo again from the lens image kept in its job folder. Verification on 2026-12-23
+(Windows x64 GNU): 156 unit tests passed, 4 ignored; the self-test passed with a real X5 DNG (22 of 22 steps) and without
+(18 of 18); both kinds of photo switched by keyboard; six X5 photos compared with the camera's JPEGs (RAW.md). Stitching
+again takes about 7 s for an X5 DNG and 2 s for a ONE X2 INSP on the test PC.
+- Not tested: a second X5 body, an X5 photo from another firmware than 1.13.21, near objects closer than the 2.4° limit.
 
 **Lens seams (unreleased):** `S` or the footer icon marks where the two lenses meet with dashes 4° beside the seam, and
 an edge arrow when no seam is in view. `Provenance::seam` holds the seam position of a stitched photo;
 `App::saved_seams` keeps it for JPEGs saved in the same session only. Verification on 2026-12-23: 150 unit tests passed,
 4 ignored; all 17 default self-test steps passed; looked at on a ONE X2 INSP photo (flat, 360°, fisheye, planet) and an
 X5 DNG with Classic (flat). Not looked at: X5 Shared, and a changed Turn/Tilt/Roll (both covered by unit tests).
-- Open: `--screenshot` without a file hung twice in one build, then finished in all eight runs of the next. Cause unknown.
+- `--screenshot` sometimes waits forever, most often with two windows at once. A debugger showed an idle event loop, no
+  deadlock: no redraw arrives, and asking for one every 200 ms did not help. The window library skips drawing while the
+  window is not shown, so a covered window is the likely cause (not proven). Keep the window visible and use a timeout.
 
 **Interface redesign (0.8.0):** The app follows [DESIGN.md](DESIGN.md): an icon
 strip, one panel at a time, saving in the top bar, state in the footer, shared controls in `src/widgets.rs`.
@@ -177,8 +186,7 @@ The items below are implemented and covered by tests and/or the self-test.
   previous development kept for instant compare, save as new JPEG.
 - **INSP (ONE X2 360° photos):** parsed, decoded and stitched without a RAW engine; save as new
   JPEG; source never changed.
-- **Optional optical-flow seam alignment:** off by default, local safeguard, applies to the next
-  supported DNG/INSP opened.
+- **Optical-flow seam alignment (Classic and ONE X2):** off by default, local safeguard.
 - **Google Street View publishing:** checks, confirmation, OAuth via the person's own Google Cloud
   desktop client, upload, and a lossless XMP marker in the photo; history fallback file.
 - **Windows integration:** files as arguments ("Open With", drag many files), Page Up/Down browsing
@@ -216,9 +224,8 @@ Feature detail is in [README.md](../README.md), [MECHANICS.md](MECHANICS.md),
   when they cover 360° horizontally.
 - **XMP size:** a main XMP packet larger than 65,533 bytes (rare) cannot be rewritten; Extended XMP
   segments are kept unchanged.
-- **Optical-flow seam alignment:** experimental; the quick preview keeps the base geometry; can bend
-  straight edges despite improved average lens agreement (see open questions). Applies only to the next photo opened after
-  enabling it.
+- **Optical-flow seam alignment (Classic and ONE X2):** experimental; the quick preview keeps the base geometry; can bend
+  straight edges despite improved average lens agreement (see open questions).
 - **Publishing:** requires the person's own Google Cloud project; Google reviews new photos before
   they appear on the map. The executable is unsigned.
 

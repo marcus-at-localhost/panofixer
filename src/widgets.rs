@@ -879,7 +879,7 @@ mod tests {
         &[("shell.rs", include_str!("app/shell.rs")), ("retouch_ui.rs", include_str!("app/retouch_ui.rs")),
           ("view_ui.rs", include_str!("app/view_ui.rs")), ("level_ui.rs", include_str!("app/level_ui.rs")), ("color_ui.rs", include_str!("app/color_ui.rs")),
           ("meta_ui.rs", include_str!("app/meta_ui.rs")), ("street_ui.rs", include_str!("app/street_ui.rs")), ("info_ui.rs", include_str!("app/info_ui.rs")),
-          ("export_ui.rs", include_str!("app/export_ui.rs")), ("raw_ui.rs", include_str!("app/raw_ui.rs"))];
+          ("export_ui.rs", include_str!("app/export_ui.rs")), ("raw_ui.rs", include_str!("app/raw_ui.rs")), ("stitch_ui.rs", include_str!("app/stitch_ui.rs"))];
 
     #[test]
     fn converted_files_do_not_style_by_hand() {

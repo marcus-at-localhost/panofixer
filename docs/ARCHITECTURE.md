@@ -40,7 +40,7 @@ never change the person's settings.
   `App::update`. The UI thread only polls, renders and applies results.
 - **`Settings` + `Sections`**: persisted through eframe storage under the `pano360` app id (window size,
   backup toggle, quality mode/quality/color detail, guides, last folder, open panel and sections,
-  frame, export quality/folder, X5 stitch geometry, optical-flow seam toggle).
+  frame, export quality/folder, X5 stitch method, seam alignment per kind of geometry).
 - **Rendering**: `render.rs` projects the equirectangular source into the current lens/frame; the
   view re-renders into an egui texture when the `RenderKey` (mode, size, view, edits, grade, document)
   changes, using a lower-resolution quick preview while moving or dragging.
@@ -52,7 +52,7 @@ never change the person's settings.
 | `src/main.rs` | Argument parsing, CLI modes (`--develop`, `--stitch`, `--raw-engine`), window setup, exclusive output creation (`create_new`). |
 | `src/app.rs` | `App` state, `ui`, input and shortcuts, the viewer with guides and overlays, save/export orchestration, undo/redo history, self-test scripts. |
 | `src/app/shell.rs` | The frame around the picture: icon strip and its dots, panel host, top bar, save menu, footer, shortcuts list. `PanelId` lists the panels. |
-| `src/app/view_ui.rs`, `level_ui.rs`, `color_ui.rs`, `meta_ui.rs`, `info_ui.rs` | One panel each: View, Recenter & level, Color (with the RAW section and the look files), 360° metadata with the starting view, File info. |
+| `src/app/view_ui.rs`, `stitch_ui.rs`, `level_ui.rs`, `color_ui.rs`, `meta_ui.rs`, `info_ui.rs` | One panel each: View, Stitching (with its self-test phases), Recenter & level, Color (with the RAW section and the look files), 360° metadata with the starting view, File info. |
 | `src/app/street_ui.rs` | Street View panel, its checks, the account and publish windows, background polling. |
 | `src/app/export_ui.rs` | Export window. |
 | `src/widgets.rs` | Every control, window, message and status line of the interface, with names for screen readers. A test keeps hand-made styling out of the panels. |
@@ -70,8 +70,8 @@ never change the person's settings.
 | `src/lut.rs` | `.cube` LUT reader (1D, 3D, shaper+cube), tetrahedral application, 33³ `.cube` export of the whole grade. |
 | `src/balanced.rs` | Camera-specific Balanced tables for developed RAW panoramas and eligibility rules (camera, profile, engine version). |
 | `src/x5.rs` | Insta360 ONE X2 / X5 support: identify files, parse DNG and INSP containers, lens calibration, geometry registry (`assets/raw/geometry/*.json`), preview/full stitching, output JPEG assembly, `--develop` / `--stitch` checks. |
-| `src/seam.rs` | Optional sparse optical-flow seam alignment (`seam-flow-2`) with patch matching, consensus, smoothing and local safeguard. |
-| `src/rawjob.rs` | Off-UI RAW jobs: DNG read, quick preview, RawTherapee run, stitch, 16-bit output, INSP decode/stitch, profile definitions (`PROFILES`). |
+| `src/seam.rs` | Seam alignment: one shift per angle for the camera-matched X5 geometry (`seam-shift-1`), sparse optical flow for the others (`seam-flow-2`) with patch matching, consensus, smoothing and local safeguard. |
+| `src/rawjob.rs` | Off-UI RAW jobs: DNG read, stitching an open photo again from its kept lens image (`restitch`), quick preview, RawTherapee run, stitch, 16-bit output, INSP decode/stitch, profile definitions (`PROFILES`). |
 | `src/rawengine.rs` | Optional RawTherapee engine: approved version list (`assets/raw/engines.json`), download, SHA-256 check, extraction, portable/installed discovery, state file, Job Object cleanup. |
 | `src/streetview.rs` | Street View Publish API: OAuth 2.0 for desktop apps with PKCE and a loopback redirect listener, token storage in `%APPDATA%\Pano360`, upload request and response parsing. |
 | `src/svmark.rs` | Writes/reads Pano360's Street View marker (`Pano360SV:*` XMP namespace) into the photo losslessly; history fallback file. |

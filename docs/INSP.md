@@ -35,7 +35,7 @@ and leaves nothing behind. The result opens as a new panorama, as a developed RA
 
 RAW-only controls are not shown for these panoramas: the RAW section in Color (profiles and
 Balanced), the engine setup and the link back to the DNG. **Align seams**
-(Settings → Stitching) applies to photos as well; it runs on the decoded image before stitching.
+(Stitching panel) applies to photos as well; it runs on the decoded image before stitching.
 
 ## How it works
 

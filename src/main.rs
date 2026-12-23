@@ -67,14 +67,14 @@ fn finish_report(mut file: std::fs::File, report: &serde_json::Value) -> bool {
 }
 
 /// `--develop <photo.dng> <out.jpg> [--engine <rawtherapee-cli.exe>] [--profile natural|embedded|soft|vivid]
-/// [--balanced 0..100] [--stitch classic|shared] [--alignment standard|flow] [--width N] [--cancel-after S]`: develop and stitch without the
+/// [--balanced 0..100] [--stitch camera|classic] [--alignment standard|flow] [--width N] [--cancel-after S]`: develop and stitch without the
 /// window (for testing and unattended use). The DNG is checked the same way as when it is dropped into the
 /// window. `--balanced` bakes the camera's Balanced table into the result (Natural only, default 0). Writes
 /// `<out.jpg>.json` with the timings or the error.
 fn develop_cli(args: &[std::ffi::OsString]) -> i32 {
     use std::sync::atomic::AtomicBool;
     let (Some(dng), Some(out)) = (args.first().map(PathBuf::from), args.get(1).map(PathBuf::from)) else {
-        eprintln!("usage: pano360 --develop <photo.dng> <out.jpg> [--engine <rawtherapee-cli.exe>] [--profile natural|embedded|soft|vivid] [--balanced 0..100] [--stitch classic|shared] [--alignment standard|flow] [--width N]");
+        eprintln!("usage: pano360 --develop <photo.dng> <out.jpg> [--engine <rawtherapee-cli.exe>] [--profile natural|embedded|soft|vivid] [--balanced 0..100] [--stitch camera|classic] [--alignment standard|flow] [--width N]");
         return 2;
     };
     let fail = |e: String| {
@@ -84,18 +84,18 @@ fn develop_cli(args: &[std::ffi::OsString]) -> i32 {
     };
     let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).and_then(|v| v.to_str());
     let stitch = match arg("--stitch").map(x5::StitchChoice::parse) {
-        None => x5::StitchChoice::Classic,
+        None => x5::StitchChoice::Camera,
         Some(Some(s)) => s,
         Some(None) => {
-            eprintln!("--stitch must be classic or shared");
+            eprintln!("--stitch must be camera or classic");
             return 2;
         }
     };
-    // `--alignment standard|flow` (default standard, independent of the window's setting).
+    // `--alignment standard|flow` (default: the geometry's own, independent of the window's setting).
     let alignment = match args.iter().position(|a| a == "--alignment") {
-        None => seam::Alignment::Standard,
+        None => seam::Wish::default(),
         Some(i) => match args.get(i + 1).and_then(|v| v.to_str()).and_then(seam::Alignment::parse) {
-            Some(a) => a,
+            Some(a) => seam::Wish::both(a),
             None => {
                 eprintln!("--alignment must be standard or flow");
                 return 2;
@@ -176,9 +176,9 @@ fn develop_cli(args: &[std::ffi::OsString]) -> i32 {
             let written = write_photo(&out, &d.jpeg);
             serde_json::json!({
                 "ok": written.is_ok(), "error": written.err(), "output": out, "width": d.w, "height": d.h,
-                "engine": d.info.engine, "profile": d.info.profile, "profile_id": d.info.profile_id, "stitch": d.info.stitch, "camera": d.info.camera, "leveled": d.info.leveled,
+                "engine": d.info.engine, "profile": d.info.profile, "profile_id": d.info.profile_id, "stitch": d.info.stitch, "camera": d.info.camera, "leveled": d.info.leveled, "seam": d.info.seam,
                 "balanced": d.info.balanced, "balanced_table": table.map(|(t, _)| t.id()), "balanced_revision": table.map(|(t, _)| t.revision()), "balanced_amount": table.map(|(_, a)| a).unwrap_or(0.0),
-                "alignment": d.info.alignment.requested.id(), "alignment_result": d.info.alignment.result, "alignment_algorithm": seam::ALGORITHM,
+                "alignment": d.info.alignment.requested.id(), "alignment_result": d.info.alignment.result, "alignment_algorithm": d.info.alignment.algorithm,
                 "alignment_proposed": d.info.alignment.proposed, "alignment_disagreement": d.info.alignment.disagreement.map(|(a, b)| [a, b]),
                 "alignment_rejections": seam::REJECTIONS.iter().map(|r| r.load(std::sync::atomic::Ordering::Relaxed)).collect::<Vec<_>>(),
                 "alignment_reason": d.info.alignment.reason, "alignment_coverage": d.info.alignment.coverage, "alignment_seconds": d.info.alignment.seconds,
@@ -248,13 +248,13 @@ fn stitch_cli(args: &[std::ffi::OsString]) -> i32 {
     const USAGE: &str = "usage: pano360 --stitch <photo.insp> <out.jpg> [--alignment standard|flow] [--width N] | --stitch <photo.insp | folder> <report.json> --check";
     let (mut path, mut out, mut width) = (None, None, None::<usize>);
     let mut check = false;
-    let mut alignment = seam::Alignment::Standard;
+    let mut alignment = seam::Wish::default();
     let mut it = args.iter();
     while let Some(a) = it.next() {
         match a.to_str() {
             Some("--check") => check = true,
             Some("--alignment") => match it.next().and_then(|v| v.to_str()).and_then(seam::Alignment::parse) {
-                Some(v) => alignment = v,
+                Some(v) => alignment = seam::Wish::both(v),
                 None => {
                     eprintln!("--alignment must be standard or flow");
                     return 2;
@@ -355,8 +355,8 @@ fn stitch_cli(args: &[std::ffi::OsString]) -> i32 {
             let written = write_photo(&out, &d.jpeg);
             serde_json::json!({
                 "ok": written.is_ok(), "error": written.err(), "output": out, "width": d.w, "height": d.h,
-                "source_kind": d.info.source_kind.name(), "stitch": d.info.stitch, "camera": d.info.camera, "leveled": d.info.leveled,
-                "alignment": d.info.alignment.requested.id(), "alignment_result": d.info.alignment.result, "alignment_algorithm": seam::ALGORITHM,
+                "source_kind": d.info.source_kind.name(), "stitch": d.info.stitch, "camera": d.info.camera, "leveled": d.info.leveled, "seam": d.info.seam,
+                "alignment": d.info.alignment.requested.id(), "alignment_result": d.info.alignment.result, "alignment_algorithm": d.info.alignment.algorithm,
                 "alignment_proposed": d.info.alignment.proposed, "alignment_disagreement": d.info.alignment.disagreement.map(|(a, b)| [a, b]),
                 "alignment_reason": d.info.alignment.reason, "alignment_coverage": d.info.alignment.coverage, "alignment_seconds": d.info.alignment.seconds,
                 "alignment_rejections": seam::REJECTIONS.iter().map(|r| r.load(std::sync::atomic::Ordering::Relaxed)).collect::<Vec<_>>(),

@@ -8,6 +8,7 @@ use crate::widgets as w;
 pub(super) enum PanelId {
     #[default]
     View,
+    Stitching,
     Color,
     Level,
     Retouch,
@@ -17,12 +18,13 @@ pub(super) enum PanelId {
 }
 
 impl PanelId {
-    pub const ALL: [PanelId; 7] =
-        [PanelId::View, PanelId::Color, PanelId::Level, PanelId::Retouch, PanelId::Metadata, PanelId::StreetView, PanelId::Info];
+    pub const ALL: [PanelId; 8] =
+        [PanelId::View, PanelId::Stitching, PanelId::Color, PanelId::Level, PanelId::Retouch, PanelId::Metadata, PanelId::StreetView, PanelId::Info];
 
     pub fn title(self) -> &'static str {
         match self {
             PanelId::View => "View",
+            PanelId::Stitching => "Stitching",
             PanelId::Color => "Color",
             PanelId::Level => "Recenter & level",
             PanelId::Retouch => "Retouch",
@@ -35,6 +37,7 @@ impl PanelId {
     pub fn icon(self) -> &'static str {
         match self {
             PanelId::View => ic::CAMERA,
+            PanelId::Stitching => ic::UNITE,
             PanelId::Color => ic::PALETTE,
             PanelId::Level => ic::ARROWS_CLOCKWISE,
             PanelId::Retouch => ic::BANDAIDS,
@@ -57,6 +60,7 @@ pub(super) enum Dot {
 pub(super) struct Marks {
     pub meta: Status,
     pub meta_edited: bool,
+    pub stitching: bool,
     pub color: bool,
     pub level: bool,
     pub retouch: bool,
@@ -66,6 +70,7 @@ pub(super) struct Marks {
 
 pub(super) fn dot(panel: PanelId, m: &Marks) -> Dot {
     let changed = match panel {
+        PanelId::Stitching => m.stitching,
         PanelId::Color => m.color,
         PanelId::Level => m.level,
         PanelId::Retouch => m.retouch || m.pending_marks,
@@ -102,11 +107,13 @@ impl App {
         let marks = self.doc.as_ref().map(|d| Marks {
             meta: d.status(),
             meta_edited: self.meta != MetaChange::Keep,
+            stitching: self.stitch_changed(),
             color: self.has_grade(),
             level: self.has_geometry_edit(),
             retouch: !self.retouch.is_empty(),
             pending_marks: !self.rt.strokes.is_empty(),
         });
+        let stitched = self.doc.as_ref().and_then(|d| d.raw.as_ref()).is_some_and(|r| r.info.layout.is_some());
         let mut clicked = None;
         let mut tool = |ui: &mut Ui, p: PanelId| {
             let on = marks.is_some() && self.settings.show_panel && self.settings.panel == p;
@@ -116,6 +123,7 @@ impl App {
                 _ => (None, ""),
             };
             let blocked = marks.is_none().then_some("Open a panorama first");
+            let blocked = blocked.or((p == PanelId::Stitching && !stitched).then_some("Only for RAW and INSP photos"));
             if w::strip_icon(ui, p.icon(), p.title(), on, color, state, blocked).clicked() {
                 clicked = Some(p);
             }
@@ -123,7 +131,7 @@ impl App {
         ui.add_space(8.0);
         ui.vertical_centered(|ui| {
             ui.spacing_mut().item_spacing.y = 6.0;
-            for p in [PanelId::View, PanelId::Color, PanelId::Level, PanelId::Retouch] {
+            for p in [PanelId::View, PanelId::Stitching, PanelId::Color, PanelId::Level, PanelId::Retouch] {
                 tool(ui, p);
             }
             w::strip_line(ui);
@@ -157,6 +165,7 @@ impl App {
                     self.reset_view();
                 }
             }
+            PanelId::Stitching => self.stitch_actions(ui),
             PanelId::Color => self.color_actions(ui),
             PanelId::Level => {
                 let blocked = (!self.has_geometry_edit()).then_some("No changes yet");
@@ -184,6 +193,7 @@ impl App {
             egui::Frame::new().inner_margin(Margin { left: theme::MARGIN as i8, right: theme::MARGIN as i8, top: 6, bottom: 14 }).show(ui, |ui| {
                 match panel {
                     PanelId::View => self.view_panel(ui),
+                    PanelId::Stitching => self.stitch_panel(ui),
                     PanelId::Color => self.color_panel(ui),
                     PanelId::Level => self.level_panel(ui),
                     PanelId::Retouch => self.retouch_panel(ui),
@@ -479,10 +489,11 @@ mod tests {
 
     #[test]
     fn dots_show_missing_and_changed() {
-        let m = Marks { meta: Status::Missing, meta_edited: false, color: true, level: false, retouch: false, pending_marks: true };
+        let m = Marks { meta: Status::Missing, meta_edited: false, stitching: false, color: true, level: false, retouch: false, pending_marks: true };
         assert_eq!(dot(PanelId::Metadata, &m), Dot::Missing);
         assert_eq!(dot(PanelId::Color, &m), Dot::Changed);
         assert_eq!(dot(PanelId::Level, &m), Dot::None);
+        assert_eq!(dot(PanelId::Stitching, &m), Dot::None);
         assert_eq!(dot(PanelId::Retouch, &m), Dot::Changed); // pending marks count
         assert_eq!(dot(PanelId::Metadata, &Marks { meta_edited: true, ..m }), Dot::Changed);
     }
@@ -507,6 +518,15 @@ mod tests {
         let old = r#"{"keep_backup":false,"quality":88,"show_panel":true,"folds":{"file":true,"color":false}}"#;
         let s: Settings = serde_json::from_str(old).unwrap();
         assert!(!s.keep_backup && s.quality == 88 && s.show_panel && s.panel == PanelId::View);
+    }
+
+    /// Settings from before the camera-matched method: the old choice does not carry over.
+    #[test]
+    fn old_stitch_choices_move_to_the_new_default() {
+        for old in ["Classic", "Shared"] {
+            let s: Settings = serde_json::from_str(&format!(r#"{{"x5_stitch":"{old}","seam_flow":true,"quality":88}}"#)).unwrap();
+            assert_eq!((s.stitch, s.align_camera, s.seam_flow, s.quality), (crate::x5::StitchChoice::Camera, true, true, 88));
+        }
     }
 
     #[test]

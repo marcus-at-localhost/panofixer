@@ -185,6 +185,19 @@ pub fn is_dng(p: &Path) -> bool {
     p.extension().map(|e| e.eq_ignore_ascii_case("dng")).unwrap_or(false)
 }
 
+/// The developed lens image of an open DNG, kept in its work folder on disk (about 425 MB for the X5) so
+/// that the photo can be stitched again without developing it again. Dropping it removes the folder.
+pub struct LensImage {
+    tiff: PathBuf,
+    _job: JobDir,
+}
+
+impl LensImage {
+    pub fn exists(&self) -> bool {
+        self.tiff.is_file()
+    }
+}
+
 /// A developed (or preview) panorama.
 pub struct Developed {
     pub rgb: Vec<u8>,
@@ -200,6 +213,8 @@ pub struct Developed {
     /// Identity of the DNG when it was read.
     pub source: SourceId,
     pub exif: ExifSource,
+    /// DNG only, full development only.
+    pub lens: Option<Arc<LensImage>>,
 }
 
 /// How a panorama was made.
@@ -223,6 +238,8 @@ pub struct Provenance {
     pub source_kind: Format,
     /// The X5 stitch choice used (kept when the profile changes).
     pub stitch_choice: StitchChoice,
+    /// The geometry it led to (another one when the photo lacks the record the choice needs).
+    pub geometry: Option<x5::GeometryKind>,
     pub leveled: bool,
     /// Viewer direction → seam frame: where the two lenses meet (for the seam marker).
     pub seam: Option<crate::render::Mat3>,
@@ -235,6 +252,15 @@ pub struct Provenance {
 }
 
 impl Provenance {
+    fn set_geometry(&mut self, geo: &Geometry, choice: StitchChoice, want: Alignment) {
+        self.stitch = geo.id().to_string();
+        self.stitch_choice = choice;
+        self.geometry = Some(geo.kind());
+        self.leveled = geo.leveled();
+        self.seam = Some(geo.seam_in_view());
+        self.alignment = seam::Report::requested(want, geo);
+    }
+
     pub fn software(&self) -> String {
         self.software_with(self.balanced.as_deref())
     }
@@ -242,8 +268,8 @@ impl Provenance {
     /// EXIF Software text, with the Balanced table and amount if one was applied.
     pub fn software_with(&self, balanced: Option<&str>) -> String {
         let b = balanced.map(|b| format!(" · {b}")).unwrap_or_default();
-        // Only effective flow is named; otherwise the text stays as before.
-        let f = if self.alignment.flow_used() { format!(" + {}", seam::ALGORITHM) } else { String::new() };
+        // Only an applied alignment is named.
+        let f = if self.alignment.applied() { format!(" + {}", self.alignment.algorithm) } else { String::new() };
         if self.source_kind == x5::Format::Insp {
             // A stitched photo: no engine and no RAW profile took part.
             return format!("Pano360 {} · photo stitched · stitch {}{f}", env!("CARGO_PKG_VERSION"), self.stitch);
@@ -374,8 +400,7 @@ pub struct Options {
     pub width: Option<usize>,
     pub preview: bool,
     pub balanced: Option<(balanced::Table, f32)>,
-    /// Seam alignment (snapshotted when the photo is opened).
-    pub alignment: Alignment,
+    pub alignment: seam::Wish,
 }
 
 /// Develop `dng` on a background thread. Messages arrive on `tx`; `repaint` is called after each.
@@ -406,6 +431,7 @@ pub fn run(path: &Path, engine: &Engine, profile: &Profile, opts: Options, cance
     let layout = dng.layout;
     profile.eligible(layout, &dng.embedded)?;
     let geo = Geometry::for_capture(layout, &bytes[bytes.len().saturating_sub(x5::TRAILER)..], opts.stitch)?;
+    let want = opts.alignment.for_geometry(&geo);
     let mut info = Provenance {
         engine: format!("RawTherapee {}", engine.version),
         engine_version: engine.version.clone(),
@@ -413,21 +439,12 @@ pub fn run(path: &Path, engine: &Engine, profile: &Profile, opts: Options, cance
         profile_id: profile.id,
         profile_name: profile.name,
         profile_revision: profile.revision,
-        stitch: geo.id().to_string(),
         camera: layout.camera.to_string(),
         layout: Some(layout),
         source_kind: layout.format,
-        stitch_choice: opts.stitch,
-        leveled: geo.leveled(),
-        seam: Some(geo.seam_in_view()),
-        alignment: seam::Report {
-            requested: opts.alignment,
-            result: "standard",
-            algorithm: if opts.alignment == Alignment::Flow { seam::ALGORITHM } else { "" },
-            ..Default::default()
-        },
         ..Default::default()
     };
+    info.set_geometry(&geo, opts.stitch, want);
     // Balanced to bake in (command line): only for a validated combination.
     let bake = match opts.balanced {
         Some((t, a)) if a > 0.0 => {
@@ -452,7 +469,7 @@ pub fn run(path: &Path, engine: &Engine, profile: &Profile, opts: Options, cance
         // Base geometry only: the seam updates in the full render.
         let pano = x5::stitch(&Source { rgb: &prgb, w: pw, h: ph }, 1.0, &geo, None, layout, PREVIEW_W, cancel, &|_| {}).ok_or("Canceled.")?;
         let mut preview_info = Provenance { balanced: None, ..info.clone() };
-        if opts.alignment == Alignment::Flow {
+        if want == Alignment::Flow {
             preview_info.alignment.result = "pending";
         }
         let jpeg = output_jpeg(&pano, PREVIEW_W, PREVIEW_W / 2, 90, &exif_src, &preview_info, &[])?;
@@ -466,6 +483,7 @@ pub fn run(path: &Path, engine: &Engine, profile: &Profile, opts: Options, cance
             embedded: dng.embedded.clone(),
             source: source.clone(),
             exif: exif_src.clone(),
+            lens: None,
         }));
     }
     drop(bytes);
@@ -477,21 +495,71 @@ pub fn run(path: &Path, engine: &Engine, profile: &Profile, opts: Options, cance
     let tiff = develop(path, engine, profile, &job.path, cancel, send)?;
     info.timings.push(("develop", t.elapsed().as_secs_f32()));
     canceled(cancel)?;
-    send(Msg::Stage("Reading the developed image…".into(), None));
-    let (rgb16, w, h) = read_tiff16(&tiff)?;
-    let _ = std::fs::remove_file(&tiff);
-    if (w, h) != layout.sensor {
-        return Err(format!("RawTherapee produced {w} × {h} instead of the {} sensor's {} × {}. Check the profile's RAW border setting.", layout.short, layout.sensor.0, layout.sensor.1));
-    }
-    let decoded = Decoded { pixels: Pixels::Rgb16(rgb16), w, h };
+    let lens = LensImage { tiff, _job: job };
+    let decoded = lens.read(layout, send)?;
     canceled(cancel)?;
-    let field = align(&decoded, &geo, layout, opts.alignment, &mut info, cancel, send)?;
 
-    // 4. Stitch at full resolution.
+    // 4. Align and stitch at full resolution.
+    let (rgb, w, jpeg) = finish(decoded, &geo, layout, opts.width, want, bake, &exif_src, &[], &mut info, cancel, send)?;
+    Ok(Developed { rgb, w, h: w / 2, jpeg, full: true, info, embedded: dng.embedded.clone(), source, exif: exif_src, lens: Some(Arc::new(lens)) })
+}
+
+impl LensImage {
+    fn read(&self, layout: &Layout, send: &(dyn Fn(Msg) + Sync)) -> Result<Decoded, String> {
+        send(Msg::Stage("Reading the developed image…".into(), None));
+        let (rgb16, w, h) = read_tiff16(&self.tiff)?;
+        if (w, h) != layout.sensor {
+            return Err(format!("RawTherapee produced {w} × {h} instead of the {} sensor's {} × {}. Check the profile's RAW border setting.", layout.short, layout.sensor.0, layout.sensor.1));
+        }
+        Ok(Decoded { pixels: Pixels::Rgb16(rgb16), w, h })
+    }
+}
+
+/// Stitch an open DNG again with another method or alignment, from its kept lens image. `info`, `embedded`,
+/// `source` and `exif` are those of the open development.
+#[allow(clippy::too_many_arguments)]
+pub fn restitch(path: &Path, lens: Arc<LensImage>, mut info: Provenance, embedded: Result<(), String>, source: SourceId, exif: ExifSource, opts: Options, cancel: &AtomicBool, send: &(dyn Fn(Msg) + Sync)) -> Result<Developed, String> {
+    let layout = info.layout.ok_or("This photo was not stitched here.")?;
+    let read = || -> std::io::Result<Vec<u8>> {
+        let mut f = std::fs::File::open(path)?;
+        let len = f.metadata()?.len();
+        f.seek(SeekFrom::Start(len.saturating_sub(x5::TRAILER as u64)))?;
+        let mut b = Vec::new();
+        f.read_to_end(&mut b)?;
+        Ok(b)
+    };
+    let trailer = read().map_err(|e| format!("Could not read the DNG: {e}"))?;
+    let geo = Geometry::for_capture(layout, &trailer, opts.stitch)?;
+    let want = opts.alignment.for_geometry(&geo);
+    info.set_geometry(&geo, opts.stitch, want);
+    info.timings.clear();
+    let decoded = lens.read(layout, send)?;
+    canceled(cancel)?;
+    let (rgb, w, jpeg) = finish(decoded, &geo, layout, opts.width, want, None, &exif, &[], &mut info, cancel, send)?;
+    Ok(Developed { rgb, w, h: w / 2, jpeg, full: true, info, embedded, source, exif, lens: Some(lens) })
+}
+
+/// From the decoded lens image to the finished panorama: align, stitch, bake Balanced in (command line)
+/// and make the JPEG. Returns pixels, width and JPEG.
+#[allow(clippy::too_many_arguments)]
+fn finish(
+    decoded: Decoded,
+    geo: &Geometry,
+    layout: &Layout,
+    width: Option<usize>,
+    want: Alignment,
+    bake: Option<(balanced::Table, f32)>,
+    exif: &ExifSource,
+    icc: &[crate::jpeg::Segment],
+    info: &mut Provenance,
+    cancel: &AtomicBool,
+    send: &(dyn Fn(Msg) + Sync),
+) -> Result<(Vec<u8>, usize, Vec<u8>), String> {
+    let field = align(&decoded, geo, layout, want, info, cancel, send)?;
     let t = Instant::now();
     send(Msg::Stage("Stitching the two lenses…".into(), Some(0.0)));
-    let out_w = opts.width.unwrap_or(layout.out_w).clamp(512, layout.out_w) / 2 * 2;
-    let mut pano = decoded.stitch(&geo, field.as_ref(), layout, out_w, cancel, &|f| send(Msg::Stage("Stitching the two lenses…".into(), Some(f)))).ok_or("Canceled.")?;
+    let w = width.unwrap_or(layout.out_w).clamp(512, layout.out_w) / 2 * 2;
+    let mut pano = decoded.stitch(geo, field.as_ref(), layout, w, cancel, &|f| send(Msg::Stage("Stitching the two lenses…".into(), Some(f)))).ok_or("Canceled.")?;
     drop(decoded);
     info.timings.push(("stitch", t.elapsed().as_secs_f32()));
     canceled(cancel)?;
@@ -501,13 +569,12 @@ pub fn run(path: &Path, engine: &Engine, profile: &Profile, opts: Options, cance
             p.apply_buffer(&mut pano);
         }
     }
-
+    // A new panorama with 360° tags, the photo's EXIF and color profile, orientation 1.
     let t = Instant::now();
     send(Msg::Stage("Preparing the panorama…".into(), None));
-    let jpeg = output_jpeg(&pano, out_w, out_w / 2, OUTPUT_QUALITY, &exif_src, &info, &[])?;
+    let jpeg = output_jpeg(&pano, w, w / 2, OUTPUT_QUALITY, exif, info, icc)?;
     info.timings.push(("encode", t.elapsed().as_secs_f32()));
-    drop(job);
-    Ok(Developed { rgb: pano, w: out_w, h: out_w / 2, jpeg, full: true, info, embedded: dng.embedded.clone(), source, exif: exif_src })
+    Ok((pano, w, jpeg))
 }
 
 /// The optional seam alignment stage, on the freshly decoded source, before the final stitch.
@@ -550,23 +617,15 @@ pub fn run_insp(path: &Path, opts: Options, cancel: &AtomicBool, send: &(dyn Fn(
     let insp = x5::Insp::parse(&bytes)?;
     let layout = insp.layout;
     let geo = Geometry::for_capture(layout, &bytes[bytes.len().saturating_sub(x5::TRAILER)..], opts.stitch)?;
+    let want = opts.alignment.for_geometry(&geo);
     // A stitched photo: no engine and no RAW profile took part.
     let mut info = Provenance {
-        stitch: geo.id().to_string(),
         camera: layout.camera.to_string(),
         layout: Some(layout),
         source_kind: layout.format,
-        stitch_choice: opts.stitch,
-        leveled: geo.leveled(),
-        seam: Some(geo.seam_in_view()),
-        alignment: seam::Report {
-            requested: opts.alignment,
-            result: "standard",
-            algorithm: if opts.alignment == Alignment::Flow { seam::ALGORITHM } else { "" },
-            ..Default::default()
-        },
         ..Default::default()
     };
+    info.set_geometry(&geo, opts.stitch, want);
     let exif_src = ExifSource { make: insp.make.clone(), model: insp.model.clone(), info: insp.info.clone() };
     info.timings.push(("read", t.elapsed().as_secs_f32()));
     canceled(cancel)?;
@@ -578,23 +637,10 @@ pub fn run_insp(path: &Path, opts: Options, cancel: &AtomicBool, send: &(dyn Fn(
     drop(bytes);
     info.timings.push(("decode", t.elapsed().as_secs_f32()));
     canceled(cancel)?;
-    let field = align(&decoded, &geo, layout, opts.alignment, &mut info, cancel, send)?;
 
-    // 2. Stitch at full resolution.
-    let t = Instant::now();
-    send(Msg::Stage("Stitching the two lenses…".into(), Some(0.0)));
-    let out_w = opts.width.unwrap_or(layout.out_w).clamp(512, layout.out_w) / 2 * 2;
-    let pano = decoded.stitch(&geo, field.as_ref(), layout, out_w, cancel, &|f| send(Msg::Stage("Stitching the two lenses…".into(), Some(f)))).ok_or("Canceled.")?;
-    drop(decoded);
-    info.timings.push(("stitch", t.elapsed().as_secs_f32()));
-    canceled(cancel)?;
-
-    // 3. A new panorama with 360° tags, the photo's EXIF and color profile, orientation 1.
-    let t = Instant::now();
-    send(Msg::Stage("Preparing the panorama…".into(), None));
-    let jpeg = output_jpeg(&pano, out_w, out_w / 2, OUTPUT_QUALITY, &exif_src, &info, &insp.icc)?;
-    info.timings.push(("encode", t.elapsed().as_secs_f32()));
-    Ok(Developed { rgb: pano, w: out_w, h: out_w / 2, jpeg, full: true, info, embedded: Err("This photo is not a RAW file.".into()), source, exif: exif_src })
+    // 2. Align and stitch at full resolution.
+    let (rgb, w, jpeg) = finish(decoded, &geo, layout, opts.width, want, None, &exif_src, &insp.icc, &mut info, cancel, send)?;
+    Ok(Developed { rgb, w, h: w / 2, jpeg, full: true, info, embedded: Err("This photo is not a RAW file.".into()), source, exif: exif_src, lens: None })
 }
 
 /// Run RawTherapee; returns the 16-bit TIFF it wrote.

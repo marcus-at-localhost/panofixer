@@ -27,6 +27,7 @@ mod meta_ui;
 mod raw_ui;
 mod retouch_ui;
 mod shell;
+mod stitch_ui;
 mod street_ui;
 mod view_ui;
 
@@ -55,9 +56,12 @@ struct Settings {
     aspect: Aspect,
     export_quality: u8,
     export_dir: Option<PathBuf>,
-    /// X5 RAW stitch geometry (ONE X2 files always use the shared one).
-    x5_stitch: x5::StitchChoice,
-    /// Improve seams with optical flow (experimental) for the next DNG or INSP opened.
+    /// X5 stitching method. Named `x5_stitch` before the camera-matched one existed; the new name gives
+    /// everybody the new default once.
+    stitch: x5::StitchChoice,
+    /// Align the seams of camera-matched photos.
+    align_camera: bool,
+    /// Align the seams of all other photos (optical flow).
     seam_flow: bool,
     /// Retouch: remove with an optional AI model (when installed) instead of texture.
     retouch_ai: bool,
@@ -81,7 +85,8 @@ impl Default for Settings {
             aspect: Aspect::Free,
             export_quality: 92,
             export_dir: None,
-            x5_stitch: x5::StitchChoice::Classic,
+            stitch: x5::StitchChoice::default(),
+            align_camera: true,
             seam_flow: false,
             retouch_ai: false,
             retouch_ai_small: false,
@@ -260,6 +265,7 @@ struct Doc {
     applied: retouch::Stack,
 }
 
+#[derive(Clone)]
 struct RawDoc {
     /// Full development (false = quick preview while it runs).
     full: bool,
@@ -269,6 +275,8 @@ struct RawDoc {
     /// Identity of the DNG when it was developed.
     source: rawjob::SourceId,
     exif: rawjob::ExifSource,
+    /// The developed lens image, for stitching again.
+    lens: Option<Arc<rawjob::LensImage>>,
 }
 
 impl RawDoc {
@@ -509,7 +517,7 @@ fn load(path: PathBuf) -> Result<Doc, String> {
 /// A document for a panorama developed from a RAW file (kept in memory until saved).
 fn doc_from_developed(dng: PathBuf, d: rawjob::Developed) -> Result<Doc, String> {
     let jpeg = Jpeg::parse(&d.jpeg)?;
-    let raw = RawDoc { full: d.full, info: d.info, embedded: d.embedded, source: d.source, exif: d.exif };
+    let raw = RawDoc { full: d.full, info: d.info, embedded: d.embedded, source: d.source, exif: d.exif, lens: d.lens };
     Ok(make_doc(dng, d.jpeg.len() as u64, jpeg, d.rgb, d.w as u32, d.h as u32, Some(raw)))
 }
 
@@ -727,7 +735,7 @@ impl App {
     fn view_grade(&self) -> Grade {
         if self.compare {
             Grade::default()
-        } else if self.profile_compare.is_some() {
+        } else if self.profile_compare.is_some() && !self.prev_is_stitch() {
             self.effective_grade().without_balanced()
         } else {
             self.effective_grade()
@@ -1069,7 +1077,7 @@ impl App {
         }
         if self.switch.is_some() {
             self.after_save = None;
-            self.toast(ctx, "Wait for the profile change to finish", false);
+            self.toast(ctx, "Wait until the current job ends", false);
             return;
         }
         // What is saved is what the view shows outside a comparison.
@@ -2765,6 +2773,7 @@ impl App {
                 }
             }
             22..=27 => self.self_test_raw_profiles(ctx, a),
+            33..=35 => self.self_test_restitch(ctx, a),
             // One of the camera's own 360° photos (made here): opened, stitched without a RAW
             // engine, saved as a new JPEG and reopened as a normal photo.
             30 => {
@@ -2793,8 +2802,8 @@ impl App {
                             a.tap(Key::S);
                         }
                     } else {
-                        self.start_save(ctx, work.join("selftest-insp.jpg"));
-                        a.next_phase();
+                        a.phase = 33;
+                        a.phase_frame = 0;
                     }
                 } else if a.phase_frame > 900 {
                     a.record("insp photo", false, "the photo was not stitched in time");
@@ -2927,6 +2936,8 @@ impl eframe::App for App {
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         // Stop RawTherapee and remove the work folder before the process ends.
         self.finish_develop_on_exit();
+        // The open photo's lens image goes too.
+        (self.doc, self.prev) = (None, None);
     }
 
     fn save(&mut self, storage: &mut dyn eframe::Storage) {

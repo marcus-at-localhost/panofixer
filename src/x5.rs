@@ -76,6 +76,8 @@ pub enum Leveling {
 /// A stitch geometry implementation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum GeometryKind {
+    /// `x5-factory-1` (X5 full record: the camera's own lens calibration).
+    Factory,
     /// `x5-72mp-1` (X5 extended record, fixed lens model).
     Classic,
     /// The shared dual-fisheye model (compact record and a per-model profile).
@@ -183,7 +185,7 @@ pub static X5: Layout = Layout {
     record_canvas: (10752, 5376),
     lens_shift: [[0.0, 0.0], [0.0, 0.0]],
     leveling: Leveling::Gravity,
-    geometries: &[GeometryKind::Classic, GeometryKind::Shared],
+    geometries: &[GeometryKind::Factory, GeometryKind::Classic, GeometryKind::Shared],
     caps: Caps { extended_profiles: true, tuned_preview: true, flow: true },
 };
 
@@ -856,26 +858,26 @@ fn to32(m: &[[f64; 3]; 3]) -> Mat3 {
 /// Which X5 geometry to use. ONE X2 files always use the shared one.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StitchChoice {
-    /// `x5-72mp-1`, the tested default.
+    /// `x5-factory-1`: the lens calibration in the photo, as the camera itself uses it.
     #[default]
+    Camera,
+    /// `x5-72mp-1`: fixed lens curves measured on two photos.
     Classic,
-    /// `dual-x5-1`, experimental.
-    Shared,
 }
 
 impl StitchChoice {
     /// The geometry implementation this choice prefers.
     pub fn kind(self) -> GeometryKind {
         match self {
+            StitchChoice::Camera => GeometryKind::Factory,
             StitchChoice::Classic => GeometryKind::Classic,
-            StitchChoice::Shared => GeometryKind::Shared,
         }
     }
 
     pub fn parse(s: &str) -> Option<StitchChoice> {
         match s.to_ascii_lowercase().as_str() {
-            "classic" | "legacy" | "x5-72mp-1" => Some(StitchChoice::Classic),
-            "shared" | "dual" | "dual-x5-1" => Some(StitchChoice::Shared),
+            "camera" | "x5-factory-1" => Some(StitchChoice::Camera),
+            "classic" | "x5-72mp-1" => Some(StitchChoice::Classic),
             _ => None,
         }
     }
@@ -884,6 +886,7 @@ impl StitchChoice {
 /// How one capture maps viewing directions to the sensor.
 #[derive(Clone, Debug)]
 pub enum Geometry {
+    Factory(Factory),
     Classic(Classic),
     Shared(Shared),
 }
@@ -931,6 +934,129 @@ impl Classic {
         let t = a[2].clamp(-1.0, 1.0).acos();
         let k = CLASSIC_R * self.inv[lens].radius(t) / t.sin().max(1e-6);
         [self.center[lens][0] + a[0] * k, self.center[lens][1] + a[1] * k]
+    }
+}
+
+/// Values per lens in the camera's full calibration record.
+const FACTORY_LEN: usize = 27;
+/// The RAW lens image shows this many pixels more than the calibration's on each side.
+const FACTORY_BORDER: f64 = 288.0;
+/// Blend weight slope of the factory geometry (a blend 4.8° wide).
+const FACTORY_SLOPE: f32 = 12.0;
+/// Directions more than about 107° from a lens's axis are outside its picture.
+const FACTORY_MIN_Z: f32 = -0.3;
+
+/// The full lens calibration "2_<27 values>_<27 values>_<version>" of record version 6. The last
+/// valid copy counts.
+fn factory_record(trailer: &[u8]) -> Option<[[f64; FACTORY_LEN]; 2]> {
+    let mut found = None;
+    for rec in trailer.split(|&c| !is_record_byte(c)) {
+        let Ok(text) = std::str::from_utf8(rec) else { continue };
+        let mut tok = text.split('_');
+        if tok.next() != Some("2") {
+            continue;
+        }
+        let v: Vec<f64> = tok.map_while(|t| t.parse().ok().filter(|x: &f64| x.is_finite())).take(2 * FACTORY_LEN + 1).collect();
+        if v.len() < 2 * FACTORY_LEN + 1 || v[2 * FACTORY_LEN] as i64 >> 16 != 6 {
+            continue;
+        }
+        let lens = [0, 1].map(|l| std::array::from_fn(|i| v[l * FACTORY_LEN + i]));
+        if (0..2).all(|l| plausible_factory(&lens[l], l)) {
+            found = Some(lens);
+        }
+    }
+    found
+}
+
+/// Focal lengths, center (in its own half), angles and canvas of one lens are as expected.
+fn plausible_factory(p: &[f64; FACTORY_LEN], lens: usize) -> bool {
+    let (w, h) = X5_OPTICS.canvas;
+    let side = h as f64;
+    let mid = |v: f64, c: f64| (v - c).abs() < side * 0.1;
+    let focal = |v: f64| (side * 0.4..side * 1.6).contains(&v);
+    (0.3..4.0).contains(&p[0])
+        && focal(p[1])
+        && focal(p[2])
+        && mid(p[3], (lens as f64 + 0.5) * side)
+        && mid(p[4], side / 2.0)
+        && p[5].abs() < 10.0
+        && p[6].abs() < 10.0
+        && (p[7] - 90.0).abs() < 10.0
+        && (p[24], p[25]) == (w as f64, h as f64)
+}
+
+/// The `x5-factory-1` geometry: the unified (sphere) lens model with radial, tangential and thin
+/// prism terms, using the values the camera stores in each photo. The camera frame is lens 0's:
+/// z along its axis, x and y to the right and down in its picture.
+#[derive(Clone, Debug)]
+pub struct Factory {
+    lens: [FactoryLens; 2],
+    /// World direction → camera frame (leveling).
+    level: Mat3,
+    leveled: bool,
+}
+
+#[derive(Clone, Debug)]
+struct FactoryLens {
+    /// Camera frame → lens coordinates.
+    rot: Mat3,
+    xi: f32,
+    focal: [f32; 2],
+    /// Center in stored pixels.
+    center: [f32; 2],
+    d: [f32; 13],
+}
+
+impl FactoryLens {
+    fn new(p: &[f64; FACTORY_LEN], lens: usize) -> FactoryLens {
+        let rad = |d: f64| d.to_radians();
+        let (rx, ry, rz) = (|d: f64| rotvec([rad(d), 0.0, 0.0]), |d: f64| rotvec([0.0, rad(d), 0.0]), |d: f64| rotvec([0.0, 0.0, rad(d)]));
+        let turn = |a: f64, b: f64, g: f64| mul64(&ry(b + 90.0), &mul64(&rz(a), &rx(g)));
+        // `nominal` is a perfectly mounted lens 0; its axes are the camera frame. The record's own
+        // reference frame cancels out except for the tilt of each lens.
+        let base = mul64(&rx(90.0), &ry(90.0));
+        let nominal = mul64(&turn(0.0, 0.0, 90.0), &base);
+        let back: [[f64; 3]; 3] = std::array::from_fn(|i| std::array::from_fn(|j| nominal[j][i]));
+        let mut m = turn(p[5], p[6], p[7]);
+        if lens == 1 {
+            m = mul64(&m, &rz(180.0));
+        }
+        let (side, stored) = (X5_OPTICS.canvas.1 as f64, X5_OPTICS.frame.1 as f64);
+        let l = lens as f64;
+        FactoryLens {
+            rot: to32(&mul64(&mul64(&m, &base), &back)),
+            xi: p[0] as f32,
+            focal: [p[1] as f32, p[2] as f32],
+            center: [(p[3] - side * l + FACTORY_BORDER + stored * l) as f32, (p[4] + FACTORY_BORDER) as f32],
+            d: std::array::from_fn(|i| p[11 + i] as f32),
+        }
+    }
+
+    /// Stored pixel for camera-frame direction `v`; NaN far outside the lens's picture.
+    #[inline]
+    fn project(&self, v: [f32; 3]) -> [f32; 2] {
+        let a = crate::render::apply(&self.rot, v);
+        let z = a[2] + self.xi;
+        if a[2] < FACTORY_MIN_Z || z < 1e-3 {
+            return [f32::NAN; 2];
+        }
+        let (x, y, d) = (a[0] / z, a[1] / z, &self.d);
+        let r2 = x * x + y * y;
+        let radial = 1.0 + r2 * (d[0] + r2 * (d[1] + r2 * (d[2] + r2 * (d[3] + r2 * d[4]))));
+        let (p, q) = (d[5] + d[7] * r2, d[6] + d[8] * r2);
+        let xd = x * radial + p * (r2 + 2.0 * x * x) + 2.0 * x * y * q + r2 * (d[9] + r2 * d[11]);
+        let yd = y * radial + q * (r2 + 2.0 * y * y) + 2.0 * x * y * p + r2 * (d[10] + r2 * d[12]);
+        [self.center[0] + self.focal[0] * xd, self.center[1] + self.focal[1] * yd]
+    }
+}
+
+impl Factory {
+    fn from_trailer(layout: &Layout, trailer: &[u8], level: Option<[[f64; 3]; 3]>) -> Option<Factory> {
+        if layout.optics != &X5_OPTICS || layout.sensor != X5.sensor || layout.record_canvas != X5.record_canvas {
+            return None;
+        }
+        let p = factory_record(trailer)?;
+        Some(Factory { lens: [0, 1].map(|l| FactoryLens::new(&p[l], l)), level: to32(&level.unwrap_or(IDENTITY)), leveled: level.is_some() })
     }
 }
 
@@ -1037,8 +1163,8 @@ impl Geometry {
     ///
     /// The layout lists the geometries it supports, default first. `choice` moves the chosen one
     /// to the front when the layout supports it; when the file lacks the record a geometry needs,
-    /// the next one is tried (X5 files without the compact record keep the classic geometry and
-    /// the other way round). Gravity leveling only for layouts whose policy says so.
+    /// the next one is tried (X5 files without the full record keep the classic geometry; the
+    /// shared one only opens X5 files that have neither). Gravity leveling only for layouts whose policy says so.
     pub fn for_capture(layout: &'static Layout, trailer: &[u8], choice: StitchChoice) -> Result<Geometry, String> {
         let missing = || format!("This {} {} has no lens calibration that Pano360 understands.", layout.short, layout.format.name());
         let level = match layout.leveling {
@@ -1049,6 +1175,11 @@ impl Geometry {
         let order = layout.geometries.iter().filter(|&&g| g == want).chain(layout.geometries.iter().filter(|&&g| g != want));
         for kind in order {
             match kind {
+                GeometryKind::Factory => {
+                    if let Some(f) = Factory::from_trailer(layout, trailer, level) {
+                        return Ok(Geometry::Factory(f));
+                    }
+                }
                 GeometryKind::Classic => {
                     if let Some(c) = Classic::from_trailer(layout, trailer, level) {
                         return Ok(Geometry::Classic(c));
@@ -1064,9 +1195,18 @@ impl Geometry {
         Err(missing())
     }
 
+    pub fn kind(&self) -> GeometryKind {
+        match self {
+            Geometry::Factory(_) => GeometryKind::Factory,
+            Geometry::Classic(_) => GeometryKind::Classic,
+            Geometry::Shared(_) => GeometryKind::Shared,
+        }
+    }
+
     /// Provenance ID of the geometry.
     pub fn id(&self) -> &str {
         match self {
+            Geometry::Factory(_) => "x5-factory-1",
             Geometry::Classic(_) => "x5-72mp-1",
             Geometry::Shared(s) => &s.id,
         }
@@ -1074,6 +1214,7 @@ impl Geometry {
 
     pub fn leveled(&self) -> bool {
         match self {
+            Geometry::Factory(f) => f.leveled,
             Geometry::Classic(c) => c.leveled,
             Geometry::Shared(s) => s.leveled,
         }
@@ -1083,6 +1224,10 @@ impl Geometry {
     #[inline]
     fn weight0(&self, ray: [f32; 3]) -> (f32, [f32; 3]) {
         match self {
+            Geometry::Factory(f) => {
+                let v = crate::render::apply(&f.level, ray);
+                ((0.5 + FACTORY_SLOPE * v[2]).clamp(0.0, 1.0), v)
+            }
             Geometry::Classic(c) => {
                 let a0 = crate::render::apply(&c.rot[0], ray);
                 ((0.5 + CLASSIC_SLOPE * a0[2]).clamp(0.0, 1.0), ray)
@@ -1098,6 +1243,7 @@ impl Geometry {
     #[inline]
     fn point(&self, lens: usize, ray: [f32; 3], cam: [f32; 3]) -> [f32; 2] {
         match self {
+            Geometry::Factory(f) => f.lens[lens].project(cam),
             Geometry::Classic(c) => c.point(lens, ray),
             Geometry::Shared(s) => {
                 let p = s.project(lens, [cam[0] as f64, cam[1] as f64, cam[2] as f64]);
@@ -1107,9 +1253,10 @@ impl Geometry {
     }
 
     /// World → seam frame: z is lens 0's side of the seam (z = 0 is the middle of the overlap).
-    /// Classic uses its first lens rotation, Shared the leveling (each already includes it).
+    /// Classic uses its first lens rotation, the others the leveling (each already includes it).
     pub fn seam_frame(&self) -> Mat3 {
         match self {
+            Geometry::Factory(f) => f.level,
             Geometry::Classic(c) => c.rot[0],
             Geometry::Shared(s) => s.level,
         }
@@ -1124,6 +1271,7 @@ impl Geometry {
     /// Blend slope across the seam (weight of lens 0 = 0.5 + slope · z in the seam frame).
     pub fn blend_slope(&self) -> f32 {
         match self {
+            Geometry::Factory(_) => FACTORY_SLOPE,
             Geometry::Classic(_) => CLASSIC_SLOPE,
             Geometry::Shared(s) => s.slope,
         }
@@ -1534,20 +1682,62 @@ mod tests {
         assert!(compact_record(&trailer(&[&format!("7{X2_CAL}")]), &ONE_X2).is_none());
     }
 
+    /// A photo's full calibration record (version 6).
+    const X5_FULL: &str = "2_2.000000_4270.270_4269.100_2692.770_2686.100_0.182_-0.011_89.456_0.000000_0.000000_0.000000_0.23884273_1.37832451_-0.06043522_-4.79320621_0.00000000_-0.00219992_0.00161990_-0.00726516_-0.00614590_0.00313217_0.00090233_0.02304720_0.01231835_10752_5376_113_2.000000_4270.270_4269.780_8080.340_2699.420_-0.383_-0.348_90.120_-0.000003_0.000116_-0.031922_0.25127849_1.26835167_0.48601875_-5.66210175_0.00000000_-0.00015215_0.00016407_0.01008279_-0.00049308_-0.00562246_0.00030338_-0.01047617_0.00112505_10752_5376_113_394240\0";
+
+    #[test]
+    fn full_record_is_checked() {
+        let p = factory_record(&trailer(&[X5_FULL])).unwrap();
+        assert_eq!((p[0][1], p[0][3], p[1][4], p[1][23]), (4270.270, 2692.770, 2699.420, 0.00112505));
+        // Another version, a cut record, a center in the wrong half, or no start of a field.
+        for bad in [
+            X5_FULL.replace("394240", "132096"),
+            X5_FULL.replace("_394240", ""),
+            X5_FULL.replace("2692.770", "8080.340"),
+            format!("7{X5_FULL}"),
+        ] {
+            assert!(factory_record(&trailer(&[&bad])).is_none(), "{bad}");
+        }
+        // The last valid copy counts.
+        let newer = X5_FULL.replace("4270.270", "4271.000");
+        assert_eq!(factory_record(&trailer(&[X5_FULL, &newer])).unwrap()[0][1], 4271.0);
+    }
+
+    /// Points computed with the study's own implementation, which matched the camera's pictures.
+    #[test]
+    fn factory_projection_matches_the_study() {
+        let geo = Geometry::for_capture(&X5, &trailer(&[X5_FULL]), StitchChoice::Camera).unwrap();
+        let expected: [([f32; 3], usize, [f32; 2]); 6] = [
+            ([0.0, 0.0, 1.0], 0, [2980.497, 2969.580]),
+            ([0.6, 0.0, 0.8], 0, [3907.500, 2979.522]),
+            ([0.0, 1.0, 0.0], 0, [2963.160, 5377.619]),
+            ([1.0, 0.0, 0.0], 1, [6526.318, 2993.143]),
+            ([0.0, -0.6, -0.8], 1, [8933.748, 2069.503]),
+            ([-0.48, 0.64, -0.6], 1, [9754.972, 4081.774]),
+        ];
+        for (ray, lens, p) in expected {
+            let q = geo.lens_point(&X5, lens, ray).unwrap();
+            assert!((q[0] - p[0]).hypot(q[1] - p[1]) < 0.05, "{ray:?} lens {lens}: {q:?} instead of {p:?}");
+        }
+        // The other side of the sphere is not in a lens's picture.
+        assert!(geo.lens_point(&X5, 0, [0.0, 0.0, -1.0]).is_none());
+    }
+
     #[test]
     fn geometry_choice_and_fallbacks() {
-        let both = trailer(&[X5_CAL, X5_EXT]);
-        assert_eq!(Geometry::for_capture(&X5, &both, StitchChoice::Classic).unwrap().id(), "x5-72mp-1");
-        assert_eq!(Geometry::for_capture(&X5, &both, StitchChoice::Shared).unwrap().id(), "dual-x5-1");
-        // Files without the compact record keep the classic geometry, and the other way round.
-        assert_eq!(Geometry::for_capture(&X5, &trailer(&[X5_EXT]), StitchChoice::Shared).unwrap().id(), "x5-72mp-1");
+        let all = trailer(&[X5_CAL, X5_EXT, X5_FULL]);
+        assert_eq!(Geometry::for_capture(&X5, &all, StitchChoice::Camera).unwrap().id(), "x5-factory-1");
+        assert_eq!(Geometry::for_capture(&X5, &all, StitchChoice::Classic).unwrap().id(), "x5-72mp-1");
+        // Files without the full record use the classic geometry; the shared one is the last resort.
+        assert_eq!(Geometry::for_capture(&X5, &trailer(&[X5_CAL, X5_EXT]), StitchChoice::Camera).unwrap().id(), "x5-72mp-1");
         assert_eq!(Geometry::for_capture(&X5, &trailer(&[X5_CAL]), StitchChoice::Classic).unwrap().id(), "dual-x5-1");
         let x2 = Geometry::for_capture(&ONE_X2, &trailer(&[X2_CAL]), StitchChoice::Classic).unwrap();
         assert_eq!(x2.id(), "dual-x2-1");
         assert!(!x2.leveled());
-        assert!(Geometry::for_capture(&ONE_X2, &trailer(&[]), StitchChoice::Shared).unwrap_err().contains("ONE X2"));
+        assert!(Geometry::for_capture(&ONE_X2, &trailer(&[]), StitchChoice::Camera).unwrap_err().contains("ONE X2"));
         assert!(Geometry::for_capture(&X5, &trailer(&["garbage_2_1_2"]), StitchChoice::Classic).is_err());
-        assert_eq!(StitchChoice::parse("Shared"), Some(StitchChoice::Shared));
+        assert_eq!(StitchChoice::parse("Camera"), Some(StitchChoice::Camera));
+        assert_eq!(StitchChoice::parse("shared"), None);
         assert_eq!(StitchChoice::parse("x5-72mp-1"), Some(StitchChoice::Classic));
     }
 
@@ -2093,7 +2283,7 @@ mod tests {
         assert!(Geometry::for_capture(layout, &trailer(&[X5_EXT]), StitchChoice::Classic).is_err());
         // Tiny render: the same panorama as the INSP layout of the real camera.
         let (_, s8) = x2_pair(8);
-        let insp = Geometry::for_capture(&ONE_X2_INSP, &trailer(&[X2_INSP_CAL]), StitchChoice::Shared).unwrap();
+        let insp = Geometry::for_capture(&ONE_X2_INSP, &trailer(&[X2_INSP_CAL]), StitchChoice::Camera).unwrap();
         let none = AtomicBool::new(false);
         let a = s8.stitch(&geo, None, layout, 512, &none, &|_| {}).unwrap();
         let b = s8.stitch(&insp, None, &ONE_X2_INSP, 512, &none, &|_| {}).unwrap();
@@ -2367,7 +2557,7 @@ mod tests {
     #[test]
     fn flow_alignment_corrects_a_known_misalignment_in_both_storages() {
         let dng = Geometry::for_capture(&ONE_X2, &trailer(&[X2_CAL]), StitchChoice::Classic).unwrap();
-        let insp = Geometry::for_capture(&ONE_X2_INSP, &trailer(&[X2_INSP_CAL, X2_INSP_CAL]), StitchChoice::Shared).unwrap();
+        let insp = Geometry::for_capture(&ONE_X2_INSP, &trailer(&[X2_INSP_CAL, X2_INSP_CAL]), StitchChoice::Camera).unwrap();
         let none = AtomicBool::new(false);
         let mut results = Vec::new();
         // Lens 1 turned by ±0.3° (about 5 panorama pixels at the seam): the estimate must find it

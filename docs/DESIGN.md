@@ -94,6 +94,7 @@ A note is allowed only for:
 | Panel | Holds |
 | --- | --- |
 | View | Lens, field of view, distortion, direction, frame |
+| Stitching | X5 method, Align seams, hold to compare with the stitching before |
 | Color | RAW profile and Balanced (RAW only, first), preset, Enhance, Adjust, Look |
 | Recenter & level | Turn, Tilt, Roll, Center on current view |
 | Retouch | Tools, brush size, tripod, removal method, result comparison |

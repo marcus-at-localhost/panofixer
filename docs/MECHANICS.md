@@ -92,10 +92,12 @@ Full description: docs/GRADING.md.
 | Profile change | explicit click, same framing and edits; one previous development kept (lossless, ≤ 192 MB, plus a ≤ 6144 px comparison preview) | `App::start_profile_switch`, `raw_ui::PREV_MAX_BYTES` |
 | Quick preview | 2048 px wide; ONE X2 unbinned, X5 2 × 2 binned sensor quads; same geometry as the final render | `rawjob::PREVIEW_W`, `x5::preview_source`, `Layout::preview_bin` |
 | Full output | ONE X2 6080 × 3040, X5 11904 × 5952, JPEG quality 95, 4:4:4, GPano full sphere | `Layout::out_w`, `rawjob::OUTPUT_QUALITY`, `rawjob::output_jpeg` |
-| Stitch geometry | ONE X2 `dual-x2-1`; X5 `x5-72mp-1` (default) or `dual-x5-1` (Settings → Stitching → X5 geometry, experimental) | `x5::Geometry::for_capture` |
-| Seam blend | classic `clip(0.5 + 12·z)`, shared `clip(0.5 + 18·z)` | `x5::CLASSIC_SLOPE`, `assets/raw/geometry/*.json` |
-| Seam alignment | off by default; Settings → Stitching; applies to the next supported ONE X2 / X5 DNG or INSP opened, with either geometry | `Settings::seam_flow`, `seam::Alignment` |
-| Seam alignment method | `seam-flow-2`: strip of 352 columns across the seam (about 6080 ring positions, matching rows every 8), patch matching with forward/backward check, consensus and periodic smoothing; displacement at most 1.5° | `seam::ALGORITHM`, `seam::STRIP_W`, `seam::STEP`, `seam::MAX_DEG` |
+| Stitch geometry | ONE X2 `dual-x2-1`; X5 `x5-factory-1` (default) or `x5-72mp-1` (Stitching panel); `dual-x5-1` only without both records | `x5::Geometry::for_capture` |
+| Seam blend | camera-matched and classic `clip(0.5 + 12·z)`, shared `clip(0.5 + 18·z)` | `x5::FACTORY_SLOPE`, `x5::CLASSIC_SLOPE`, `assets/raw/geometry/*.json` |
+| Seam alignment | Stitching panel; on by default for the camera-matched X5 geometry, off for the others | `Settings::align_camera`, `Settings::seam_flow`, `seam::Wish` |
+| Seam alignment, camera-matched | `seam-shift-1`: half shifts −0.3°–2.4° in steps of 1/11904 turn, window 66 × 97 positions, one shift every 16; fades out over 15° per lens | `seam::SHIFT_*`, `seam::RAMP_DEG` |
+| Stitching again | from the lens image kept in the job folder (INSP: decoded again); one previous stitching or profile kept | `rawjob::restitch`, `App::start_restitch` |
+| Seam alignment method, others | `seam-flow-2`: strip of 352 columns across the seam (about 6080 ring positions, matching rows every 8), patch matching with forward/backward check, consensus and periodic smoothing; displacement at most 1.5° | `seam::ALGORITHM`, `seam::STRIP_W`, `seam::STEP`, `seam::MAX_DEG` |
 | Seam alignment safeguard | at each interval midpoint, including after changes: the two lenses' correlation must rise by 0.05 and stay at 0.05 or more (1 = identical), and the blended edge energy may drop by at most 10 %; remove failed knots, halve neighbors on the first pass, and require lower overall sampled disagreement | `seam::NEED_GAIN`, `seam::NEED_MIN`, `seam::guard` |
 | Seam alignment band | both lenses moved half each within 6° of the seam, fading over 4.3°; blend weights unchanged | `seam::BAND_DEG`, `seam::TAPER_DEG`, `seam::Field::adjust` |
 | Seam alignment fallback | fewer than 8 accepted probes, nothing reliable left after the safeguard, or a layout without the capability: base geometry, reason in File info | `seam::estimate` |

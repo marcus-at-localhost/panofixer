@@ -53,7 +53,7 @@ impl App {
             }
             let experimental = if i.stitch.starts_with("dual-x5") { ", experimental" } else { "" };
             w::value_row(ui, "Stitched with", &format!("{}{experimental}", i.stitch));
-            if i.alignment.requested == seam::Alignment::Flow || i.alignment.result == "flow" {
+            if i.alignment.requested == seam::Alignment::Flow {
                 w::value_row(ui, "Seam alignment", &i.alignment.status());
             }
             if !i.leveled {
