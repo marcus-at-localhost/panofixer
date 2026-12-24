@@ -473,6 +473,8 @@ impl App {
                 w::section(ui, Some("Credits"), |ui| {
                     w::credit(ui, "RawTherapee · GPL-3.0 · by the RawTherapee project, not part of Pano360");
                     w::link(ui, "RawTherapee source code", &m.source);
+                    w::credit(ui, "Camera-matched stitching inspired by insta360-stitch by Radosław Gryta");
+                    w::link(ui, "insta360-stitch on GitHub", "https://github.com/rgryta/insta360-stitch");
                     for text in [Model::Lama.credit(), Model::Small.credit(), "Inter font · SIL Open Font License 1.1", "Phosphor Icons · MIT License"] {
                         w::credit(ui, text);
                     }

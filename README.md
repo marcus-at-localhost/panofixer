@@ -195,6 +195,9 @@ is not developed again, and the next photos open the same way:
   on for Camera-matched, and off by default for Classic, where it can bend straight edges.
 - The eye icon shows the stitching before your last change while you hold it. Going back to that one is quick.
 
+Camera-matched stitching was inspired by [insta360-stitch](https://github.com/rgryta/insta360-stitch) by Radosław Gryta, which
+helped us understand the lens calibration stored in the photos. Pano360's code is its own.
+
 Retouch fixes are made again on the new picture by themselves. File info shows what was used. The quick preview of a DNG is not
 aligned yet; the seam settles when the full picture appears.
 

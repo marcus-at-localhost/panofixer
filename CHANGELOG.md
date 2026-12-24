@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Changed
+
+- **Credits** in Settings and the README now name insta360-stitch by Radosław Gryta, the inspiration for camera-matched
+  stitching.
+
 ## [0.9.0] - 2026-12-24
 
 ### Added

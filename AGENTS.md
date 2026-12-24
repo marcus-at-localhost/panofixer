@@ -55,7 +55,8 @@ other documents hold their own topic.
   Exceptions only where needed to work: the supported cameras (Insta360 ONE X2 / X5, to identify
   files), Google Street View (the publishing target) and RawTherapee (the optional engine Pano360
   downloads; its GPL attribution is required) and the LaMa and MI-GAN model credits (optional Retouch AI
-  models; their Apache License 2.0 and MIT attributions are required).
+  models; their Apache License 2.0 and MIT attributions are required), and insta360-stitch by Radosław Gryta (credited as the
+  inspiration for camera-matched stitching).
 - **README stays current.** Every new user-visible feature gets a short description in `README.md`.
   Whenever the interface changes, refresh `docs/pano360.png` with a new app screenshot
   (`pano360.exe --screenshot docs\pano360.png`) and check it.

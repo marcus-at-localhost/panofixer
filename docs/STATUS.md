@@ -154,6 +154,7 @@ are unchanged. The gap to the camera JPEG remains open for a future decision.
 
 - **Version:** 0.9.0 is the latest release (2026-12-24). It contains camera-matched stitching for the X5 and ONE X2, the
   Stitching panel and the lens seam marker. The published file passed its checksum and the self-test (18 of 18).
+  Unreleased on `main`: a credit for insta360-stitch in Settings and the README.
 - **Code state:** The redesign changes the interface only. Saving, RAW development, stitching and retouch processing
   work as in 0.7.1.
 - **Verification (2026-12-22, Windows x64 GNU toolchain):**
