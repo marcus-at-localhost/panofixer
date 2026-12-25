@@ -8,7 +8,7 @@ Five X5 photos stitched before and after: color and tone match (mean difference 
 alignment behaves the same and both seams show no new artifacts at 100 %. Development went from about 14–16 s to 23–33 s.
 - Not tested: ISO above 230, a second X5 body, stronger settings. Balanced was not measured again on `x5-rt-2`.
 
-**Reduce blue tint (unreleased):** X5 DNGs open with less blue on pale surfaces (D28, [GRADING.md](GRADING.md)).
+**Reduce blue tint (0.10.0):** X5 DNGs open with less blue on pale surfaces (D28, [GRADING.md](GRADING.md)).
 Verification on 2026-12-25 (Windows x64 GNU): 164 unit tests passed, 4 ignored; the self-test passed with a real X5 DNG
 (22 of 22 steps), including that the saved file matches the view. At 0 % two X5 photos are byte-identical to 0.9.1; at 60 % four
 photos match the tested prototype (mean difference under 0.6 levels after JPEG) and skies show no new color steps.
@@ -171,7 +171,7 @@ are unchanged. The gap to the camera JPEG remains open for a future decision.
 
 ## Snapshot
 
-- **Version:** 0.9.1 is the latest release (2026-12-24). It adds a credit to 0.9.0, which brought camera-matched stitching for the X5 and ONE X2, the
+- **Version:** 0.10.0 is the latest release (2026-12-25). It adds Reduce blue tint for X5 RAW photos. 0.9.0 brought camera-matched stitching for the X5 and ONE X2, the
   Stitching panel and the lens seam marker. The published file passed its checksum and the self-test (18 of 18).
 - **Code state:** The redesign changes the interface only. Saving, RAW development, stitching and retouch processing
   work as in 0.7.1.
