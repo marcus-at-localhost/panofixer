@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.10.0] - 2026-12-25
+
 ### Added
 
 - **Reduce blue tint for X5 RAW photos:** White walls, paper and shade no longer look slightly blue, while a clear sky keeps
