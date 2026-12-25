@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.10.1] - 2026-12-25
+
 ### Changed
 
 - **Cleaner, sharper X5 RAW photos:** The Natural profile now reduces noise and sharpens X5 DNGs. Colors and tone stay the
