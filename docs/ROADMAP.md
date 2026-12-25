@@ -58,6 +58,13 @@ Check in the person's target 360° viewer or publishing site whether
 - Main XMP packets larger than 65,533 bytes (rare): support growing them without losing unrelated
   metadata.
 
+## 5b. Round trip through other apps
+
+Idea, not yet designed:
+
+- Develop a workflow to open the current image in another app and reload it after that app has saved.
+- On reload, check whether the edit dropped any EXIF or XMP metadata and report what was lost.
+
 ## 6. Verification depth
 
 - `mechanics.json` values are not measured against runtime behavior by an automated check; keep
