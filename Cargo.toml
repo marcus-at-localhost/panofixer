@@ -41,6 +41,11 @@ codegen-units = 4
 
 [profile.dev]
 opt-level = 2
+# Full debug info made every debug executable about 750 MB. Line tables keep file and line in backtraces.
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
 
 [features]
 # Only for regenerating the icon: cargo run --example make_icon --features icon-tool

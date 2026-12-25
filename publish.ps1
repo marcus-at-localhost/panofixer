@@ -79,6 +79,9 @@ try {
     Invoke-ReleaseGit commit -m "Release $Version" -- Cargo.toml Cargo.lock CHANGELOG.md
     Invoke-ReleaseGit tag -a $tag -m "Release $Version"
     Invoke-ReleaseGit push --atomic origin refs/heads/main "refs/tags/$tag"
+    # Cargo keeps a full set of build files per version and never deletes old ones.
+    cargo clean -p pano360 --profile dev
+    if ($LASTEXITCODE) { Write-Warning 'Old debug build files were not removed. The release is not affected.' }
     Write-Host "Pushed $tag. Follow the build at https://github.com/marcus-at-localhost/panofixer/actions"
 } finally {
     Pop-Location

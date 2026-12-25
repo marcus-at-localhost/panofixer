@@ -1,6 +1,11 @@
 # Status
 
-_Last updated: 2026-12-24, after camera-matched stitching for the ONE X2. Update this file after every completed task._
+_Last updated: 2026-12-25, after the build output cleanup. Update this file after every completed task._
+
+**Build output cleanup:** `target/` had grown to 17 GB, mostly debug executables of about 750 MB each, one set per version number.
+Debug builds now carry line tables only (about 100 MB), and `publish.ps1` removes the debug set after a release.
+Verification on 2026-12-25 (Windows x64 GNU): 158 unit tests passed, 4 ignored.
+- Not tested: the new cleanup step of `publish.ps1` in a real release (syntax and a dry run of the command only).
 
 **Camera-matched stitching and Stitching panel (0.9.0):** the X5 default is `x5-factory-1` with `seam-shift-1` (D26,
 [RAW.md](RAW.md)); the panel stitches the open photo again from the lens image kept in its job folder. Verification on 2026-12-23
