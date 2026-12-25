@@ -52,6 +52,7 @@ The JPEG is a preference reference, not a measured color target.
 
 Goal: an X5 DNG that looks good on opening, about as bright as the camera's JPEG. Natural is darker than that JPEG
 by about 35 levels on the ground and 39 in the sky. **Result: failed its final check, so it is not in the program.**
+Its code and study files were deleted; this summary and the recipe are what remains.
 
 - **Small midtone lifts** (curve point 0.52 to 0.55 or 0.58) were far too small.
 - **Dark scenes:** no simple brightness measure predicted how much the camera lifts a scene (best correlation about
@@ -140,5 +141,4 @@ VCurve=0;
 - Build output, full-size renders and crops can be regenerated. DNG originals, fitted tables, scripts, result
   tables and the person's picks cannot.
 - Comparisons that the person judges are unlabeled and shuffled, with the pass rule fixed before new photos exist.
-- Never keep study data in a build folder (`target/`): cleaning deletes it. The Bright study did; a copy of its
-  scripts and tables is now in `research/x5-sky-study/`.
+- Never keep study data in a build folder (`target/`): cleaning deletes it. The Bright study did.
