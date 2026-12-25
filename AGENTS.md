@@ -17,6 +17,7 @@ other documents hold their own topic.
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Source map, data flows, persistence, tests |
 | [docs/DESIGN.md](docs/DESIGN.md) | Interface guideline: text, layout, controls, colors. Read before any UI change |
 | [docs/DECISIONS.md](docs/DECISIONS.md) | Significant architectural decisions and rationale |
+| [docs/RESEARCH.md](docs/RESEARCH.md) | What past studies showed, including dead ends. Read before a new study |
 | [docs/MECHANICS.md](docs/MECHANICS.md), [mechanics.json](mechanics.json) | Numbers behind viewer, editor, saving and stitching |
 | [docs/GRADING.md](docs/GRADING.md), [docs/RAW.md](docs/RAW.md), [docs/INSP.md](docs/INSP.md) | Feature details |
 | [CHANGELOG.md](CHANGELOG.md) | User-visible changes; `## Unreleased` holds the next release notes |
