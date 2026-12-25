@@ -78,3 +78,5 @@ Natural, won 10 of 10 and shipped as Reduce blue tint (D28). The full plan and r
 - Build output, full-size renders and crops can be regenerated. DNG originals, fitted tables, scripts, result
   tables and the person's picks cannot.
 - Comparisons that the person judges are unlabeled and shuffled, with the pass rule fixed before new photos exist.
+- Never keep study data in a build folder (`target/`): cleaning deletes it. The Bright study did; a copy of its
+  scripts and tables is now in `research/x5-sky-study/`.
