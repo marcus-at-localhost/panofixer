@@ -133,7 +133,7 @@ impl App {
         }
         let fixed = self.retouch.len() == 1 && self.retouch.0[0].made_on == doc.made_on() && doc.pano.levels[0].rgb != doc.base.levels[0].rgb;
         // View, edits, then method and alignment.
-        let kept = vec![self.yaw, self.pitch, self.fov, self.grade.enhance, self.grade.balanced_amount, self.can_undo() as u8 as f32];
+        let kept = vec![self.yaw, self.pitch, self.fov, self.grade.enhance, self.grade.balanced_amount, self.grade.blue_tint, self.can_undo() as u8 as f32];
         let state = [(choice == StitchChoice::Camera) as u8 as f32, align as u8 as f32];
         match a.phase {
             33 => {

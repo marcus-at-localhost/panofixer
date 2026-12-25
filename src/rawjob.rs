@@ -14,7 +14,8 @@
 //! when the job ends (success, failure or cancellation); folders left behind by a crash are
 //! removed the next time Pano360 starts.
 
-use crate::balanced;
+use crate::grade::Grade;
+use crate::{balanced, bluetint};
 use crate::exif::{self, PhotoInfo};
 use crate::gpano::{self, GPano};
 use crate::jpeg::{Jpeg, Segment};
@@ -245,6 +246,8 @@ pub struct Provenance {
     pub seam: Option<crate::render::Mat3>,
     /// Balanced baked into the pixels (command line only): "balanced-x5-v1 50%".
     pub balanced: Option<String>,
+    /// Reduce blue tint baked into the pixels (command line only): "blue-tint-x5-v1 60%".
+    pub blue_tint: Option<String>,
     /// Seam alignment requested and what it did.
     pub alignment: seam::Report,
     /// Seconds per stage: read, develop, stitch, encode.
@@ -262,12 +265,13 @@ impl Provenance {
     }
 
     pub fn software(&self) -> String {
-        self.software_with(self.balanced.as_deref())
+        self.software_with(&[self.balanced.as_deref(), self.blue_tint.as_deref()])
     }
 
-    /// EXIF Software text, with the Balanced table and amount if one was applied.
-    pub fn software_with(&self, balanced: Option<&str>) -> String {
-        let b = balanced.map(|b| format!(" · {b}")).unwrap_or_default();
+    /// EXIF Software text, with the labels of the color corrections that were applied
+    /// (Balanced, Reduce blue tint).
+    pub fn software_with(&self, corrections: &[Option<&str>]) -> String {
+        let b: String = corrections.iter().flatten().map(|b| format!(" · {b}")).collect();
         // Only an applied alignment is named.
         let f = if self.alignment.applied() { format!(" + {}", self.alignment.algorithm) } else { String::new() };
         if self.source_kind == x5::Format::Insp {
@@ -281,6 +285,13 @@ impl Provenance {
     pub fn balanced_table(&self) -> Result<balanced::Table, String> {
         let layout = self.layout.ok_or("Balanced needs a developed DNG.")?;
         balanced::select(layout.camera, layout.sensor, self.profile_id, self.profile_revision, &self.engine_version)
+    }
+
+    /// Whether this development can use Reduce blue tint: `None` when this camera never can,
+    /// otherwise yes or a short reason why not.
+    pub fn blue_tint(&self) -> Option<Result<(), &'static str>> {
+        let layout = self.layout.filter(|l| bluetint::for_camera(l.camera, l.sensor))?;
+        Some(bluetint::available(layout.camera, layout.sensor, self.profile_id, self.profile_revision, &self.engine_version))
     }
 }
 
@@ -392,14 +403,16 @@ pub fn cleanup_stale() -> usize {
 
 /// What to make: the X5 geometry, an optional smaller output width (`None` = the camera's full
 /// panorama width), whether to send the quick sensor preview first (not when the profile of an
-/// open panorama changes: the preview does not depend on the profile), and Balanced to bake into
-/// the result (command line only; the app applies it as a non-destructive edit).
+/// open panorama changes: the preview does not depend on the profile), and Balanced and Reduce blue
+/// tint to bake into the result (command line only; the app applies them as non-destructive edits).
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Options {
     pub stitch: StitchChoice,
     pub width: Option<usize>,
     pub preview: bool,
     pub balanced: Option<(balanced::Table, f32)>,
+    /// Reduce blue tint, 0…100.
+    pub blue_tint: f32,
     pub alignment: seam::Wish,
 }
 
@@ -445,30 +458,36 @@ pub fn run(path: &Path, engine: &Engine, profile: &Profile, opts: Options, cance
         ..Default::default()
     };
     info.set_geometry(&geo, opts.stitch, want);
-    // Balanced to bake in (command line): only for a validated combination.
-    let bake = match opts.balanced {
+    // Color corrections to bake in (command line): only for a validated combination.
+    let mut bake = Grade::default();
+    match opts.balanced {
         Some((t, a)) if a > 0.0 => {
             let want = info.balanced_table()?;
             if want != t {
                 return Err(format!("{} does not belong to this development (expected {}).", t.id(), want.id()));
             }
             info.balanced = Some(balanced_label(t, a));
-            Some((t, a.min(100.0)))
+            bake = Grade { balanced_on: true, balanced_amount: a.min(100.0), balanced_table: Some(t), ..bake };
         }
-        _ => None,
-    };
+        _ => {}
+    }
+    if opts.blue_tint > 0.0 {
+        info.blue_tint().unwrap_or(Err("Only for X5 photos")).map_err(|e| format!("Reduce blue tint: {e}."))?;
+        info.blue_tint = Some(bluetint::label(opts.blue_tint));
+        bake = Grade { blue_tint: opts.blue_tint, blue_tint_ok: true, ..bake };
+    }
     let exif_src = ExifSource { make: dng.make.clone(), model: dng.model.clone(), info: dng.info.clone() };
     info.timings.push(("read", t.elapsed().as_secs_f32()));
     canceled(cancel)?;
 
-    // 2. Quick preview (same geometry as the final render; never with Balanced, which belongs to
-    //    the developed result).
+    // 2. Quick preview (same geometry as the final render; never with the color corrections, which
+    //    belong to the developed result).
     if opts.preview {
         send(Msg::Stage("Preparing a quick preview…".into(), None));
         let (prgb, pw, ph) = x5::preview_source(&dng, &bytes, layout.preview_bin());
         // Base geometry only: the seam updates in the full render.
         let pano = x5::stitch(&Source { rgb: &prgb, w: pw, h: ph }, 1.0, &geo, None, layout, PREVIEW_W, cancel, &|_| {}).ok_or("Canceled.")?;
-        let mut preview_info = Provenance { balanced: None, ..info.clone() };
+        let mut preview_info = Provenance { balanced: None, blue_tint: None, ..info.clone() };
         if want == Alignment::Flow {
             preview_info.alignment.result = "pending";
         }
@@ -535,12 +554,12 @@ pub fn restitch(path: &Path, lens: Arc<LensImage>, mut info: Provenance, embedde
     info.timings.clear();
     let decoded = lens.read(layout, send)?;
     canceled(cancel)?;
-    let (rgb, w, jpeg) = finish(decoded, &geo, layout, opts.width, want, None, &exif, &[], &mut info, cancel, send)?;
+    let (rgb, w, jpeg) = finish(decoded, &geo, layout, opts.width, want, Grade::default(), &exif, &[], &mut info, cancel, send)?;
     Ok(Developed { rgb, w, h: w / 2, jpeg, full: true, info, embedded, source, exif, lens: Some(lens) })
 }
 
-/// From the decoded lens image to the finished panorama: align, stitch, bake Balanced in (command line)
-/// and make the JPEG. Returns pixels, width and JPEG.
+/// From the decoded lens image to the finished panorama: align, stitch, bake the color corrections in (command
+/// line) and make the JPEG. Returns pixels, width and JPEG.
 #[allow(clippy::too_many_arguments)]
 fn finish(
     decoded: Decoded,
@@ -548,7 +567,7 @@ fn finish(
     layout: &Layout,
     width: Option<usize>,
     want: Alignment,
-    bake: Option<(balanced::Table, f32)>,
+    bake: Grade,
     exif: &ExifSource,
     icc: &[crate::jpeg::Segment],
     info: &mut Provenance,
@@ -563,11 +582,8 @@ fn finish(
     drop(decoded);
     info.timings.push(("stitch", t.elapsed().as_secs_f32()));
     canceled(cancel)?;
-    if let Some((t, a)) = bake {
-        let g = crate::grade::Grade { balanced_on: true, balanced_amount: a, balanced_table: Some(t), ..Default::default() };
-        if let Some(p) = g.prepare() {
-            p.apply_buffer(&mut pano);
-        }
+    if let Some(p) = bake.prepare() {
+        p.apply_buffer(&mut pano);
     }
     // A new panorama with 360° tags, the photo's EXIF and color profile, orientation 1.
     let t = Instant::now();
@@ -639,7 +655,7 @@ pub fn run_insp(path: &Path, opts: Options, cancel: &AtomicBool, send: &(dyn Fn(
     canceled(cancel)?;
 
     // 2. Align and stitch at full resolution.
-    let (rgb, w, jpeg) = finish(decoded, &geo, layout, opts.width, want, None, &exif_src, &insp.icc, &mut info, cancel, send)?;
+    let (rgb, w, jpeg) = finish(decoded, &geo, layout, opts.width, want, Grade::default(), &exif_src, &insp.icc, &mut info, cancel, send)?;
     Ok(Developed { rgb, w, h: w / 2, jpeg, full: true, info, embedded: Err("This photo is not a RAW file.".into()), source, exif: exif_src, lens: None })
 }
 
@@ -961,7 +977,8 @@ mod tests {
         assert_eq!(balanced::Table::X5V1.camera(), (x5::X5.camera, x5::X5.sensor));
         assert_eq!(balanced::Table::X2V1.camera(), (x5::ONE_X2.camera, x5::ONE_X2.sensor));
         let p = Provenance { engine: "RawTherapee 5.13".into(), profile: "Natural (x5-rt-1)".into(), stitch: "x5-72mp-1".into(), ..Default::default() };
-        assert!(p.software_with(Some("balanced-x5-v1 50%")).ends_with("stitch x5-72mp-1 · balanced-x5-v1 50%"));
+        assert!(p.software_with(&[Some("balanced-x5-v1 50%"), None]).ends_with("stitch x5-72mp-1 · balanced-x5-v1 50%"));
+        assert!(p.software_with(&[Some("balanced-x5-v1 50%"), Some("blue-tint-x5-v1 60%")]).ends_with("· balanced-x5-v1 50% · blue-tint-x5-v1 60%"));
         assert!(p.software().ends_with("stitch x5-72mp-1"));
     }
 

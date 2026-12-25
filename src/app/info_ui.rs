@@ -50,6 +50,9 @@ impl App {
                 if let Some(t) = g.balanced_table.filter(|_| g.balanced_active()) {
                     w::value_row(ui, "Balanced", &rawjob::balanced_label(t, g.balanced_amount));
                 }
+                if g.blue_tint_active() {
+                    w::value_row(ui, "Reduce blue tint", &format!("{:.0}%", g.blue_tint));
+                }
             }
             let experimental = if i.stitch.starts_with("dual-x5") { ", experimental" } else { "" };
             w::value_row(ui, "Stitched with", &format!("{}{experimental}", i.stitch));

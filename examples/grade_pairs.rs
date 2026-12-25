@@ -13,6 +13,9 @@
 #[path = "../src/balanced.rs"]
 #[allow(dead_code)]
 mod balanced;
+#[path = "../src/bluetint.rs"]
+#[allow(dead_code)]
+mod bluetint;
 #[path = "../src/grade.rs"]
 #[allow(dead_code)]
 mod grade;

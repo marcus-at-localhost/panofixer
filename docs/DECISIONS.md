@@ -73,7 +73,7 @@ JPEG internals; the custom path exists for deliberate control.
 **Decision:** Color edits are a small serializable `Grade` snapshot compiled into lookup tables
 (`Prepared`) and applied identically in the viewer, flat exports and saves. Presets are presets of
 adjustments; Enhance and Adjust sliders can be reset; the eye icon, held down, shows the
-original. An identity grade stays on the lossless path. Processing order: Balanced → Enhance →
+original. An identity grade stays on the lossless path. Processing order: Balanced → Reduce blue tint → Enhance →
 exposure/white balance → luma-additive tone → brightness → saturation/vibrance → gamut compression
 → LUT.
 **Why:** The original pixels must remain untouched until save, undo/redo must treat a whole slider
@@ -321,3 +321,12 @@ and the tilt belongs to one body, so correcting it would move away from the refe
 **Retouch:** A new stitching or RAW profile makes the fixes again instead of asking the person to undo them first: nobody
 can know that rule, and the marks are directions that fit every stitching. Old patches are kept per picture because the
 built-in fill is not repeatable to the pixel and an AI fill takes seconds.
+
+## D28 – X5 photos open with less blue tint
+
+**Decision:** Every X5 DNG opens with **Reduce blue tint** at 60 %, a step of the color grade on top of Natural. Natural itself
+does not change. The starting value is part of the photo as opened: no "changed" dot, and Reset and Discard return to it.
+**Why:** RAW photos should look right without adjusting. The cast sits on pale surfaces only, so white balance would
+have shifted everything else. A brighter RAW profile was tried first; it won outdoors, but only 6 of 10 on the final photos (8 were
+needed). Less blue on Natural won 10 of 10. As a grade step it can be turned off at once, without developing again.
+**Command line:** `--develop` keeps 0 as default because its output is used for measurements.

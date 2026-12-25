@@ -1,4 +1,4 @@
-//! Color panel: RAW profile and Balanced, presets, adjustments and the look.
+//! Color panel: RAW profile, Reduce blue tint and Balanced, presets, adjustments and the look.
 
 use super::*;
 use crate::rawjob::Profile;
@@ -21,9 +21,9 @@ fn turn_on_moved(before: &Grade, g: &mut Grade) {
 impl App {
     /// Header of the panel: compare while held, and reset.
     pub(super) fn color_actions(&mut self, ui: &mut Ui) {
-        let unchanged = (self.grade == Grade::default()).then_some("No color changes yet");
+        let unchanged = (self.grade == self.opened_grade()).then_some("No color changes yet");
         if w::icon_button(ui, ic::ARROW_COUNTER_CLOCKWISE, "Reset color", false, unchanged).clicked() {
-            self.grade = Grade::default();
+            self.grade = self.opened_grade();
         }
         let blocked = (!self.has_grade()).then_some("No color changes yet");
         self.compare = w::hold_button(ui, ic::EYE, "Hold to compare", self.compare, blocked);
@@ -87,7 +87,7 @@ impl App {
         }
     }
 
-    /// Profile, Balanced and the comparison with the development before. Developed DNGs only: a photo
+    /// Profile, Reduce blue tint, Balanced and the comparison with the development before. Developed DNGs only: a photo
     /// stitched from an INSP has neither.
     fn raw_controls(&mut self, ui: &mut Ui) {
         let Some(doc) = &self.doc else { return };
@@ -95,6 +95,7 @@ impl App {
         // Profiles only apply to a full development from a known DNG layout.
         let Some(layout) = raw.info.layout else { return };
         let (active, full, table) = (raw.profile(), raw.full, raw.balanced_table());
+        let blue_tint = raw.blue_tint();
         let eligible: Vec<(&'static Profile, Option<String>)> =
             rawjob::PROFILES.iter().map(|p| (p, p.eligible(layout, &raw.embedded).err())).collect();
         // The engine lookup reads files: only when a previous development is kept, at most once a second.
@@ -122,6 +123,14 @@ impl App {
                 if !instant {
                     w::note(ui, "Takes as long as opening the photo.");
                 }
+            }
+            if let Some(state) = blue_tint {
+                w::SliderRow::new("Reduce blue tint", 0.0..=100.0)
+                    .unit("%")
+                    .default(bluetint::DEFAULT_AMOUNT)
+                    .tip("Less blue on white and gray, not in blue sky")
+                    .blocked(state.err())
+                    .show(ui, &mut self.grade.blue_tint);
             }
             let mut on = self.grade.balanced_on && table.is_ok();
             let blocked = if full { table.as_ref().err().map(|e| e.as_str()) } else { waiting };

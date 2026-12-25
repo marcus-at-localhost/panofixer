@@ -95,7 +95,7 @@ A note is allowed only for:
 | --- | --- |
 | View | Lens, field of view, distortion, direction, frame |
 | Stitching | X5 method, Align seams, hold to compare with the stitching before |
-| Color | RAW profile and Balanced (RAW only, first), preset, Enhance, Adjust, Look |
+| Color | RAW profile, Reduce blue tint (X5) and Balanced (RAW only, first), preset, Enhance, Adjust, Look |
 | Recenter & level | Turn, Tilt, Roll, Center on current view |
 | Retouch | Tools, brush size, tripod, removal method, result comparison |
 | 360° metadata | Tag state, add or repair, starting view, all tags |

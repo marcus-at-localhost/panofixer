@@ -37,12 +37,12 @@ AsShotNeutral, ColorMatrix1, the capture time (EXIF, or the main directory's Dat
    progress bar and **Cancel**.
 3. When development finishes the full panorama replaces the preview and all editor features work as with a JPEG.
    File info names the camera, the engine, the profile and the stitch geometry.
-4. The **RAW** section at the top of the Color panel offers **Profile** and **Balanced** (see below).
+4. The **RAW** section at the top of the Color panel offers **Profile**, **Reduce blue tint** (X5) and **Balanced** (see below).
 5. The footer says `Unsaved: writes a new JPEG`; **Save** (Ctrl+S) suggests `<name>-<Profile>.jpg`
    (`<name>-Natural-Balanced.jpg` with Balanced) next to the DNG. After saving, the saved JPEG is opened as a normal
    photo and File info names the DNG it came from. Open the DNG again to change the profile or Balanced. The DNG is never modified.
 
-Every DNG opens with Natural and Original (Balanced off); the choice is per document and not remembered. Color tools
+Every DNG opens with Natural and Original (Balanced off), an X5 DNG with Reduce blue tint at 60 %; the choice is per document and not remembered. Color tools
 in the Color panel work on the developed image like on any JPEG.
 
 ## Balanced and RAW profiles
@@ -57,6 +57,11 @@ the shared `x5-rt-1` string or a file name is never enough, and one camera's tab
 other combination (another engine version, profile or revision, a quick preview) shows the reason and bypasses
 Balanced. Development, white balance, stitching and geometry are not touched; Balanced is not run on sensor data or
 on the quick preview.
+
+### Reduce blue tint (X5)
+
+Weakens pale blue on Natural X5 developments, non-destructively, right after Balanced (docs/GRADING.md). It follows
+the same rule as Balanced: validated X5 layout, Natural `x5-rt-1`, RawTherapee 5.13.
 
 ### Profiles
 
@@ -94,7 +99,7 @@ with illuminant 21 (D65). ONE X2 files have no map, so Embedded is not offered t
    at most 192 MB; X5 about 80–120 MB) with its JPEG bytes, plus a comparison preview at most 6144 px wide.
    **Switch back** restores it without a new run if the DNG, engine version, size and geometry still match;
    otherwise it is developed again. **Compare** flips between the current and the previous development at the same
-   framing with the same edits; Balanced is off on both sides while comparing. Esc or **Done** ends it. The slot is
+   framing with the same edits; Balanced is off on both sides while comparing, and Reduce blue tint applies to the Natural side only. Esc or **Done** ends it. The slot is
    cleared when another photo opens. Undo entries never hold pixels.
 
 
@@ -108,7 +113,7 @@ with illuminant 21 (D65). ONE X2 files have no map, so Embedded is not offered t
 | Read | 16-bit RGB TIFF; size, strip bounds and dimensions checked against the sensor before use | `rawjob::read_tiff16` |
 | Align (optional) | only when **Align seams** is on (camera-matched X5 geometry: see `seam-shift-1` below): the two lenses' pictures are compared along the whole seam on the fresh 16-bit data (or the decoded INSP) and a displacement field is estimated; canceled or not supported leaves the base geometry | `seam::estimate`, `rawjob::align` |
 | Stitch | full resolution from the 16-bit data, both lenses, all cores, the alignment field moving both lenses' sampling directions when one was accepted; one rounding to 8 bits at the end | `x5::stitch` |
-| Output | JPEG quality 95, 4:4:4, GPano full-sphere XMP, EXIF (camera, date with offset, GPS, `Software` = Pano360 + engine + profile + stitch geometry, plus the Balanced table and amount when saved with it) | `rawjob::output_jpeg`, `exif::build_exif_for` |
+| Output | JPEG quality 95, 4:4:4, GPano full-sphere XMP, EXIF (camera, date with offset, GPS, `Software` = Pano360 + engine + profile + stitch geometry, plus Balanced and Reduce blue tint with their amounts when saved with them) | `rawjob::output_jpeg`, `exif::build_exif_for` |
 
 `assets/raw/x5-natural.pp3` is a byte-identical copy of the study's `rtnatural.pp3` (profile set `x5-rt-1`) and is
 used for both cameras. Profiles live in `rawjob::PROFILES`, separate from the geometry.
@@ -331,7 +336,8 @@ removed at the next start. Cancel stops RawTherapee immediately.
 
 ```
 pano360.exe --develop photo.dng out.jpg [--engine rawtherapee-cli.exe] [--profile natural|embedded|soft|vivid]
-            [--balanced 0..100] [--stitch camera|classic] [--alignment standard|flow] [--width N] [--cancel-after S]
+            [--balanced 0..100] [--reduce-blue 0..100] [--stitch camera|classic] [--alignment standard|flow]
+            [--width N] [--cancel-after S]
 pano360.exe --raw-engine status | install | use <rawtherapee-cli.exe> | rollback | off | clean
 ```
 
@@ -342,11 +348,12 @@ result (`standard`, `shift`, `flow` or `fallback`), the algorithm revision, the 
 separate estimation time; any other value exits with code 2. An unknown profile or a `--balanced` value outside 0–100 exits with code 2 and the valid choices; a profile
 that is not offered for the file (for example Embedded or Soft on a ONE X2) or a nonzero `--balanced` without a
 validated table (another profile or engine version) is refused before anything runs. `--balanced` bakes Balanced
-into the output (default 0). The self-test runs an extra RAW step when `PANO360_SELFTEST_DNG` points to a
+into the output (default 0). `--reduce-blue` does the same for Reduce blue tint; it also defaults to 0, unlike the window,
+so that command-line output stays the plain development. The self-test runs an extra RAW step when `PANO360_SELFTEST_DNG` points to a
 supported DNG and an engine is set up (use `PANO360_DATA` to keep tests away from your own setup); it checks the
 camera's full panorama size, 360° tags, the camera model in EXIF, the unchanged DNG and the removed work folder. It
 also checks Balanced (starts at 50 %, hold to compare, undo/redo, Neutral keeps it, a renamed copy of the table is
-not stacked, Discard changes returns to Original) and, on an X5, a canceled change to Vivid, a dropped change to Embedded
+not stacked, Discard changes returns to Original), the starting value of Reduce blue tint, and, on an X5, a canceled change to Vivid, a dropped change to Embedded
 (no work folder left), a change to Soft with the framing and edits kept and Balanced bypassed, the instant lossless
 return to Natural, and a save with Balanced 80 % applied exactly once and recorded in EXIF.
 

@@ -5,6 +5,7 @@ mod aimodel;
 mod app;
 mod auto;
 mod balanced;
+mod bluetint;
 mod clip;
 mod demo;
 mod exif;
@@ -67,14 +68,15 @@ fn finish_report(mut file: std::fs::File, report: &serde_json::Value) -> bool {
 }
 
 /// `--develop <photo.dng> <out.jpg> [--engine <rawtherapee-cli.exe>] [--profile natural|embedded|soft|vivid]
-/// [--balanced 0..100] [--stitch camera|classic] [--alignment standard|flow] [--width N] [--cancel-after S]`: develop and stitch without the
-/// window (for testing and unattended use). The DNG is checked the same way as when it is dropped into the
-/// window. `--balanced` bakes the camera's Balanced table into the result (Natural only, default 0). Writes
+/// [--balanced 0..100] [--reduce-blue 0..100] [--stitch camera|classic] [--alignment standard|flow] [--width N]
+/// [--cancel-after S]`: develop and stitch without the window (for testing and unattended use). The DNG is checked the same way as when it is dropped into the
+/// window. `--balanced` bakes the camera's Balanced table into the result (Natural only, default 0),
+/// `--reduce-blue` weakens the blue tint (X5 with Natural only, default 0; the window starts at 60). Writes
 /// `<out.jpg>.json` with the timings or the error.
 fn develop_cli(args: &[std::ffi::OsString]) -> i32 {
     use std::sync::atomic::AtomicBool;
     let (Some(dng), Some(out)) = (args.first().map(PathBuf::from), args.get(1).map(PathBuf::from)) else {
-        eprintln!("usage: pano360 --develop <photo.dng> <out.jpg> [--engine <rawtherapee-cli.exe>] [--profile natural|embedded|soft|vivid] [--balanced 0..100] [--stitch camera|classic] [--alignment standard|flow] [--width N]");
+        eprintln!("usage: pano360 --develop <photo.dng> <out.jpg> [--engine <rawtherapee-cli.exe>] [--profile natural|embedded|soft|vivid] [--balanced 0..100] [--reduce-blue 0..100] [--stitch camera|classic] [--alignment standard|flow] [--width N]");
         return 2;
     };
     let fail = |e: String| {
@@ -113,14 +115,15 @@ fn develop_cli(args: &[std::ffi::OsString]) -> i32 {
             }
         },
     };
-    let amount: f32 = match arg("--balanced").map(|v| v.trim_end_matches('%').parse::<f32>()) {
-        None => 0.0,
-        Some(Ok(v)) if (0.0..=100.0).contains(&v) => v,
+    let percent = |name: &str| match arg(name).map(|v| v.trim_end_matches('%').parse::<f32>()) {
+        None => Some(0.0),
+        Some(Ok(v)) if (0.0..=100.0).contains(&v) => Some(v),
         Some(_) => {
-            eprintln!("--balanced must be a number from 0 to 100.");
-            return 2;
+            eprintln!("{name} must be a number from 0 to 100.");
+            None
         }
     };
+    let (Some(amount), Some(blue_tint)) = (percent("--balanced"), percent("--reduce-blue")) else { return 2 };
     // Unsupported files and profiles fail here, before any engine is looked at.
     let inspection = match x5::inspect(&dng) {
         Ok(i) => i,
@@ -142,6 +145,12 @@ fn develop_cli(args: &[std::ffi::OsString]) -> i32 {
         },
         _ => None,
     };
+    if let (Ok(e), true) = (&engine, blue_tint > 0.0) {
+        let l = inspection.layout;
+        if let Err(err) = bluetint::available(l.camera, l.sensor, profile.id, profile.revision, &e.version) {
+            return fail(format!("--reduce-blue {blue_tint}: {err}. Use --reduce-blue 0."));
+        }
+    }
     let sidecar = match reserve_report(&out) {
         Ok(f) => f,
         Err(e) => { eprintln!("{e}"); return 1; }
@@ -157,7 +166,7 @@ fn develop_cli(args: &[std::ffi::OsString]) -> i32 {
                 c.store(true, std::sync::atomic::Ordering::Relaxed);
             });
         }
-        rawjob::spawn(dng.clone(), e, profile, rawjob::Options { stitch, width, preview: true, balanced: table, alignment }, cancel, tx, || {});
+        rawjob::spawn(dng.clone(), e, profile, rawjob::Options { stitch, width, preview: true, balanced: table, blue_tint, alignment }, cancel, tx, || {});
         let mut last = String::new();
         loop {
             match rx.recv() {
@@ -178,6 +187,7 @@ fn develop_cli(args: &[std::ffi::OsString]) -> i32 {
                 "ok": written.is_ok(), "error": written.err(), "output": out, "width": d.w, "height": d.h,
                 "engine": d.info.engine, "profile": d.info.profile, "profile_id": d.info.profile_id, "stitch": d.info.stitch, "camera": d.info.camera, "leveled": d.info.leveled, "seam": d.info.seam,
                 "balanced": d.info.balanced, "balanced_table": table.map(|(t, _)| t.id()), "balanced_revision": table.map(|(t, _)| t.revision()), "balanced_amount": table.map(|(_, a)| a).unwrap_or(0.0),
+                "reduce_blue": blue_tint,
                 "alignment": d.info.alignment.requested.id(), "alignment_result": d.info.alignment.result, "alignment_algorithm": d.info.alignment.algorithm,
                 "alignment_proposed": d.info.alignment.proposed, "alignment_disagreement": d.info.alignment.disagreement.map(|(a, b)| [a, b]),
                 "alignment_rejections": seam::REJECTIONS.iter().map(|r| r.load(std::sync::atomic::Ordering::Relaxed)).collect::<Vec<_>>(),

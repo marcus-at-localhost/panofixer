@@ -179,7 +179,8 @@ impl App {
             self.reset_view();
         }
         self.velocity = Vec2::ZERO;
-        // Opening a DNG always starts with Natural and Balanced off.
+        // Opening a DNG always starts with Natural, Balanced off and, for the X5, less blue tint
+        // (`opened_grade`).
         self.new_document();
         self.update_browse_list(&doc.path);
         self.doc = Some(doc);
@@ -671,6 +672,11 @@ fn keep_previous(base: &Pano, pano: &Pano, jpeg: &Jpeg, raw: &RawDoc, profile: &
 }
 
 impl PrevBase {
+    /// Reduce blue tint works on this development.
+    pub(super) fn blue_tint_ok(&self) -> bool {
+        matches!(self.raw.blue_tint(), Some(Ok(())))
+    }
+
     /// Kept in full, from the same photo at the same size.
     fn same_photo(&self, doc: &Doc) -> bool {
         self.packed.is_some() && (self.w, self.h) == (doc.w, doc.h) && doc.raw.as_ref().is_some_and(|r| r.source == self.raw.source)
@@ -848,7 +854,7 @@ impl App {
             (Some(p), _) => Target::Restore(p),
             (None, Some(engine)) => {
                 let width = (doc.w as usize != layout.out_w).then_some(doc.w as usize);
-                Target::Develop { engine, profile: to, opts: rawjob::Options { stitch: raw.info.stitch_choice, width, preview: false, balanced: None, alignment: seam::Wish::both(raw.info.alignment.requested) } }
+                Target::Develop { engine, profile: to, opts: rawjob::Options { stitch: raw.info.stitch_choice, width, preview: false, balanced: None, blue_tint: 0.0, alignment: seam::Wish::both(raw.info.alignment.requested) } }
             }
             (None, None) => {
                 self.toast(ctx, "Set up RAW processing in Settings first", true);
@@ -880,7 +886,7 @@ impl App {
         let Some(doc) = &self.doc else { return };
         let Some((raw, layout)) = doc.raw.as_ref().and_then(|r| Some((r, r.info.layout?))) else { return };
         let width = (doc.w as usize != layout.out_w).then_some(doc.w as usize);
-        let opts = rawjob::Options { stitch: choice, width, preview: false, balanced: None, alignment: seam::Wish { camera: align, other: align } };
+        let opts = rawjob::Options { stitch: choice, width, preview: false, balanced: None, blue_tint: 0.0, alignment: seam::Wish { camera: align, other: align } };
         let target = if let Some(p) = self.prev.clone().filter(|p| p.usable_stitch(doc, choice, align)) {
             Target::Restore(p)
         } else if raw.info.source_kind == x5::Format::Insp || raw.lens.as_ref().is_some_and(|l| l.exists()) {
@@ -1114,6 +1120,15 @@ impl App {
                         return fail(a, "raw balanced", format!("no Balanced table for this development: {table:?}"));
                     }
                     a.raw_base = self.base_hash();
+                    // X5: open with less blue tint, which is no edit; at 0 % nothing is changed.
+                    let x5 = self.doc.as_ref().and_then(|d| d.raw.as_ref()).is_some_and(|r| r.info.blue_tint().is_some());
+                    let opened = self.effective_grade();
+                    if opened.blue_tint_active() != x5 || self.grade_changed() || (x5 && opened.blue_tint != bluetint::DEFAULT_AMOUNT) {
+                        return fail(a, "raw balanced", format!("opened with Reduce blue tint at {}", opened.blue_tint));
+                    }
+                    if !(Grade { blue_tint: 0.0, ..opened }).is_identity() {
+                        return fail(a, "raw balanced", "opened with other color changes".into());
+                    }
                     (self.yaw, self.pitch, self.fov) = (37.0, 5.0, 64.0);
                     self.grade.enhance = 20.0;
                     if self.has_grade() && self.effective_grade().balanced_active() {
@@ -1141,8 +1156,8 @@ impl App {
                     let keep = self.grade;
                     // Neutral resets only the adjustments.
                     self.grade = self.grade.with_sliders_of(&grade::presets()[0].grade);
-                    if !self.grade.balanced_on || self.grade.balanced_amount != 80.0 || self.grade.enhance != 0.0 {
-                        return fail(a, "raw balanced", "the Neutral preset changed Balanced".into());
+                    if !self.grade.balanced_on || self.grade.balanced_amount != 80.0 || self.grade.enhance != 0.0 || self.grade.blue_tint != keep.blue_tint {
+                        return fail(a, "raw balanced", "the Neutral preset changed the RAW controls".into());
                     }
                     // A renamed copy of this camera's table is not stacked as a look.
                     let t = self.doc_balanced_table().expect("checked above");
@@ -1156,15 +1171,18 @@ impl App {
                     if copy_is_exact && (self.grade.look.is_some() || self.grade.balanced_amount != 100.0 || !res.as_deref().map(|r| r.contains("Balanced is now on")).unwrap_or(false)) {
                         return fail(a, "raw balanced", format!("an identical table was loaded as a second look: {res:?}"));
                     }
-                    // Discard all: back to the document as opened (Original, no adjustments).
+                    // Discard all: back to the document as opened (Original, no adjustments, the
+                    // starting blue tint).
+                    self.grade.blue_tint = 0.0;
                     self.reset_edits();
-                    if self.grade.balanced_on || self.has_grade() {
-                        return fail(a, "raw balanced", "Discard all kept Balanced".into());
+                    if self.grade.balanced_on || self.grade_changed() || self.grade.blue_tint != keep.blue_tint {
+                        return fail(a, "raw balanced", "Discard all did not return to the photo as opened".into());
                     }
                     self.grade = keep;
                     a.record("raw balanced", true, format!(
-                        "{}: starts at 50 %, hold to compare bypasses only Balanced, undo/redo per change, Neutral keeps it, Discard all returns to Original{}",
+                        "{}: starts at 50 %, hold to compare bypasses only Balanced, undo/redo per change, Neutral keeps it, Discard all returns to Original, blue tint starts at {} %{}",
                         t.id(),
+                        self.effective_grade().blue_tint,
                         if copy_is_exact { ", a renamed copy of the table turns Balanced on instead of stacking" } else { "" }
                     ));
                 } else if f == 9 {
@@ -1239,8 +1257,8 @@ impl App {
                         return Err(format!("Soft was not developed: {}", self.toast.as_ref().map(|t| t.text.clone()).unwrap_or_default()));
                     }
                     self.kept_edits()?;
-                    if self.effective_grade().balanced_active() {
-                        return Err("Balanced was applied to Soft".into());
+                    if self.effective_grade().balanced_active() || self.effective_grade().blue_tint_active() {
+                        return Err("Balanced or Reduce blue tint was applied to Soft".into());
                     }
                     if self.base_hash() == a.raw_base {
                         return Err("Soft gave the same pixels as Natural".into());
@@ -1259,10 +1277,14 @@ impl App {
                         return Err("undo on Soft did not keep Balanced bypassed".into());
                     }
                     self.profile_compare = Some(true);
-                    let compare_ok = !self.view_grade().balanced_active();
+                    // Only the Natural side has less blue tint, as that profile would show it.
+                    let natural = self.view_grade();
+                    self.profile_compare = Some(false);
+                    let soft = self.view_grade();
+                    let compare_ok = !natural.balanced_active() && natural.blue_tint_active() && !soft.blue_tint_active();
                     self.profile_compare = None;
                     if !compare_ok {
-                        return Err("the profile comparison kept Balanced".into());
+                        return Err("the profile comparison showed the wrong color corrections".into());
                     }
                     a.raw_notes.push(format!("Soft keeps framing and edits with Balanced bypassed; Natural kept losslessly ({mb:.0} MB)"));
                     Ok(())
@@ -1286,8 +1308,8 @@ impl App {
                         return Err("returning to Natural did not give the identical pixels".into());
                     }
                     self.kept_edits()?;
-                    if !self.effective_grade().balanced_active() {
-                        return Err("Balanced did not come back with Natural".into());
+                    if !self.effective_grade().balanced_active() || !self.effective_grade().blue_tint_active() {
+                        return Err("Balanced or Reduce blue tint did not come back with Natural".into());
                     }
                     if self.prev.as_ref().map(|p| p.profile.id) != Some("soft") {
                         return Err("Soft was not kept for comparing".into());

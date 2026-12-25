@@ -69,6 +69,7 @@ never change the person's settings.
 | `src/grade.rs` | Non-destructive color grade model (`Grade`), presets, `Prepared` lookup tables, pixel application order, calibration constants. |
 | `src/lut.rs` | `.cube` LUT reader (1D, 3D, shaper+cube), tetrahedral application, 33³ `.cube` export of the whole grade. |
 | `src/balanced.rs` | Camera-specific Balanced tables for developed RAW panoramas and eligibility rules (camera, profile, engine version). |
+| `src/bluetint.rs` | Reduce blue tint for developed X5 panoramas: color range, starting amount and eligibility rules. |
 | `src/x5.rs` | Insta360 ONE X2 / X5 support: identify files, parse DNG and INSP containers, lens calibration, geometry registry (`assets/raw/geometry/*.json`), preview/full stitching, output JPEG assembly, `--develop` / `--stitch` checks. |
 | `src/seam.rs` | Seam alignment: one shift per angle for the camera-matched geometries (`seam-shift-1`), sparse optical flow for the others (`seam-flow-2`) with patch matching, consensus, smoothing and local safeguard. |
 | `src/rawjob.rs` | Off-UI RAW jobs: DNG read, stitching an open photo again from its kept lens image (`restitch`), quick preview, RawTherapee run, stitch, 16-bit output, INSP decode/stitch, profile definitions (`PROFILES`). |
@@ -129,8 +130,8 @@ into the hole across overlapping tiles. Small AI tile detail is guarded (distanc
 the photo's own local detail strength) because that model invents sharp lines in large holes.
 
 **Color.** `Grade` is part of the edit snapshot and undo history. `effective_grade` inserts the
-Balanced table first (RAW only) and the view/export/save paths all use the same prepared tables.
-`Grade::is_identity` keeps all-zero or bypassed grades on the lossless path.
+Balanced table and Reduce blue tint first (RAW only) and the view/export/save paths all use the same prepared tables.
+`opened_grade` is what a document starts with and what Reset and Discard return to. `Grade::is_identity` keeps all-zero or bypassed grades on the lossless path.
 
 **Street View.** The Street View panel evaluates `sv_checks` (tags, GPS, heading, date, size, unsaved
 changes, sign-in, existing marker). Publishing asks for confirmation, uploads in the background, then
@@ -160,7 +161,7 @@ so "Switch back" and "Compare" are instant.
 ## Tests
 
 Unit tests live in `#[cfg(test)] mod tests` blocks next to the code they cover (`gpano`, `jpeg`,
-`quality`, `render`, `exif`, `grade`, `lut`, `balanced`, `x5`, `seam`, `rawjob`, `rawengine`,
+`quality`, `render`, `exif`, `grade`, `lut`, `balanced`, `bluetint`, `x5`, `seam`, `rawjob`, `rawengine`,
 `streetview`, `svmark`, `theme`, `widgets`, `app` and its panels). They cover GPano repair, JPEG segment round trips, XMP padding,
 quality estimation and table reuse, re-projection math, a full open → tag → turn → save cycle, GPS
 reading, PKCE, the sign-in redirect and Street View request bodies, camera identification, stitching
