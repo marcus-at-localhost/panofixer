@@ -1668,7 +1668,7 @@ mod tests {
     }
 
     /// Manual check on a real photo: `PANO360_RETOUCH_SAMPLE=photo.jpg cargo test --release
-    /// real_nadir -- --ignored --nocapture` writes the filled panorama next to `target/`.
+    /// real_nadir -- --ignored --nocapture` writes the filled panorama to `shots/`.
     #[test]
     #[ignore]
     fn real_nadir_fill() {
@@ -1685,7 +1685,8 @@ mod tests {
         let out = rebuild(&pano, &[Arc::new(patch)]);
         println!("fill {:.2} s, total {:.2} s", t1.as_secs_f32(), t0.elapsed().as_secs_f32());
         let l = &out.levels[0];
-        image::RgbImage::from_raw(l.w as u32, l.h as u32, l.rgb.clone()).unwrap().save("target/retouch-sample.jpg").unwrap();
+        std::fs::create_dir_all("shots").unwrap();
+        image::RgbImage::from_raw(l.w as u32, l.h as u32, l.rgb.clone()).unwrap().save("shots/retouch-sample.jpg").unwrap();
     }
 
 
@@ -1722,7 +1723,8 @@ mod tests {
         println!("{method:?} {:.2} s", t0.elapsed().as_secs_f32());
         let out = rebuild(&pano, &[Arc::new(patch)]);
         let l = &out.levels[0];
-        image::RgbImage::from_raw(l.w as u32, l.h as u32, l.rgb.clone()).unwrap().save(format!("target/retouch-{method:?}.jpg")).unwrap();
+        std::fs::create_dir_all("shots").unwrap();
+        image::RgbImage::from_raw(l.w as u32, l.h as u32, l.rgb.clone()).unwrap().save(format!("shots/retouch-{method:?}.jpg")).unwrap();
     }
 
 
@@ -1759,7 +1761,8 @@ mod tests {
             }
             println!("{name} {:.2} s", t0.elapsed().as_secs_f32());
             let out: Vec<u8> = (0..h).flat_map(|y| (0..w).map(move |x| (y, x))).flat_map(|(y, x)| r[y * n + x].map(|v| v.round().clamp(0.0, 255.0) as u8)).collect();
-            image::RgbImage::from_raw(w as u32, h as u32, out).unwrap().save(format!("target/flat-{name}.png")).unwrap();
+            std::fs::create_dir_all("shots").unwrap();
+            image::RgbImage::from_raw(w as u32, h as u32, out).unwrap().save(format!("shots/flat-{name}.png")).unwrap();
         }
     }
 

@@ -88,11 +88,10 @@ dist\pano360.exe --screenshot shots\now.png
 
 - Toolchain: `stable-x86_64-pc-windows-gnu`; MinGW-w64 binutils (`dlltool.exe` and `as.exe`) are
   needed. `.cargo/config.toml` is an optional, ignored local override for the `dlltool` path.
-- **Keep `target/` small.** It is for Cargo output only: put test images, reports and research data in `shots/`
-  or `../research/`. Cargo never deletes old builds, and every version number adds a full set. `publish.ps1`
-  removes the debug set after a release; between releases, run `cargo clean -p pano360 --profile dev` when
-  `target/debug` is over about 3 GB. Do not run a plain `cargo clean` while `target/x5-sharpness/` (research data)
-  is still there.
+- **Keep `target/` small.** It holds only `debug/` and `release/` from Cargo: put test images, reports and
+  research data in `shots/` or `../research/`. Cargo never deletes old builds, and every version number adds a
+  full set. `publish.ps1` removes the debug set after a release; between releases, run
+  `cargo clean -p pano360 --profile dev` when `target/debug` is over about 3 GB.
 - `build-release.cmd` runs the release build and copies the executable to `dist\`.
 - `cargo test` runs unit tests only (no network; never contacts Google). `grade_8k_benchmark` is
   ignored by default: `cargo test --release grade_8k -- --ignored --nocapture`.

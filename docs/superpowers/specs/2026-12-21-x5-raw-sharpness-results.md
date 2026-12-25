@@ -4,7 +4,7 @@ Date: 2026-12-21. Study plan: [2026-12-21-x5-raw-sharpness.md](../plans/2026-12-
 Spec: [2026-12-21-x5-raw-sharpness.md](2026-12-21-x5-raw-sharpness.md).
 
 All generated images, crops, sidecars and measurement files stayed outside Git under
-`app/target/x5-sharpness/` (ignored by Git). No photo source was modified. The optional
+`research/x5-sharpness/` (next to `app/`). No photo source was modified. The optional
 sharpening prototype was tested in Task 2 and removed again after neither candidate passed
 acceptance; the retained tree contains no sharpening option or prototype source file.
 
@@ -33,7 +33,7 @@ folder is a prior Soft export of frame 074 and was not used as the reference; th
 Built with `cargo build --release` in `app/`. Engine:
 `../research/.rt513/RawTherapee_5.13_win64_x86_64_release/rawtherapee-cli.exe`
 (RawTherapee 5.13; resolved to `E:/WEB/panofixer/research/.rt513/RawTherapee_5.13_win64_x86_64_release/rawtherapee-cli.exe`).
-Every run used a fresh output pathname under `target/x5-sharpness/`:
+Every run used a fresh output pathname under `../research/x5-sharpness/`:
 
 ```powershell
 target/release/pano360.exe --develop <dng> <out> --engine <rt513> --profile <soft|natural> --stitch classic --alignment standard --balanced 0
@@ -42,7 +42,7 @@ target/release/pano360.exe --develop <dng> <out> --engine <rt513> --profile <sof
 Example with the literal paths used:
 
 ```powershell
-target/release/pano360.exe --develop "D:\Photos\@360\_X5\IMG_20261030_210537_00_074.dng" target\x5-sharpness\074-soft.jpg --engine "E:\WEB\panofixer\research\.rt513\RawTherapee_5.13_win64_x86_64_release\rawtherapee-cli.exe" --profile soft --stitch classic --alignment standard --balanced 0
+target/release/pano360.exe --develop "D:\Photos\@360\_X5\IMG_20261030_210537_00_074.dng" ..\research\x5-sharpness\074-soft.jpg --engine "E:\WEB\panofixer\research\.rt513\RawTherapee_5.13_win64_x86_64_release\rawtherapee-cli.exe" --profile soft --stitch classic --alignment standard --balanced 0
 ```
 
 All six runs exited 0, had `ok: true`, produced 11904 × 5952 JPEGs, reported camera
@@ -58,7 +58,7 @@ and engine `RawTherapee 5.13`. Sidecar timings in seconds:
 | 140 Soft | `140-soft.jpg` | 12.84 | 1.57 | 1.96 | 0.05 | 16.42 |
 | 140 Natural | `140-natural.jpg` | 14.91 | 1.63 | 2.09 | 0.05 | 18.68 |
 
-Full sidecars with the Software strings and all fields are in `target/x5-sharpness/*.jpg.json`.
+Full sidecars with the Software strings and all fields are in `../research/x5-sharpness/*.jpg.json`.
 Example Software: `Pano360 0.6.0 · RawTherapee 5.13 · Soft (x5-rt-soft-1) · stitch x5-72mp-1`.
 
 ### Measurement protocol
@@ -84,7 +84,7 @@ Example Software: `Pano360 0.6.0 · RawTherapee 5.13 · Soft (x5-rt-soft-1) · s
 
 Widths and contrast ranges are Soft / Natural / Camera JPEG. Contrast is the bright-minus-dark
 plateau range in 8-bit levels. Full numeric results are in
-`target/x5-sharpness/baseline_measurements.json`.
+`../research/x5-sharpness/baseline_measurements.json`.
 
 #### Frame 074
 
@@ -163,7 +163,7 @@ clean single edge.
 
 All crops are `[x0, y0, x1, y1]` in the Pano360 canvas; camera shifts are integer translations
 from the soft coordinates. The two end points of each crop bound 100 % review panels saved outside
-Git under `target/x5-sharpness/`.
+Git under `../research/x5-sharpness/`.
 
 | Frame | Region | Box | Camera shift | Note |
 | --- | --- | --- | --- | --- |
@@ -264,7 +264,7 @@ JPEG or sidecar. The existing `--self-test` passed all 15 steps.
 ### Candidate renders
 
 Each of the six baseline views was rendered again with fresh output paths under
-`target/x5-sharpness/s20/` and `target/x5-sharpness/s40/` using the same engine, profiles,
+`../research/x5-sharpness/s20/` and `../research/x5-sharpness/s40/` using the same engine, profiles,
 Classic stitch, standard alignment, Balanced 0 and native 11904 × 5952 output, adding
 `--sharpen 20` or `--sharpen 40`. All 12 runs exited 0 with `ok: true`; sidecars recorded
 `sharpen_amount` 20 or 40 and the matching EXIF Software suffix. Stage timings from the sidecars
@@ -287,7 +287,7 @@ stayed between 822.6 and 822.9 MB. The O(width) scratch rows add no measurable p
 
 Values are Soft baseline / 20 % / 40 %, then Natural baseline / 20 % / 40 %, then the camera
 JPEG reference. Same frozen scan lines, plateaus and interpolation as Task 1; full numbers
-including contrast and overshoot are in `target/x5-sharpness/candidate_measurements.json`.
+including contrast and overshoot are in `../research/x5-sharpness/candidate_measurements.json`.
 
 | Frame / edge | Soft base / 20 / 40 | Natural base / 20 / 40 | Camera |
 | --- | --- | --- | --- |
@@ -319,7 +319,7 @@ the reference gap.
 Aligned 100 % panels and 2–4 × nearest zooms were reviewed for frame 074 statue beard/hand/jacket,
 pole, pavilion roof and blend wall; frame 083 right person face, left jacket edge, grass and lake
 tree line; and frame 140 person face, sleeve/hand and stone cap. Panels are in
-`target/x5-sharpness/review/`.
+`../research/x5-sharpness/review/`.
 
 - **No visible artifacts:** neither 20 % nor 40 % introduced visible halos, added noise, color
   fringes or seam artifacts in the reviewed crops. Sky patch noise statistics were unchanged at
@@ -349,6 +349,6 @@ rejected: the prototype code (`src/raw_sharpen.rs`, the `--sharpen` parser and C
 `rawjob::Options` field and Software suffix, and the explicit X5/desktop `Options` adjustments)
 was removed, leaving the default CLI and desktop rendering unchanged. No README, MECHANICS,
 mechanics.json or CHANGELOG entry was kept because no option or default remains. The study report
-and results remain local outside Git in `target/x5-sharpness/`. A future desktop control or
+and results remain local outside Git in `../research/x5-sharpness/`. A future desktop control or
 sharpen default would require a separate decision and a different approach than this conservative
 luminance unsharp mask.
