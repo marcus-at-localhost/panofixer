@@ -2,7 +2,7 @@
 
 _Last updated: 2026-12-25, after X5 noise reduction and sharpening. Update this file after every completed task._
 
-**X5 noise reduction and sharpening (unreleased):** Natural `x5-rt-2` for X5 DNGs (D29, [RAW.md](RAW.md)). Verification on
+**X5 noise reduction and sharpening (0.10.1):** Natural `x5-rt-2` for X5 DNGs (D29, [RAW.md](RAW.md)). Verification on
 2026-12-25 (Windows x64 GNU): 165 unit tests passed, 4 ignored; the self-test passed with a real X5 DNG (22 of 22 steps).
 Five X5 photos stitched before and after: color and tone match (mean difference at most 1 level on reduced panoramas), seam
 alignment behaves the same and both seams show no new artifacts at 100 %. Development went from about 14–16 s to 23–33 s.
@@ -171,8 +171,8 @@ are unchanged. The gap to the camera JPEG remains open for a future decision.
 
 ## Snapshot
 
-- **Version:** 0.10.0 is the latest release (2026-12-25). It adds Reduce blue tint for X5 RAW photos. 0.9.0 brought camera-matched stitching for the X5 and ONE X2, the
-  Stitching panel and the lens seam marker. The published file passed its checksum and the self-test (18 of 18).
+- **Version:** 0.10.1 is the latest release (2026-12-25). It adds noise reduction and sharpening for X5 RAW photos; 0.10.0 added Reduce blue tint. 0.9.0 brought camera-matched stitching for the X5 and ONE X2, the
+  Stitching panel and the lens seam marker. The published 0.10.1 file passed its checksum and the self-test (18 of 18).
 - **Code state:** The redesign changes the interface only. Saving, RAW development, stitching and retouch processing
   work as in 0.7.1.
 - **Verification (2026-12-22, Windows x64 GNU toolchain):**
