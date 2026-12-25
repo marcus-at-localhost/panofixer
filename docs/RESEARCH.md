@@ -48,11 +48,73 @@ The JPEG is a preference reference, not a measured color target.
 - Another RAW developer was compared in a separate worker program. It needed its complete default processing
   history preserved when exposure was set from outside. RawTherapee was chosen (D9).
 
-## Bright profile (not shipped)
+## Bright profile (tested, not shipped)
 
-On branch `research/x5-sky-color`. It won outdoors at preview size (11 of 11) but failed its rules at full size
-(glow next to dark edges, sky guard) and won only 6 of 10 on the final photos. The follow-up, less pale blue on
-Natural, won 10 of 10 and shipped as Reduce blue tint (D28). The full plan and record are on that branch.
+Goal: an X5 DNG that looks good on opening, about as bright as the camera's JPEG. Natural is darker than that JPEG
+by about 35 levels on the ground and 39 in the sky. **Result: failed its final check, so it is not in the program.**
+
+- **Small midtone lifts** (curve point 0.52 to 0.55 or 0.58) were far too small.
+- **Dark scenes:** no simple brightness measure predicted how much the camera lifts a scene (best correlation about
+  0.5). Lifting the deepest tones less in every photo worked better than a limit for dark scenes.
+- **Version 1** won an unlabeled outdoor test at preview size (11 of 11, bar 8). At full size it failed: clouds were
+  hazier, fine contrast in bright areas 14-26 % lower, the sky leaned to violet.
+- **Version 2** kept the ground (+13.5 L*) and recovered cloud contrast (0.92 of Natural, before 0.78) with local
+  contrast. A softer curve alone made clouds flatter; local contrast at darkness 0.85 made the ground harsh.
+- **Final check** on ten new photos, mostly interiors: clouds, ground and shadows passed. Two rules failed. A soft
+  glow of +4 L* appeared next to dark edges (Natural: about 0), probably from the local contrast radius of 100. And
+  Bright was picked on only 6 of 10 (needed 8).
+- **Lessons:** an outdoor preference does not carry over to interiors. Look for glows at dark edges against windows.
+  Review crops are not blind when one version is clearly brighter.
+
+**What it led to:** the picks followed less blue in pale areas more than brightness. Weakening pale blue on Natural
+(Lab, strength 0.60) was then picked on 10 of 10 photos and shipped as Reduce blue tint (D28).
+
+**Known color error, also in Natural:** an apple-green wall comes out too yellow (hue about 102-106 degrees) in every
+profile, and worse in the camera JPEG (90). White balance on a white card does not explain it, so the camera JPEG is
+not a safe reference for yellow-greens.
+
+Recipe `x5-rt-bright-2`, needs a usable embedded profile (X5 only):
+
+```
+[Exposure]
+Auto=true
+Clip=0.02
+HistogramMatching=false
+CurveMode=FilmLike
+Curve=1;0;0;0.10;0.110;0.20;0.262;0.32;0.445;0.45;0.585;0.60;0.705;0.75;0.815;0.88;0.908;1;1;
+[HLRecovery]
+Enabled=true
+Method=Coloropp
+[White Balance]
+Setting=Camera
+[RAW Bayer]
+Border=0
+
+[Vibrance]
+Enabled=true
+Pastels=19
+Saturated=3
+ProtectSkins=true
+AvoidColorShift=true
+PastSatTog=false
+
+[Local Contrast]
+Enabled=true
+Radius=100
+Amount=0.5
+Darkness=0.5
+Lightness=1
+
+[Color Management]
+InputProfile=(embedded)
+ApplyHueSatMap=true
+
+[HSV Equalizer]
+Enabled=true
+HCurve=1;0.0;0.5;0.35;0.35;0.44;0.5;0.35;0.35;0.55;0.497;0.35;0.35;0.66;0.497;0.35;0.35;0.77;0.5;0.35;0.35;
+SCurve=1;0.0;0.58;0.35;0.35;0.44;0.58;0.35;0.35;0.55;0.72;0.35;0.35;0.66;0.72;0.35;0.35;0.77;0.58;0.35;0.35;
+VCurve=0;
+```
 
 ## Stitching and lens calibration
 
