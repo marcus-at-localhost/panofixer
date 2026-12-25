@@ -59,7 +59,7 @@ other documents hold their own topic.
   inspiration for camera-matched stitching).
 - **README stays current.** Every new user-visible feature gets a short description in `README.md`.
   Whenever the interface changes, refresh `docs/pano360.png` with a new app screenshot
-  (`pano360.exe --screenshot docs\pano360.png`) and check it.
+  (`target\debug\pano360.exe --screenshot docs\pano360.png`) and check it.
 - **`mechanics.json` stays in the app root** (Craft Anything reads it from there after each build).
   When a number that shapes viewing, editing, saving or stitching changes, update the code,
   `docs/MECHANICS.md` and `mechanics.json` together.
@@ -80,19 +80,26 @@ Run from `app/`:
 
 ```
 cargo test
-cargo build --release
-copy target\release\pano360.exe dist\pano360.exe
-dist\pano360.exe --self-test shots\selftest.json   (all steps must pass)
-dist\pano360.exe --screenshot shots\now.png
+cargo build
+target\debug\pano360.exe --self-test shots\selftest.json   (all steps must pass)
+target\debug\pano360.exe --screenshot shots\now.png
 ```
 
+- **Use debug builds for everyday checks**, including the self-test and screenshots. They are optimized too and
+  rebuild in seconds; a release build takes minutes.
+- **Build release versions locally only for speed tests.** GitHub Actions builds the published executable.
+- **`dist\` holds only the published GitHub build**, which the person uses for their own work. Never copy a local
+  build there. After a release, when the GitHub build has finished, download `pano360.exe` and
+  `pano360.exe.sha256` from the release into `dist\` and check the SHA-256. If the program is open, ask the
+  person to close it; do not end it.
 - Toolchain: `stable-x86_64-pc-windows-gnu`; MinGW-w64 binutils (`dlltool.exe` and `as.exe`) are
   needed. `.cargo/config.toml` is an optional, ignored local override for the `dlltool` path.
 - **Keep `target/` small.** It holds only `debug/` and `release/` from Cargo: put test images, reports and
   research data in `shots/` or `../research/`. Cargo never deletes old builds, and every version number adds a
   full set. `publish.ps1` removes the debug set after a release; between releases, run
   `cargo clean -p pano360 --profile dev` when `target/debug` is over about 3 GB.
-- `build-release.cmd` runs the release build and copies the executable to `dist\`.
+- `build-release.cmd` runs the release build and copies the executable to `dist\`. It is for people who build from
+  source; agents do not run it, because it replaces the GitHub build.
 - `cargo test` runs unit tests only (no network; never contacts Google). `grade_8k_benchmark` is
   ignored by default: `cargo test --release grade_8k -- --ignored --nocapture`.
 - `--screenshot` and `--self-test` open the window without focus and, on Windows, behind other
