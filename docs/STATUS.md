@@ -1,6 +1,13 @@
 # Status
 
-_Last updated: 2026-12-25, after the build output cleanup. Update this file after every completed task._
+_Last updated: 2026-12-25, after Reduce blue tint. Update this file after every completed task._
+
+**Reduce blue tint (unreleased):** X5 DNGs open with less blue on pale surfaces (D28, [GRADING.md](GRADING.md)).
+Verification on 2026-12-25 (Windows x64 GNU): 164 unit tests passed, 4 ignored; the self-test passed with a real X5 DNG
+(22 of 22 steps), including that the saved file matches the view. At 0 % two X5 photos are byte-identical to 0.9.1; at 60 % four
+photos match the tested prototype (mean difference under 0.6 levels after JPEG) and skies show no new color steps.
+It costs as much as a color preset: about 30 ms for a 1920 × 1080 view of only pale blue, measured on a busy PC.
+- Not tested: a second X5 body. The glow around the sun turns slightly grayer.
 
 **Build output cleanup:** `target/` had grown to 17 GB, mostly debug executables of about 750 MB each, one set per version number.
 Debug builds now carry line tables only (about 100 MB), and `publish.ps1` removes the debug set after a release.
@@ -196,7 +203,7 @@ The items below are implemented and covered by tests and/or the self-test.
   grade, look and Balanced. Clipboard menus with the Windows clipboard in all inputs.
 - **RAW (DNG):** Insta360 ONE X2 and X5 photos developed via optional RawTherapee 5.13 (pinned,
   checksum-verified download or existing install), stitched by Pano360, quick preview, progress and
-  Cancel, Natural/Embedded/Soft/Vivid profiles, Balanced color rendering, profile switching with
+  Cancel, Natural/Embedded/Soft/Vivid profiles, Balanced color rendering, Reduce blue tint (X5), profile switching with
   previous development kept for instant compare, save as new JPEG.
 - **INSP (ONE X2 360° photos):** parsed, decoded and stitched without a RAW engine; save as new
   JPEG; source never changed.

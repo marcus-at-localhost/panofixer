@@ -28,7 +28,7 @@ Each group has a bypass switch. A grade whose active groups are all zero (or byp
 ## Processing order
 
 0. Balanced (developed RAW panoramas only, see below): `mix(base, table(base), amount / 100)` on the
-   developed, ungraded sRGB values.
+   developed, ungraded sRGB values. Reduce blue tint follows (developed X5 panoramas only, see below).
 1. Enhance on the encoded values.
 2. White balance and exposure in linear RGB.
 3. Luma-additive tone (black point, shadows, highlights, contrast): every channel moves by the same
@@ -133,6 +133,22 @@ tested); at 100 % the study fixtures are reproduced within one level, for exampl
 - Loading a copy of the same table as a look (any title or file name) turns Balanced on at 100 % instead;
   a look with identical contents never runs together with Balanced.
 
+## Reduce blue tint (X5 RAW panoramas)
+
+Natural leaves a slight blue cast on white and gray surfaces of X5 photos. **Reduce blue tint** scales the CIE Lab
+chroma of pale blue by `1 − amount × weight`; lightness stays, grays and all other colors stay exact. The weight is
+1 for hues 240–300° up to chroma 14 and fades smoothly to 0 at hue 205° and 325° and at chroma 40, so a clear sky is
+untouched.
+
+- X5 DNGs open at 60 %; double-click returns there and 0 % is the unchanged development, byte for byte. Opening with
+  60 % does not count as a change.
+- Only for Natural (`x5-rt-1`) with RawTherapee 5.13, like Balanced (`bluetint::available`). Other profiles and the
+  quick preview bypass it and keep the amount; other cameras do not show it.
+- It runs after Balanced, because the Balanced table was measured on the plain development.
+- Saves, flat exports and **Save…** include it once; EXIF Software records it (`… · blue-tint-x5-v1 60%`).
+- 60 % was chosen from 35, 60 and 85 %, then preferred over 0 % for 10 of 10 other photos in a comparison without
+  labels (one person, one X5). At 85 % clouds turned cream.
+
 ## Not available yet
 
 Definition, clarity, haze reduction and color noise reduction need local (spatial) processing and
@@ -140,9 +156,9 @@ are not implemented.
 
 ## Presets
 
-A **Preset** sets Enhance and Adjust only; the Look and Balanced stay.
+A **Preset** sets Enhance and Adjust only; the Look, Balanced and Reduce blue tint stay.
 **Discard changes** (arrow beside Save) returns the whole document to how it was opened: no adjustments, no look,
-Balanced off (Original), and can be undone with Ctrl+Z.
+Balanced off (Original), Reduce blue tint at 60 % for an X5 DNG, and can be undone with Ctrl+Z.
 
 - **Neutral** – no change to the adjustments.
 - **Woodland backlight** – the reference settings: Enhance 43; Highlights −1, Contrast +1,

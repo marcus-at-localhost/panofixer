@@ -108,7 +108,7 @@ impl App {
             meta: d.status(),
             meta_edited: self.meta != MetaChange::Keep,
             stitching: self.stitch_changed(),
-            color: self.has_grade(),
+            color: self.grade_changed(),
             level: self.has_geometry_edit(),
             retouch: !self.retouch.is_empty(),
             pending_marks: !self.rt.strokes.is_empty(),
@@ -400,7 +400,7 @@ impl App {
         w::checkbox(ui, &mut self.settings.keep_backup, "Keep .bak backup", "Copy the original before the first overwrite", None);
         w::menu_line(ui);
         let busy = (!self.can_write()).then_some("Wait until the current job ends");
-        let edited = self.has_pixel_edit() || self.meta != MetaChange::Keep;
+        let edited = self.has_geometry_edit() || self.grade_changed() || !self.retouch.is_empty() || self.meta != MetaChange::Keep;
         if kind != SaveKind::NewFile {
             let why = busy.or((!edited).then_some("Nothing to save"));
             if w::menu_item(ui, "Save as copy…", why) {

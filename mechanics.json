@@ -625,8 +625,21 @@
   {
    "name": "Balanced position in the grade",
    "group": "color",
-   "value": "first: mix(base, table(base), amount/100), then Enhance, Adjust, Look",
+   "value": "first: mix(base, table(base), amount/100), then Reduce blue tint, Enhance, Adjust, Look",
    "source": "src/grade.rs Prepared::apply_rgb"
+  },
+  {
+   "name": "Reduce blue tint amount",
+   "group": "raw",
+   "value": "0-100, X5 DNGs open at 60; Natural x5-rt-1 with RawTherapee 5.13 only",
+   "unit": "%",
+   "source": "src/bluetint.rs DEFAULT_AMOUNT, App::opened_grade"
+  },
+  {
+   "name": "Reduce blue tint range",
+   "group": "color",
+   "value": "Lab chroma x (1 - amount*w); w fades in over hue 205-240 deg, out over 300-325 deg and over chroma 14-40",
+   "source": "src/bluetint.rs HUE_IN, HUE_OUT, CHROMA_OUT"
   },
   {
    "name": "Kept previous RAW development",

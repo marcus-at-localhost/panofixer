@@ -11,7 +11,7 @@
 use rayon::prelude::*;
 use std::sync::Arc;
 
-use crate::balanced;
+use crate::{balanced, bluetint};
 use crate::lut::{self, Lut, LutId};
 
 /// User-facing settings. Every slider is −100…100 (Enhance 0…100); 0 means "no change".
@@ -40,6 +40,10 @@ pub struct Grade {
     pub balanced_on: bool,
     pub balanced_amount: f32,
     pub balanced_table: Option<balanced::Table>,
+    /// Reduce blue tint (developed X5 RAW panoramas only), 0…100. The amount is the user's choice;
+    /// `blue_tint_ok` comes from the document, so a base it was not tested with bypasses it.
+    pub blue_tint: f32,
+    pub blue_tint_ok: bool,
 }
 
 impl Default for Grade {
@@ -64,6 +68,8 @@ impl Default for Grade {
             balanced_on: false,
             balanced_amount: balanced::DEFAULT_AMOUNT,
             balanced_table: None,
+            blue_tint: 0.0,
+            blue_tint_ok: false,
         }
     }
 }
@@ -135,6 +141,8 @@ struct Params {
     look: Option<(LutId, f32)>,
     /// Balanced table and its blend 0…1 (applied first, on the developed base).
     balanced: Option<(balanced::Table, f32)>,
+    /// Reduce blue tint, 0…1 (applied right after Balanced).
+    blue_tint: f32,
 }
 
 impl Params {
@@ -165,6 +173,7 @@ impl Grade {
                 tint: unit(self.tint),
                 look: None,
                 balanced: None,
+                blue_tint: 0.0,
             };
         }
         if self.enhance_on {
@@ -185,6 +194,9 @@ impl Grade {
                 p.balanced = Some((t, a));
             }
         }
+        if self.blue_tint_ok {
+            p.blue_tint = unit(self.blue_tint).max(0.0);
+        }
         p
     }
 
@@ -194,12 +206,22 @@ impl Grade {
         self.params().balanced.is_some()
     }
 
+    /// Reduce blue tint changes the picture (amount above zero on a base it was tested with).
+    pub fn blue_tint_active(&self) -> bool {
+        self.params().blue_tint > 0.0
+    }
+
+    /// Both grades give the same picture.
+    pub fn same_result(&self, other: &Grade) -> bool {
+        self.params() == other.params()
+    }
+
     /// The same grade with Balanced bypassed (comparisons, ineligible bases).
     pub fn without_balanced(&self) -> Grade {
         Grade { balanced_table: None, ..*self }
     }
 
-    /// Same Enhance and Adjust values, ignoring the Look and Balanced (used to match presets).
+    /// Same Enhance and Adjust values, ignoring the Look and the RAW controls (used to match presets).
     pub fn same_sliders(&self, other: &Grade) -> bool {
         let strip = |g: &Grade| Grade {
             look_on: true,
@@ -208,12 +230,14 @@ impl Grade {
             balanced_on: false,
             balanced_amount: 0.0,
             balanced_table: None,
+            blue_tint: 0.0,
+            blue_tint_ok: false,
             ..*g
         };
         strip(self) == strip(other)
     }
 
-    /// Apply a preset's sliders, keeping the current Look and Balanced choice.
+    /// Apply a preset's sliders, keeping the current Look and RAW controls.
     pub fn with_sliders_of(&self, preset: &Grade) -> Grade {
         Grade {
             look_on: self.look_on,
@@ -222,6 +246,8 @@ impl Grade {
             balanced_on: self.balanced_on,
             balanced_amount: self.balanced_amount,
             balanced_table: self.balanced_table,
+            blue_tint: self.blue_tint,
+            blue_tint_ok: self.blue_tint_ok,
             ..*preset
         }
     }
@@ -332,7 +358,8 @@ fn lookup(t: &[f32], x: f32) -> f32 {
 
 /// A compiled grade. Apply per pixel (`apply`) or to whole RGB buffers (`apply_buffer`).
 ///
-/// Stages: Balanced (camera table blended with the developed base) → Enhance (HSV value curve + saturation) → white balance and exposure (linear light) →
+/// Stages: Balanced (camera table blended with the developed base) → Reduce blue tint →
+/// Enhance (HSV value curve + saturation) → white balance and exposure (linear light) →
 /// luma-additive tone (black point, shadows, highlights, contrast) → brightness per channel →
 /// saturation and vibrance about luma → gamut compression → 8-bit.
 pub struct Prepared {
@@ -354,6 +381,8 @@ pub struct Prepared {
     look: Option<(Arc<Lut>, f32)>,
     /// Balanced table and blend.
     balanced: Option<(&'static Lut, f32)>,
+    /// Reduce blue tint 0…1; 0 skips the stage.
+    blue_tint: f32,
 }
 
 impl Prepared {
@@ -392,7 +421,7 @@ impl Prepared {
         });
         let look = p.look.and_then(|(id, a)| lut::get(id).map(|l| (l, a)));
         let balanced = p.balanced.map(|(t, a)| (t.lut(), a));
-        Prepared { enh, tone, bright, dec, enc, gains, chroma, look, balanced }
+        Prepared { enh, tone, bright, dec, enc, gains, chroma, look, balanced, blue_tint: p.blue_tint }
     }
 
     #[inline]
@@ -429,6 +458,12 @@ impl Prepared {
         // 0. Balanced: mix(base, table(base), amount) on the developed, ungraded base.
         if let Some((t, a)) = self.balanced {
             c = balanced::mix(t, c, a).map(|v| v.clamp(0.0, 1.0));
+        }
+        // Reduce blue tint, still on the developed base.
+        if self.blue_tint > 0.0 {
+            if let Some(l) = bluetint::reduce([self.decode(c[0]), self.decode(c[1]), self.decode(c[2])], self.blue_tint) {
+                c = l.map(|v| self.encode(v).clamp(0.0, 1.0));
+            }
         }
         // 1. Enhance: curve on the brightest channel, colors scaled with it and saturated about it.
         if let Some((curve, k)) = &self.enh {
@@ -805,5 +840,16 @@ mod tests {
         let t = std::time::Instant::now();
         p.apply_buffer(&mut buf);
         println!("graded {w} × {h} in {:.0} ms ({} MB buffer)", t.elapsed().as_secs_f64() * 1000.0, buf.len() / 1_000_000);
+        // One view (1920 × 1080), fastest of 40 runs. Pale blue is the slowest case of Reduce blue tint.
+        let blue = with(|g| (g.blue_tint, g.blue_tint_ok) = (60.0, true)).prepare().unwrap();
+        for (name, p) in [("preset", &p), ("blue tint", &blue)] {
+            let best = (0..40).map(|_| {
+                let mut view: Vec<u8> = (0..1920 * 1080).flat_map(|i| [150, 165 + (i % 9) as u8, 185]).collect();
+                let t = std::time::Instant::now();
+                p.apply_buffer(&mut view);
+                t.elapsed().as_secs_f64() * 1000.0
+            });
+            println!("{name} 1920 × 1080: {:.1} ms", best.fold(f64::MAX, f64::min));
+        }
     }
 }

@@ -70,6 +70,7 @@ editing and saving. There is no external original to measure: every value comes 
 | Vibrance | chroma × (1 + 1.406·v·(1−s)^6.27) | `grade::VIB_GAIN`, `VIB_POW` (fitted) |
 | Reference match (RMS, 8-bit) | Black point 1.24, Enhance 4.77, Adjust 2.47, combined preset 5.18 (was 2.21 / 8.49 / 4.54 / 11.15) | `examples/grade_eval.rs` |
 | Balanced (RAW only) | camera table blended by Amount before Enhance; grays exact | `grade::Prepared::apply_rgb`, docs/GRADING.md |
+| Reduce blue tint (X5 RAW only) | after Balanced: Lab chroma × (1 − amount·w), w = smoothstep hue 205→240° and 300→325°, chroma 14→40; lightness kept | `bluetint::reduce`, docs/GRADING.md |
 | Look (LUT) | `.cube` 3D up to 129³, 1D up to 65 536, tetrahedral, applied last, Amount 0…100 | `lut::Lut`, `grade::Prepared::apply_rgb` |
 | LUT export | 33³ `.cube` of the whole grade; round trip mean 0.02, max 7 levels | `lut::EXPORT_SIZE`, self-test "color lut" |
 | Identity | all active groups zero or bypassed → lossless save path | `Grade::is_identity` |
@@ -89,6 +90,7 @@ Full description: docs/GRADING.md.
 | Embedded profile check | ColorMatrix1 invertible and finite, CalibrationIlluminant1, ProfileHueSatMapDims hue 1–360 / sat 2–64 / val 1–64, matching data length, hue shift ≤ 180°, scales 0–4 | `x5::Header::embedded_profile` |
 | Balanced | `balanced-x5-v1` / `balanced-x2-v1`, 33³ sRGB, tetrahedral, first in the grade; Natural `x5-rt-1` + RawTherapee 5.13 only | `balanced::select`, `grade::Prepared::apply_rgb` |
 | Balanced amount | 0–100 %, first choice 50 %, last amount above zero kept per document | `balanced::DEFAULT_AMOUNT`, `App::set_balanced` |
+| Reduce blue tint amount | 0–100 %, X5 DNGs open at 60 %; Natural `x5-rt-1` + RawTherapee 5.13 only | `bluetint::DEFAULT_AMOUNT`, `App::opened_grade` |
 | Profile change | explicit click, same framing and edits; one previous development kept (lossless, ≤ 192 MB, plus a ≤ 6144 px comparison preview) | `App::start_profile_switch`, `raw_ui::PREV_MAX_BYTES` |
 | Quick preview | 2048 px wide; ONE X2 unbinned, X5 2 × 2 binned sensor quads; same geometry as the final render | `rawjob::PREVIEW_W`, `x5::preview_source`, `Layout::preview_bin` |
 | Full output | ONE X2 6080 × 3040, X5 11904 × 5952, JPEG quality 95, 4:4:4, GPano full sphere | `Layout::out_w`, `rawjob::OUTPUT_QUALITY`, `rawjob::output_jpeg` |

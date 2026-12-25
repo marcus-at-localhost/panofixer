@@ -6,7 +6,7 @@ use crate::render::{self, Level, Pano, Placement};
 use crate::streetview::{self as sv, Account, Published};
 use crate::exif::{self, PhotoInfo};
 use crate::grade::{self, Grade};
-use crate::{balanced, lut, rawengine, rawjob, retouch, svmark, x5};
+use crate::{balanced, bluetint, lut, rawengine, rawjob, retouch, svmark, x5};
 use crate::theme::{self, ACCENT, CANVAS, DIM, LINE, TEXT};
 use eframe::egui::{
     self, Align, Align2, Color32, ColorImage, CornerRadius, Key, Layout, Margin, Pos2, Rect, Sense,
@@ -298,6 +298,12 @@ impl RawDoc {
             return Err("Available when the full development is ready.".into());
         }
         self.info.balanced_table()
+    }
+
+    /// Whether Reduce blue tint works on this base: `None` when this camera never has it,
+    /// otherwise yes or why not.
+    fn blue_tint(&self) -> Option<Result<(), &'static str>> {
+        self.info.blue_tint().map(|r| if self.full { r } else { Err("Wait until the photo is developed") })
     }
 
     fn profile(&self) -> &'static rawjob::Profile {
@@ -732,9 +738,26 @@ impl App {
         self.doc.as_ref()?.raw.as_ref()?.balanced_table().ok()
     }
 
-    /// The grade with Balanced resolved for the current base: what saves and exports apply.
+    /// The grade with Balanced and Reduce blue tint resolved for the current base: what saves and
+    /// exports apply.
     fn effective_grade(&self) -> Grade {
-        Grade { balanced_table: self.doc_balanced_table(), ..self.grade }
+        self.resolved(self.grade)
+    }
+
+    fn resolved(&self, grade: Grade) -> Grade {
+        let blue_tint_ok = self.doc.as_ref().and_then(|d| d.raw.as_ref()).and_then(|r| r.blue_tint()).is_some_and(|r| r.is_ok());
+        Grade { balanced_table: self.doc_balanced_table(), blue_tint_ok, ..grade }
+    }
+
+    /// The grade the open document started with: less blue tint for an X5 RAW photo, else none.
+    fn opened_grade(&self) -> Grade {
+        let x5 = self.doc.as_ref().and_then(|d| d.raw.as_ref()).is_some_and(|r| r.blue_tint().is_some());
+        Grade { blue_tint: if x5 { bluetint::DEFAULT_AMOUNT } else { 0.0 }, ..Grade::default() }
+    }
+
+    /// The colors differ from those the document opened with.
+    fn grade_changed(&self) -> bool {
+        !self.effective_grade().same_result(&self.resolved(self.opened_grade()))
     }
 
     /// Saving and exporting wait for a RAW profile change to finish or be canceled.
@@ -749,13 +772,17 @@ impl App {
         self.has_geometry_edit() || self.has_grade() || !self.retouch.is_empty()
     }
 
-    /// The grade the views show: none while "hold to compare" is pressed; without Balanced while
-    /// its own compare button is held or RAW profiles are compared.
+    /// The grade the views show: none while "hold to compare" is pressed. While RAW profiles are
+    /// compared, Balanced is off and only Natural has less blue tint.
     fn view_grade(&self) -> Grade {
         if self.compare {
             Grade::default()
-        } else if self.profile_compare.is_some() && !self.prev_is_stitch() {
-            self.effective_grade().without_balanced()
+        } else if let Some(before) = self.profile_compare.filter(|_| !self.prev_is_stitch()) {
+            let mut g = self.effective_grade().without_balanced();
+            if let Some(p) = self.prev.as_ref().filter(|_| before) {
+                g.blue_tint_ok = p.blue_tint_ok();
+            }
+            g
         } else {
             self.effective_grade()
         }
@@ -811,7 +838,7 @@ impl App {
         self.e_pitch = 0.0;
         self.e_roll = 0.0;
         self.meta = MetaChange::Keep;
-        self.grade = Grade::default();
+        self.grade = self.opened_grade();
         self.retouch = retouch::Stack::default();
         self.rt.clear_marks();
     }
@@ -1135,9 +1162,11 @@ impl App {
         let same_file = same_file(&target, &doc.path);
         let mut jpeg = doc.jpeg.clone();
         let eff = self.effective_grade();
-        if let (Some(raw), Some(t)) = (&doc.raw, eff.balanced_table.filter(|_| eff.balanced_active())) {
-            // Record the Balanced table and amount in EXIF Software (applied once, here).
-            let software = raw.info.software_with(Some(&rawjob::balanced_label(t, eff.balanced_amount)));
+        let balanced = eff.balanced_table.filter(|_| eff.balanced_active()).map(|t| rawjob::balanced_label(t, eff.balanced_amount));
+        let blue_tint = eff.blue_tint_active().then(|| bluetint::label(eff.blue_tint));
+        if let Some(raw) = doc.raw.as_ref().filter(|_| balanced.is_some() || blue_tint.is_some()) {
+            // Record the color corrections and their amounts in EXIF Software (applied once, here).
+            let software = raw.info.software_with(&[balanced.as_deref(), blue_tint.as_deref()]);
             if let Some(seg) = jpeg.head.iter_mut().find(|s| s.marker == 0xE1 && s.data.starts_with(b"Exif")) {
                 seg.data = raw.exif.segment(&software);
             }
@@ -2766,6 +2795,10 @@ impl App {
                                 };
                                 if mean > 1.5 {
                                     return Err(format!("saved pixels differ from Natural + Balanced 80 % applied once (mean {mean:.2} levels)"));
+                                }
+                                let blue = bluetint::label(bluetint::DEFAULT_AMOUNT);
+                                if t == balanced::Table::X5V1 && !exif.windows(blue.len()).any(|w| w == blue.as_bytes()) {
+                                    return Err(format!("EXIF Software lacks \"{blue}\""));
                                 }
                                 a.raw_notes.push(format!("saved with {label} applied once (mean difference {mean:.2} levels after JPEG)"));
                             }

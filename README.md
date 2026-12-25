@@ -156,6 +156,9 @@ never changed.
 
 The **Color** panel then starts with a **RAW** section:
 
+- **Reduce blue tint** (X5). Takes the slight blue cast off white walls, paper and shade and keeps a clear blue sky.
+  It is on for every X5 photo at 60 %; 0 % is the plain Natural development. Thin clouds and pale skies also lose a
+  little blue; lower it if you miss that. It belongs to Natural and comes back when you return to it.
 - **Balanced.** If a Natural panorama looks too cyan or its greens look odd, turn on **Balanced**: a hue correction
   measured for your camera (X5 and ONE X2 each have their own table) is applied at once, at the same framing. It
   starts at 50 %; drag **Amount** up to 100 % or down if blues look too strong. Grays never change, off is the
@@ -336,6 +339,8 @@ show it too (GNU toolchain only; with MSVC the window icon still works).
 - Balanced was measured for Natural with RawTherapee 5.13 on study photos of one X5 and one ONE X2. With another
   engine version or profile it is not offered. It can push some bright blues too far and clip a few saturated
   colors at 100 %; lower the amount if so. Soft, Vivid and Embedded are not offered for the ONE X2 yet.
+- Reduce blue tint was tested on Natural photos of one X5. It cannot tell a blue cast from an object that really is
+  pale blue, and strong blue light next to a window stays.
 - After Tilt or Roll, the embedded EXIF thumbnail can still show the old framing.
 - Tilt/Roll need a full 360 × 180° image. Partial panoramas can be viewed and tagged, and turned when they cover
   the full 360° horizontally.

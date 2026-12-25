@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Added
+
+- **Reduce blue tint for X5 RAW photos:** White walls, paper and shade no longer look slightly blue, while a clear sky keeps
+  its color. It is on at 60 % for every X5 DNG you open; the slider is in the RAW section of the Color panel, and 0 % gives
+  the same picture as before. Files you saved earlier do not change.
+
 ## [0.9.1] - 2026-12-24
 
 ### Changed
