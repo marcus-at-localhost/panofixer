@@ -540,7 +540,7 @@
   {
    "name": "RAW profiles",
    "group": "raw",
-   "value": "Natural (x5-natural.pp3, x5-rt-1, default, both cameras); Embedded (x5-rt-embedded-1, X5 with a valid embedded hue/saturation map); Soft (x5-rt-soft-1, X5); Vivid (x5-rt-vivid-1, X5)",
+   "value": "Natural, default (ONE X2: x5-natural.pp3, x5-rt-1; X5: x5-natural-detail.pp3, x5-rt-2); Embedded (x5-rt-embedded-1, X5 with a valid embedded hue/saturation map); Soft (x5-rt-soft-1, X5); Vivid (x5-rt-vivid-1, X5)",
    "source": "src/rawjob.rs PROFILES, Profile::eligible"
   },
   {
@@ -610,9 +610,15 @@
    "source": "src/x5.rs Geometry::for_capture"
   },
   {
+   "name": "X5 noise reduction and sharpening",
+   "group": "raw",
+   "value": "luminance 28, detail 65, chrominance 15; capture sharpening; unsharp mask radius 0.6, amount 150, contrast mask 0",
+   "source": "assets/raw/x5-natural-detail.pp3"
+  },
+  {
    "name": "Balanced tables",
    "group": "raw",
-   "value": "balanced-x5-v1 (X5 11904 x 5952), balanced-x2-v1 (ONE X2 3040 x 6080); 33^3 sRGB, tetrahedral; Natural x5-rt-1 with RawTherapee 5.13 only",
+   "value": "balanced-x5-v1 (X5 11904 x 5952), balanced-x2-v1 (ONE X2 3040 x 6080); 33^3 sRGB, tetrahedral; X5 Natural x5-rt-2 or ONE X2 Natural x5-rt-1 with RawTherapee 5.13 only",
    "source": "src/balanced.rs, assets/raw/looks/*.cube"
   },
   {
@@ -631,7 +637,7 @@
   {
    "name": "Reduce blue tint amount",
    "group": "raw",
-   "value": "0-100, X5 DNGs open at 60; Natural x5-rt-1 with RawTherapee 5.13 only",
+   "value": "0-100, X5 DNGs open at 60; Natural x5-rt-2 with RawTherapee 5.13 only",
    "unit": "%",
    "source": "src/bluetint.rs DEFAULT_AMOUNT, App::opened_grade"
   },

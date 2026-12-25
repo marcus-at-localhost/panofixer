@@ -2779,7 +2779,7 @@ impl App {
                                 return Err("no quick preview was shown during development".into());
                             }
                             // Balanced 80 % is recorded in EXIF Software and applied exactly once.
-                            let table = rawjob::Provenance { engine_version: rawengine::active().map(|e| e.version).unwrap_or_default(), profile_id: "natural", profile_revision: "x5-rt-1", layout: Some(layout), ..Default::default() }.balanced_table();
+                            let table = rawjob::Provenance { engine_version: rawengine::active().map(|e| e.version).unwrap_or_default(), profile_id: "natural", profile_revision: rawjob::default_profile().for_layout(layout).revision, layout: Some(layout), ..Default::default() }.balanced_table();
                             if let Ok(t) = table {
                                 let label = rawjob::balanced_label(t, 80.0);
                                 let exif = j.head.iter().find(|s| s.marker == 0xE1 && s.data.starts_with(b"Exif")).map(|s| s.data.clone()).unwrap_or_default();

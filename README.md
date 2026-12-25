@@ -150,7 +150,7 @@ available yet. Details, processing order and a calibration tool:
 
 Drop an original ONE X2 or X5 `.dng` into the window and Pano360 develops and stitches it into a full panorama
 (ONE X2 6080 × 3040, X5 11904 × 5952). A quick preview appears within a second, the full image a few seconds
-(ONE X2) or about 20 seconds (X5) later, then every editor feature works as with a JPEG. **Save** writes
+(ONE X2) or about half a minute (X5) later, then every editor feature works as with a JPEG. **Save** writes
 `<name>-Natural.jpg` (or `-Natural-Balanced`, `-Embedded`, …) with 360° tags and the camera's date and GPS; the DNG is
 never changed.
 
@@ -163,7 +163,7 @@ The **Color** panel then starts with a **RAW** section:
   measured for your camera (X5 and ONE X2 each have their own table) is applied at once, at the same framing. It
   starts at 50 %; drag **Amount** up to 100 % or down if blues look too strong. Grays never change, off is the
   untouched development, and undo/redo, saves, flat exports and saved `.cube` files include it exactly once.
-- **Profile** develops the same DNG again: **Natural** (default), **Embedded** (the color profile stored in
+- **Profile** develops the same DNG again: **Natural** (default; on the X5 it also reduces noise and sharpens), **Embedded** (the color profile stored in
   X5 DNGs, offered only when it checks out), **Soft** (camera white balance, less contrast and color) and **Vivid**
   (stronger color and contrast; bright colors can look overdone). Soft, Vivid and Embedded are X5-only for now. Pick
   one and click **Develop again**: the current panorama stays visible and editable, with progress and Cancel. Your

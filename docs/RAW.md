@@ -51,9 +51,10 @@ in the Color panel work on the developed image like on any JPEG.
 
 A camera-specific hue correction for Natural developments, applied as the first, non-destructive step of the color
 grade (docs/GRADING.md). Tables: `balanced-x5-v1` (X5 11904 × 5952) and `balanced-x2-v1` (ONE X2 3040 × 6080), both
-33³ sRGB, measured for Natural `x5-rt-1` with RawTherapee 5.13 and embedded in the program. The table comes from the
+33³ sRGB, measured for Natural `x5-rt-1` with RawTherapee 5.13 and embedded in the program. The X5 table is offered
+with Natural `x5-rt-2`, which has the same color and tone, and the ONE X2 table with `x5-rt-1`. The table comes from the
 validated layout plus the actual profile ID, revision and engine version of the development (`balanced::select`);
-the shared `x5-rt-1` string or a file name is never enough, and one camera's table is never used for the other. Any
+a shared revision string or a file name is never enough, and one camera's table is never used for the other. Any
 other combination (another engine version, profile or revision, a quick preview) shows the reason and bypasses
 Balanced. Development, white balance, stitching and geometry are not touched; Balanced is not run on sensor data or
 on the quick preview.
@@ -61,16 +62,20 @@ on the quick preview.
 ### Reduce blue tint (X5)
 
 Weakens pale blue on Natural X5 developments, non-destructively, right after Balanced (docs/GRADING.md). It follows
-the same rule as Balanced: validated X5 layout, Natural `x5-rt-1`, RawTherapee 5.13.
+the same rule as Balanced: validated X5 layout, Natural `x5-rt-2`, RawTherapee 5.13.
 
 ### Profiles
 
 | Profile | ID, revision | Offered for | What it is |
 | --- | --- | --- | --- |
-| Natural | `natural`, `x5-rt-1` | both cameras (default) | `assets/raw/x5-natural.pp3`, unchanged |
+| Natural, ONE X2 | `natural`, `x5-rt-1` | ONE X2 (default) | `assets/raw/x5-natural.pp3`, unchanged |
+| Natural, X5 | `natural`, `x5-rt-2` | X5 (default) | `assets/raw/x5-natural-detail.pp3`: the same plus noise reduction (luminance 28, detail 65, chrominance 15), capture sharpening and an unsharp mask (radius 0.6, amount 150) |
 | Embedded | `embedded`, `x5-rt-embedded-1` | X5 DNGs whose embedded profile checks out | Natural plus `InputProfile=(embedded)` and `ApplyHueSatMap=true` |
 | Soft | `soft`, `x5-rt-soft-1` | X5 | camera white balance and highlight recovery, no added curve, vibrance or local contrast |
 | Vivid | `vivid`, `x5-rt-vivid-1` | X5 | Natural with a steeper curve, Pastels 36, Saturated 7, local contrast 0.24; bright colors can look overdone |
+
+Only Natural reduces noise and sharpens. Embedded, Soft and Vivid do neither; Embedded is the ONE X2's Natural settings
+plus the color management lines.
 
 Soft and Vivid are not offered for the ONE X2 until they are validated there. There is no Adaptive profile (it needs
 a separate analysis pass) and no fixed color temperature.
@@ -116,7 +121,7 @@ with illuminant 21 (D65). ONE X2 files have no map, so Embedded is not offered t
 | Output | JPEG quality 95, 4:4:4, GPano full-sphere XMP, EXIF (camera, date with offset, GPS, `Software` = Pano360 + engine + profile + stitch geometry, plus Balanced and Reduce blue tint with their amounts when saved with them) | `rawjob::output_jpeg`, `exif::build_exif_for` |
 
 `assets/raw/x5-natural.pp3` is a byte-identical copy of the study's `rtnatural.pp3` (profile set `x5-rt-1`) and is
-used for both cameras. Profiles live in `rawjob::PROFILES`, separate from the geometry.
+used for the ONE X2; the X5 uses `x5-natural-detail.pp3` (`Profile::for_layout`). Profiles live in `rawjob::PROFILES`, separate from the geometry.
 
 ## Stitching
 

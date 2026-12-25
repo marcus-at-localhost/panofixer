@@ -32,7 +32,7 @@ pub fn available(model: &str, sensor: (usize, usize), profile_id: &str, profile_
     if !for_camera(model, sensor) {
         return Err("Only for X5 photos");
     }
-    if (profile_id, profile_revision) != (balanced::PROFILE_ID, balanced::PROFILE_REVISION) {
+    if (profile_id, profile_revision) != (balanced::PROFILE_ID, balanced::Table::X5V1.profile_revision()) {
         return Err("Only with the Natural profile");
     }
     if engine_version.trim() != balanced::ENGINE_VERSION {
@@ -207,11 +207,11 @@ mod tests {
     fn only_for_x5_natural_as_tested() {
         let (x5, x2) = (balanced::Table::X5V1.camera(), balanced::Table::X2V1.camera());
         let ok = |c: (&str, (usize, usize)), p, r, e| available(c.0, c.1, p, r, e).is_ok();
-        assert!(ok(x5, "natural", "x5-rt-1", "5.13"));
-        assert!(!ok(x2, "natural", "x5-rt-1", "5.13"));
-        assert!(!ok(x5, "soft", "x5-rt-1", "5.13"));
-        assert!(!ok(x5, "natural", "x5-rt-2", "5.13"));
-        assert!(!ok(x5, "natural", "x5-rt-1", "5.12"));
+        assert!(ok(x5, "natural", "x5-rt-2", "5.13"));
+        assert!(!ok(x2, "natural", "x5-rt-2", "5.13"));
+        assert!(!ok(x5, "soft", "x5-rt-2", "5.13"));
+        assert!(!ok(x5, "natural", "x5-rt-1", "5.13"));
+        assert!(!ok(x5, "natural", "x5-rt-2", "5.12"));
         assert_eq!(label(DEFAULT_AMOUNT), "blue-tint-x5-v1 60%");
     }
 }

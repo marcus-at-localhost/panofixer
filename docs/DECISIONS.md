@@ -138,7 +138,7 @@ experiment safe to try. Real-photo validation is still open (see [STATUS.md](STA
 
 **Decision:** Balanced is a measured hue-correction 3D table per camera (`balanced-x5-v1`,
 `balanced-x2-v1`), applied first in the grade at an amount from 0–100 % (starting at 50 %), only
-when the development is Natural (`x5-rt-1`) with RawTherapee 5.13 and the matching camera. Grays stay
+when the development is Natural (X5 `x5-rt-2`, ONE X2 `x5-rt-1`; see D29) with RawTherapee 5.13 and the matching camera. Grays stay
 exact. Loading a copy of a Balanced table as a look is recognized and turns Balanced on instead of
 double-applying.
 **Why:** The correction was measured for one engine/profile combination; applying it elsewhere
@@ -330,3 +330,13 @@ does not change. The starting value is part of the photo as opened: no "changed"
 have shifted everything else. A brighter RAW profile was tried first; it won outdoors, but only 6 of 10 on the final photos (8 were
 needed). Less blue on Natural won 10 of 10. As a grade step it can be turned off at once, without developing again.
 **Command line:** `--develop` keeps 0 as default because its output is used for measurements.
+
+## D29 – Natural reduces noise and sharpens X5 photos
+
+**Decision:** X5 DNGs develop with Natural `x5-rt-2`: the previous settings plus RawTherapee noise reduction, capture
+sharpening and an unsharp mask. The ONE X2 and the other profiles are unchanged. Balanced and Reduce blue tint accept it.
+**Why:** Without them the pictures were noisy and soft. In a comparison without labels (19 details from five photos) the
+strongest of three settings won 9, the others 9 together and the old Natural 1. Color and tone do not change (mean
+difference of reduced panoramas at most 1 level), so the color corrections stay valid. A gentle sharpening of our own had
+been rejected before as barely visible.
+**Cost:** Development takes about 10 to 20 seconds longer. Stronger settings were not tried.

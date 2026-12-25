@@ -115,7 +115,8 @@ The reader is Pano360's own (`src/lut.rs`); the `.cube` crates checked on crates
 
 For a panorama developed from an Insta360 X5 or ONE X2 DNG with the Natural profile, the RAW
 section of the Color panel offers **Balanced**. Balanced is a camera-specific 33³ sRGB table measured
-for Natural (`x5-rt-1`) with RawTherapee 5.13: `balanced-x5-v1` for the X5 (11904 × 5952) and
+for Natural (`x5-rt-1`) with RawTherapee 5.13, and offered with X5 Natural `x5-rt-2` and ONE X2
+Natural `x5-rt-1`: `balanced-x5-v1` for the X5 (11904 × 5952) and
 `balanced-x2-v1` for the ONE X2 (3040 × 6080), in `assets/raw/looks/`. The table is chosen from the
 validated camera layout, the actual profile ID and revision and the engine version of the development, never
 from file names; any other combination is unsupported and Balanced is bypassed (the choice is kept and
@@ -142,7 +143,7 @@ untouched.
 
 - X5 DNGs open at 60 %; double-click returns there and 0 % is the unchanged development, byte for byte. Opening with
   60 % does not count as a change.
-- Only for Natural (`x5-rt-1`) with RawTherapee 5.13, like Balanced (`bluetint::available`). Other profiles and the
+- Only for X5 Natural (`x5-rt-2`) with RawTherapee 5.13, like Balanced (`bluetint::available`). Other profiles and the
   quick preview bypass it and keep the amount; other cameras do not show it.
 - It runs after Balanced, because the Balanced table was measured on the plain development.
 - Saves, flat exports and **Save…** include it once; EXIF Software records it (`… · blue-tint-x5-v1 60%`).

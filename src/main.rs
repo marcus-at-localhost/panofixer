@@ -132,6 +132,7 @@ fn develop_cli(args: &[std::ffi::OsString]) -> i32 {
     if let Err(e) = profile.eligible(inspection.layout, &inspection.embedded) {
         return fail(format!("{e} Use --profile natural (available for every supported camera)."));
     }
+    let profile = profile.for_layout(inspection.layout);
     let engine = match args.iter().position(|a| a == "--engine").and_then(|i| args.get(i + 1)) {
         Some(p) => rawengine::probe(std::path::Path::new(p)).map(|version| rawengine::Engine { exe: PathBuf::from(p), version, managed: false }),
         None => rawengine::active().ok_or_else(|| "No RawTherapee engine is set up.".to_string()),

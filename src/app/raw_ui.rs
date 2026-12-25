@@ -684,12 +684,12 @@ impl PrevBase {
 
     /// Whether this kept development can stand in for `profile` on the open document: same DNG,
     /// size and geometry, the full pixels kept, and (with an engine set up) the same engine.
-    pub(super) fn usable_for(&self, profile: &Profile, doc: &Doc, engine: Option<&Engine>) -> bool {
+    pub(super) fn usable_for(&self, profile: &'static Profile, doc: &Doc, engine: Option<&Engine>) -> bool {
         let Some(raw) = &doc.raw else { return false };
         let (old, now) = (&self.raw.info, &raw.info);
         self.same_photo(doc)
             && self.profile.id == profile.id
-            && old.profile_revision == profile.revision
+            && old.profile_revision == now.layout.map_or(profile, |l| profile.for_layout(l)).revision
             && old.stitch == now.stitch
             && old.source_kind == now.source_kind
             && (old.alignment.requested, old.alignment.algorithm) == (now.alignment.requested, now.alignment.algorithm)

@@ -1,0 +1,51 @@
+[Exposure]
+Auto=true
+Clip=0.02
+HistogramMatching=false
+CurveMode=FilmLike
+Curve=1;0;0;0.22;0.2070;0.52;0.52;0.74;0.7471;0.93;0.93;1;1;
+[HLRecovery]
+Enabled=true
+Method=Coloropp
+[White Balance]
+Setting=Camera
+[RAW Bayer]
+Border=0
+
+[Vibrance]
+Enabled=true
+Pastels=19
+Saturated=3
+ProtectSkins=true
+AvoidColorShift=true
+PastSatTog=false
+
+[Local Contrast]
+Enabled=true
+Radius=65
+Amount=0.11
+Darkness=0.85
+Lightness=0.45
+
+[Directional Pyramid Denoising]
+Enabled=true
+Luma=28
+Ldetail=65
+Chroma=15
+Method=Lab
+LMethod=SLI
+CMethod=MAN
+Gamma=1.7
+
+[PostDemosaicSharpening]
+Enabled=true
+AutoContrast=true
+AutoRadius=true
+
+[Sharpening]
+Enabled=true
+Contrast=0
+Method=usm
+Radius=0.6
+Amount=150
+Threshold=20;80;2000;1200;

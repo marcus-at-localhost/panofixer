@@ -86,11 +86,12 @@ Full description: docs/GRADING.md.
 | Refused | everything else, e.g. ONE X2 3040 × 3040, X5 5888 × 2944 (message names model and size) | `x5::identify` |
 | CFA, black, white | read from tags (ONE X2 GRBG, 1026/1025/1025/1026, 16383; X5 GBRG, 4096, 65472) | `Dng::parse` |
 | Engine | RawTherapee 5.13 (pinned, SHA-256 checked), optional | `assets/raw/engines.json` |
-| Profiles | Natural (`x5-natural.pp3`, `x5-rt-1`, default, both cameras); Embedded (`x5-rt-embedded-1`, X5 with a valid embedded profile); Soft (`x5-rt-soft-1`, X5); Vivid (`x5-rt-vivid-1`, X5) | `rawjob::PROFILES`, `Profile::eligible` |
+| Profiles | Natural, default (ONE X2: `x5-natural.pp3`, `x5-rt-1`; X5: `x5-natural-detail.pp3`, `x5-rt-2`); Embedded (`x5-rt-embedded-1`, X5 with a valid embedded profile); Soft (`x5-rt-soft-1`, X5); Vivid (`x5-rt-vivid-1`, X5) | `rawjob::PROFILES`, `Profile::eligible` |
+| X5 noise reduction and sharpening | luminance 28, detail 65, chrominance 15; capture sharpening (automatic); unsharp mask radius 0.6, amount 150, contrast mask 0 | `assets/raw/x5-natural-detail.pp3` |
 | Embedded profile check | ColorMatrix1 invertible and finite, CalibrationIlluminant1, ProfileHueSatMapDims hue 1–360 / sat 2–64 / val 1–64, matching data length, hue shift ≤ 180°, scales 0–4 | `x5::Header::embedded_profile` |
-| Balanced | `balanced-x5-v1` / `balanced-x2-v1`, 33³ sRGB, tetrahedral, first in the grade; Natural `x5-rt-1` + RawTherapee 5.13 only | `balanced::select`, `grade::Prepared::apply_rgb` |
+| Balanced | `balanced-x5-v1` / `balanced-x2-v1`, 33³ sRGB, tetrahedral, first in the grade; X5 Natural `x5-rt-2` or ONE X2 Natural `x5-rt-1` + RawTherapee 5.13 only | `balanced::select`, `grade::Prepared::apply_rgb` |
 | Balanced amount | 0–100 %, first choice 50 %, last amount above zero kept per document | `balanced::DEFAULT_AMOUNT`, `App::set_balanced` |
-| Reduce blue tint amount | 0–100 %, X5 DNGs open at 60 %; Natural `x5-rt-1` + RawTherapee 5.13 only | `bluetint::DEFAULT_AMOUNT`, `App::opened_grade` |
+| Reduce blue tint amount | 0–100 %, X5 DNGs open at 60 %; Natural `x5-rt-2` + RawTherapee 5.13 only | `bluetint::DEFAULT_AMOUNT`, `App::opened_grade` |
 | Profile change | explicit click, same framing and edits; one previous development kept (lossless, ≤ 192 MB, plus a ≤ 6144 px comparison preview) | `App::start_profile_switch`, `raw_ui::PREV_MAX_BYTES` |
 | Quick preview | 2048 px wide; ONE X2 unbinned, X5 2 × 2 binned sensor quads; same geometry as the final render | `rawjob::PREVIEW_W`, `x5::preview_source`, `Layout::preview_bin` |
 | Full output | ONE X2 6080 × 3040, X5 11904 × 5952, JPEG quality 95, 4:4:4, GPano full sphere | `Layout::out_w`, `rawjob::OUTPUT_QUALITY`, `rawjob::output_jpeg` |

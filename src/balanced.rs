@@ -19,9 +19,8 @@ pub enum Table {
 
 /// The engine version both tables were measured with.
 pub const ENGINE_VERSION: &str = "5.13";
-/// The RAW profile and revision the tables were measured for.
+/// The RAW profile the tables belong to.
 pub const PROFILE_ID: &str = "natural";
-pub const PROFILE_REVISION: &str = "x5-rt-1";
 /// Starting amount when Balanced is chosen the first time for a document.
 pub const DEFAULT_AMOUNT: f32 = 50.0;
 
@@ -41,6 +40,15 @@ impl Table {
 
     pub fn revision(self) -> u32 {
         1
+    }
+
+    /// The Natural revision the table is offered with. The X5 table was measured on `x5-rt-1`;
+    /// `x5-rt-2` only adds noise reduction and sharpening, with the same color and tone.
+    pub fn profile_revision(self) -> &'static str {
+        match self {
+            Table::X5V1 => "x5-rt-2",
+            Table::X2V1 => "x5-rt-1",
+        }
     }
 
     /// The validated camera layout the table belongs to: TIFF Model and sensor size (the same
@@ -88,8 +96,8 @@ pub fn select(model: &str, sensor: (usize, usize), profile_id: &str, profile_rev
     if profile_id != PROFILE_ID {
         return Err("Balanced is available with the Natural RAW profile.".into());
     }
-    if profile_revision != PROFILE_REVISION {
-        return Err(format!("Balanced was measured for Natural {PROFILE_REVISION}, not {profile_revision}."));
+    if profile_revision != t.profile_revision() {
+        return Err(format!("Balanced was measured for Natural {}, not {profile_revision}.", t.profile_revision()));
     }
     if engine_version.trim() != ENGINE_VERSION {
         return Err(format!("Balanced was tested with RawTherapee {ENGINE_VERSION}; this panorama was developed with {engine_version}."));
@@ -196,14 +204,16 @@ mod tests {
     fn selection_needs_camera_profile_revision_and_engine() {
         let x5 = ("Insta360 X5", (11904, 5952));
         let x2 = ("Insta360 ONE X2", (3040, 6080));
-        assert_eq!(select(x5.0, x5.1, "natural", "x5-rt-1", "5.13"), Ok(Table::X5V1));
+        assert_eq!(select(x5.0, x5.1, "natural", "x5-rt-2", "5.13"), Ok(Table::X5V1));
+        assert!(select(x5.0, x5.1, "natural", "x5-rt-1", "5.13").is_err());
+        assert!(select(x2.0, x2.1, "natural", "x5-rt-2", "5.13").is_err());
         assert_eq!(select(x2.0, x2.1, "natural", "x5-rt-1", "5.13"), Ok(Table::X2V1));
         // Never another camera's table, never for other profiles, revisions or engines.
-        assert!(select(x5.0, x5.1, "embedded", "x5-rt-1", "5.13").unwrap_err().contains("Natural"));
-        assert!(select(x5.0, x5.1, "natural", "x5-rt-2", "5.13").unwrap_err().contains("x5-rt-2"));
+        assert!(select(x5.0, x5.1, "embedded", "x5-rt-2", "5.13").unwrap_err().contains("Natural"));
+        assert!(select(x5.0, x5.1, "natural", "x5-rt-3", "5.13").unwrap_err().contains("x5-rt-3"));
         assert!(select(x2.0, x2.1, "natural", "x5-rt-1", "5.12").unwrap_err().contains("5.12"));
         // Layouts that are not validated: another X5 mode, a model/size mix, an unknown camera.
-        assert!(select(x5.0, (5888, 2944), "natural", "x5-rt-1", "5.13").unwrap_err().contains("not been measured"));
+        assert!(select(x5.0, (5888, 2944), "natural", "x5-rt-2", "5.13").unwrap_err().contains("not been measured"));
         assert!(select(x2.0, x5.1, "natural", "x5-rt-1", "5.13").is_err());
         assert!(select("Other", x5.1, "natural", "x5-rt-1", "5.13").is_err());
     }

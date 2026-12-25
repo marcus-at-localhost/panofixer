@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Changed
+
+- **Cleaner, sharper X5 RAW photos:** The Natural profile now reduces noise and sharpens X5 DNGs. Colors and tone stay the
+  same. Developing takes about 10 to 20 seconds longer. Open a DNG again to use it; saved files do not change.
+
 ## [0.10.0] - 2026-12-25
 
 ### Added

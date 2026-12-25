@@ -93,6 +93,17 @@ pub const PROFILES: &[Profile] = &[
     },
 ];
 
+/// Natural for the X5: the same color and tone plus noise reduction and sharpening, preferred
+/// over the version without them in a comparison without labels (18 of 19 details).
+const NATURAL_X5: Profile = Profile {
+    id: "natural",
+    name: "Natural",
+    revision: "x5-rt-2",
+    help: "The tested default: camera white balance, gentle contrast and color.",
+    eligibility: Eligibility::All,
+    pp3: include_str!("../assets/raw/x5-natural-detail.pp3"),
+};
+
 pub fn default_profile() -> &'static Profile {
     &PROFILES[0]
 }
@@ -103,6 +114,17 @@ pub fn profile(id: &str) -> Option<&'static Profile> {
 }
 
 impl Profile {
+    /// The settings this profile develops with for a camera layout. Only Natural differs: X5 DNGs
+    /// are also cleaned and sharpened; the ONE X2 keeps the settings it was tested with.
+    pub fn for_layout(&'static self, layout: &Layout) -> &'static Profile {
+        let x5 = layout.format == Format::Dng && layout.caps.extended_profiles;
+        if x5 && self.id == "natural" {
+            &NATURAL_X5
+        } else {
+            self
+        }
+    }
+
     /// Whether this profile can be used for a DNG; `Err` holds the reason shown to the user.
     pub fn eligible(&self, layout: &Layout, embedded: &Result<(), String>) -> Result<(), String> {
         let x5 = layout.format == Format::Dng && layout.caps.extended_profiles;
@@ -433,7 +455,7 @@ fn canceled(c: &AtomicBool) -> Result<(), String> {
 }
 
 /// Develop on the calling thread (see `spawn`).
-pub fn run(path: &Path, engine: &Engine, profile: &Profile, opts: Options, cancel: &AtomicBool, send: &(dyn Fn(Msg) + Sync)) -> Result<Developed, String> {
+pub fn run(path: &Path, engine: &Engine, profile: &'static Profile, opts: Options, cancel: &AtomicBool, send: &(dyn Fn(Msg) + Sync)) -> Result<Developed, String> {
     // 1. Read and check.
     send(Msg::Stage("Reading the DNG…".into(), None));
     let t = Instant::now();
@@ -443,6 +465,7 @@ pub fn run(path: &Path, engine: &Engine, profile: &Profile, opts: Options, cance
     let dng = Dng::parse(&bytes)?;
     let layout = dng.layout;
     profile.eligible(layout, &dng.embedded)?;
+    let profile = profile.for_layout(layout);
     let geo = Geometry::for_capture(layout, &bytes[bytes.len().saturating_sub(x5::TRAILER)..], opts.stitch)?;
     let want = opts.alignment.for_geometry(&geo);
     let mut info = Provenance {
@@ -960,10 +983,30 @@ mod tests {
     }
 
     #[test]
+    fn natural_cleans_and_sharpens_x5_photos_only() {
+        let natural = default_profile();
+        let x5 = natural.for_layout(&x5::X5);
+        assert_eq!((x5.id, x5.name, x5.revision), ("natural", "Natural", "x5-rt-2"));
+        for section in ["[Directional Pyramid Denoising]", "[PostDemosaicSharpening]", "[Sharpening]"] {
+            assert!(x5.pp3.contains(section), "{section}");
+            assert!(!natural.pp3.contains(section), "{section}");
+        }
+        // The same color and tone as before; only detail settings are added.
+        let lines = |s: &str| s.lines().map(|l| l.trim_end().to_string()).filter(|l| !l.is_empty()).collect::<Vec<_>>();
+        let (base, detail) = (lines(natural.pp3), lines(x5.pp3));
+        assert_eq!(&detail[..base.len()], &base[..]);
+        assert_eq!(natural.for_layout(&x5::ONE_X2), natural);
+        for p in PROFILES.iter().skip(1) {
+            assert_eq!(p.for_layout(&x5::X5), p, "{}", p.id);
+        }
+    }
+
+    #[test]
     fn balanced_follows_the_development() {
-        let mut info = Provenance { engine_version: "5.13".into(), profile_id: "natural", profile_revision: "x5-rt-1", layout: Some(&x5::X5), ..Default::default() };
+        let mut info = Provenance { engine_version: "5.13".into(), profile_id: "natural", profile_revision: "x5-rt-2", layout: Some(&x5::X5), ..Default::default() };
         assert_eq!(info.balanced_table(), Ok(balanced::Table::X5V1));
         info.layout = Some(&x5::ONE_X2);
+        info.profile_revision = "x5-rt-1";
         assert_eq!(info.balanced_table(), Ok(balanced::Table::X2V1));
         info.profile_id = "vivid";
         assert!(info.balanced_table().is_err());

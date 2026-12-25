@@ -1,6 +1,12 @@
 # Status
 
-_Last updated: 2026-12-25, after Reduce blue tint. Update this file after every completed task._
+_Last updated: 2026-12-25, after X5 noise reduction and sharpening. Update this file after every completed task._
+
+**X5 noise reduction and sharpening (unreleased):** Natural `x5-rt-2` for X5 DNGs (D29, [RAW.md](RAW.md)). Verification on
+2026-12-25 (Windows x64 GNU): 165 unit tests passed, 4 ignored; the self-test passed with a real X5 DNG (22 of 22 steps).
+Five X5 photos stitched before and after: color and tone match (mean difference at most 1 level on reduced panoramas), seam
+alignment behaves the same and both seams show no new artifacts at 100 %. Development went from about 14–16 s to 23–33 s.
+- Not tested: ISO above 230, a second X5 body, stronger settings. Balanced was not measured again on `x5-rt-2`.
 
 **Reduce blue tint (unreleased):** X5 DNGs open with less blue on pale surfaces (D28, [GRADING.md](GRADING.md)).
 Verification on 2026-12-25 (Windows x64 GNU): 164 unit tests passed, 4 ignored; the self-test passed with a real X5 DNG
