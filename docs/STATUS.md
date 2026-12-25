@@ -140,7 +140,7 @@ comparisons found it could smear detail or introduce artifacts on busy backgroun
 - [ ] After the concurrent build finishes, review the final Retouch diff or new commits on `main`.
   The pending changes at the pause added a 30 MB AI option, per-model download handling, same-mask
   results, and detail handling for the smaller model in `src/aimodel.rs`, `src/app.rs`,
-  `src/app/retouch_ui.rs`, and `src/retouch.rs`. Leave the sky-color worktree alone.
+  `src/app/retouch_ui.rs`, and `src/retouch.rs`.
 - [ ] Check the normal workflow. Paint a multi-part selection, erase overshoot, and click Remove.
   Compare Texture and each AI method offered by the app on that same mask and source. Verify
   Before, Undo, and save. Check that selecting an AI method with no model installed leaves the
