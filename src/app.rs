@@ -1420,7 +1420,7 @@ impl App {
                             Some(m) => self.saved_seams.insert(path.clone(), m),
                             None => self.saved_seams.remove(&path),
                         };
-                        self.note_own_save(&path);
+                        self.note_own_save(&path, same);
                         let after = self.after_save.take();
                         if self.is_raw_doc() && is_jpeg(&path) {
                             // The stitched panorama now exists as a file: continue with it. Only

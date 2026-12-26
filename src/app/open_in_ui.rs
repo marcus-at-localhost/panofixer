@@ -18,6 +18,30 @@ fn hand_key(p: &Path) -> PathBuf {
     p.canonicalize().unwrap_or_else(|_| p.to_path_buf())
 }
 
+type HandedPhotos = std::collections::HashMap<PathBuf, Handed>;
+
+/// Another app gets this photo, or got it before: then what was lost since stays known.
+fn remember(handed: &mut HandedPhotos, path: &Path, jpeg: &Jpeg, w: u32, h: u32) {
+    match handed.get_mut(&hand_key(path)) {
+        Some(known) => {
+            let removed = known.own_save.take().unwrap_or(false);
+            known.before.absorb(jpeg, w, h, removed);
+        }
+        None => {
+            handed.insert(hand_key(path), Handed { before: Before::of(jpeg, w, h), own_save: None });
+        }
+    }
+}
+
+/// Pano360 saved this file; `same_photo` if it was the open one. Another photo saved over it starts anew.
+fn note_save(handed: &mut HandedPhotos, path: &Path, same_photo: bool, removed: bool) {
+    if !same_photo {
+        handed.remove(&hand_key(path));
+    } else if let Some(h) = handed.get_mut(&hand_key(path)) {
+        h.own_save = Some(removed || h.own_save.unwrap_or(false));
+    }
+}
+
 /// A made-up program for the self-test and screenshots.
 pub(super) fn sample_app() -> OtherApp {
     OtherApp { name: "Photo editor".into(), path: r"C:\Apps\editor.exe".into() }
@@ -45,6 +69,12 @@ impl App {
                 self.toast(ctx, e, true);
                 return;
             }
+            if self.saves_as_new() {
+                // Changed outside and not reloaded yet: show what the other app gets.
+                self.hand_to = Some(app);
+                self.reload_outside(ctx);
+                return;
+            }
             self.hand_over(ctx, app);
         }
     }
@@ -61,8 +91,7 @@ impl App {
         };
         match started {
             Ok(()) => {
-                let before = Before::of(&doc.jpeg, doc.w, doc.h);
-                self.handed.insert(hand_key(&doc.path), Handed { before, own_save: None });
+                remember(&mut self.handed, &doc.path, &doc.jpeg, doc.w, doc.h);
                 self.settings.last_app = Some(app.path);
             }
             Err(e) => self.toast(ctx, e, true),
@@ -145,9 +174,9 @@ impl App {
         }
     }
 
-    fn open_handed(&mut self) -> Option<&mut Handed> {
-        let doc = self.doc.as_ref().filter(|d| d.raw.is_none() && !self.handed.is_empty())?;
-        self.handed.get_mut(&hand_key(&doc.path))
+    /// Whether the open photo is a file that another app got.
+    fn open_handed(&self) -> bool {
+        !self.handed.is_empty() && self.doc.as_ref().is_some_and(|d| d.raw.is_none() && self.handed.contains_key(&hand_key(&d.path)))
     }
 
     /// Changes that a reload would discard. Painted marks are not an edit yet, but they are work.
@@ -158,20 +187,17 @@ impl App {
     /// Saving needs a new file: nothing is saved yet, or another app changed the file since it was opened.
     pub(super) fn saves_as_new(&self) -> bool {
         let Some(doc) = &self.doc else { return false };
-        doc.raw.is_some() || (self.handed.contains_key(&hand_key(&doc.path)) && differs_on_disk(&doc.path, &doc.jpeg))
+        doc.raw.is_some() || (self.open_handed() && differs_on_disk(&doc.path, &doc.jpeg))
     }
 
     /// Pano360 saved this file itself. Called while the edits are still known.
-    pub(super) fn note_own_save(&mut self, path: &Path) {
-        let removed = self.meta == MetaChange::Remove;
-        if let Some(h) = self.handed.get_mut(&hand_key(path)) {
-            h.own_save = Some(removed || h.own_save.unwrap_or(false));
-        }
+    pub(super) fn note_own_save(&mut self, path: &Path, same_photo: bool) {
+        note_save(&mut self.handed, path, same_photo, self.meta == MetaChange::Remove);
     }
 
     /// Watch the open photo if another app has it, and take over what that app saved.
     pub(super) fn poll_outside(&mut self, ctx: &egui::Context) {
-        let path = self.open_handed().is_some().then(|| self.doc.as_ref().map(|d| d.path.clone())).flatten();
+        let path = self.open_handed().then(|| self.doc.as_ref().map(|d| d.path.clone())).flatten();
         if self.watch.as_ref().map(|w| &w.path) != path.as_ref() {
             let c = ctx.clone();
             self.watch = path.map(|p| Watch::start(p, move || c.request_repaint()));
@@ -190,11 +216,7 @@ impl App {
             return;
         }
         // What the file had until now, such as tags added here since the handover, can be lost too.
-        let (jpeg, w, h) = (doc.jpeg.clone(), doc.w, doc.h);
-        if let Some(handed) = self.open_handed() {
-            let removed = handed.own_save.take().unwrap_or(false);
-            handed.before.absorb(&jpeg, w, h, removed);
-        }
+        remember(&mut self.handed, &doc.path, &doc.jpeg, doc.w, doc.h);
         match action {
             Outside::Ask => self.reload_ask = true,
             _ => self.reload_outside(ctx),
@@ -203,6 +225,9 @@ impl App {
 
     pub(super) fn reload_outside(&mut self, ctx: &egui::Context) {
         if let Some(path) = self.doc.as_ref().map(|d| d.path.clone()) {
+            if let Some(doc) = self.doc.as_ref().filter(|_| self.open_handed()) {
+                remember(&mut self.handed, &doc.path, &doc.jpeg, doc.w, doc.h);
+            }
             self.reloading = true;
             self.start_load(ctx, path);
         }
@@ -403,9 +428,9 @@ impl App {
 
     /// The person wants it that way: the file as it is now counts from here on.
     fn dismiss_lost(&mut self) {
-        let now = self.doc.as_ref().map(|d| Before::of(&d.jpeg, d.w, d.h));
-        if let (Some(now), Some(handed)) = (now, self.open_handed()) {
-            handed.before = now;
+        if let Some(doc) = &self.doc {
+            self.handed.remove(&hand_key(&doc.path));
+            remember(&mut self.handed, &doc.path, &doc.jpeg, doc.w, doc.h);
         }
         self.lost.clear();
     }
@@ -486,6 +511,41 @@ mod tests {
         assert!(matches!(outside(true, false, false), Outside::Reload));
         assert!(matches!(outside(true, true, false), Outside::Ask));
         assert!(matches!(outside(true, false, true), Outside::Ask)); // painted marks
+    }
+
+    /// The original with 360° tags, and the file another app made of it.
+    fn round_trip(name: &str) -> (PathBuf, Jpeg, Jpeg) {
+        let p = photo(name, 40);
+        let mut old = open(&p);
+        old.set_xmp(gpano::write(None, Some(&GPano::suggest(64, 32))).as_deref()).unwrap();
+        picture(&p, 200);
+        let now = open(&p);
+        (p, old, now)
+    }
+
+    #[test]
+    fn a_second_handover_remembers_what_the_first_one_lost() {
+        let (p, old, now) = round_trip("twice");
+        let mut handed = std::collections::HashMap::new();
+        remember(&mut handed, &p, &old, 64, 32);
+        remember(&mut handed, &p, &now, 64, 32);
+        let before = &handed[&hand_key(&p)].before;
+        assert_eq!(before.losses(&now, 64, 32), [Loss { kind: Kind::Tags360, fixable: true }]);
+        std::fs::remove_dir_all(p.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn a_new_photo_in_an_old_file_has_lost_nothing() {
+        let (p, old, now) = round_trip("replaced");
+        let mut handed = std::collections::HashMap::new();
+        remember(&mut handed, &p, &old, 64, 32);
+        note_save(&mut handed, &p, true, false);
+        assert_eq!(handed[&hand_key(&p)].own_save, Some(false));
+        // Another photo saved over it, such as the next DNG.
+        note_save(&mut handed, &p, false, false);
+        remember(&mut handed, &p, &now, 64, 32);
+        assert!(handed[&hand_key(&p)].before.losses(&now, 64, 32).is_empty());
+        std::fs::remove_dir_all(p.parent().unwrap()).unwrap();
     }
 
     #[test]
