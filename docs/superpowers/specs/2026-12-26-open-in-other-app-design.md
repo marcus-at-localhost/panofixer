@@ -1,6 +1,7 @@
 # Open in another app and come back – design
 
-Status: waiting for approval. Nothing is built yet.
+Status: approved on 2026-12-26. Nothing is built yet.
+Plan: [Open in another app](../plans/2026-12-26-open-in-other-app.md)
 
 Items marked **(call)** are proposals by the author of this document. The person has not decided them
 separately and can change them.
@@ -131,6 +132,7 @@ reloaded file. Only something that existed and is now gone counts as lost; chang
   and the button `Restore`. The strip icon gets its red dot and the toast says
   `Reloaded, metadata missing`. With nothing lost, nothing is shown.
 - `Restore` is a click, not automatic **(call)**: removing a location can be intended.
+- `Dismiss` accepts the loss, so that the red dot goes away **(call, added while planning)**.
 - It writes to the file at once. The image data stays byte for byte, and the backup rule applies. It is
   blocked while Pano360 has unsaved changes: `Save or discard your changes first`.
 - When one EXIF value is lost, the whole original EXIF block goes back, with orientation 1. EXIF values
