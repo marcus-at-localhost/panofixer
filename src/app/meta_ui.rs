@@ -32,6 +32,7 @@ impl App {
                 self.meta = MetaChange::Keep;
             }
         });
+        self.lost_section(ui);
         w::section(ui, Some("Starting view"), |ui| self.starting_view(ui));
         if let Some(mut g) = self.working_gpano() {
             let before = g.clone();

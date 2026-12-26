@@ -66,6 +66,8 @@ pub(super) struct Marks {
     pub retouch: bool,
     /// Painted, but not removed yet.
     pub pending_marks: bool,
+    /// Another app dropped metadata.
+    pub lost: bool,
 }
 
 pub(super) fn dot(panel: PanelId, m: &Marks) -> Dot {
@@ -74,6 +76,7 @@ pub(super) fn dot(panel: PanelId, m: &Marks) -> Dot {
         PanelId::Color => m.color,
         PanelId::Level => m.level,
         PanelId::Retouch => m.retouch || m.pending_marks,
+        PanelId::Metadata if m.lost => return Dot::Missing,
         PanelId::Metadata if !m.meta_edited && m.meta != Status::Ok => return Dot::Missing,
         PanelId::Metadata => m.meta_edited,
         PanelId::View | PanelId::StreetView | PanelId::Info => false,
@@ -112,6 +115,7 @@ impl App {
             level: self.has_geometry_edit(),
             retouch: !self.retouch.is_empty(),
             pending_marks: !self.rt.strokes.is_empty(),
+            lost: !self.lost.is_empty(),
         });
         let stitched = self.doc.as_ref().and_then(|d| d.raw.as_ref()).is_some_and(|r| r.info.layout.is_some());
         let mut clicked = None;
@@ -385,9 +389,10 @@ impl App {
         });
     }
 
-    /// Save button and Ctrl+S: into the open file, or as a new file for RAW and INSP photos.
+    /// Save button and Ctrl+S: into the open file, or as a new file for RAW and INSP photos and for a
+    /// photo that another app changed in the meantime.
     pub(super) fn save_now(&mut self, ctx: &egui::Context) {
-        if self.is_raw_doc() {
+        if self.saves_as_new() {
             self.save_as(ctx);
         } else if let Some(p) = self.doc.as_ref().map(|d| d.path.clone()) {
             self.start_save(ctx, p);
@@ -493,13 +498,15 @@ mod tests {
 
     #[test]
     fn dots_show_missing_and_changed() {
-        let m = Marks { meta: Status::Missing, meta_edited: false, stitching: false, color: true, level: false, retouch: false, pending_marks: true };
+        let m = Marks { meta: Status::Missing, meta_edited: false, stitching: false, color: true, level: false, retouch: false, pending_marks: true, lost: false };
         assert_eq!(dot(PanelId::Metadata, &m), Dot::Missing);
         assert_eq!(dot(PanelId::Color, &m), Dot::Changed);
         assert_eq!(dot(PanelId::Level, &m), Dot::None);
         assert_eq!(dot(PanelId::Stitching, &m), Dot::None);
         assert_eq!(dot(PanelId::Retouch, &m), Dot::Changed); // pending marks count
         assert_eq!(dot(PanelId::Metadata, &Marks { meta_edited: true, ..m }), Dot::Changed);
+        let lost = Marks { meta: Status::Ok, meta_edited: true, lost: true, stitching: false, color: false, level: false, retouch: false, pending_marks: false };
+        assert_eq!(dot(PanelId::Metadata, &lost), Dot::Missing);
     }
 
     #[test]

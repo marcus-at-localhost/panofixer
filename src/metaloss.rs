@@ -94,6 +94,10 @@ impl Before {
         self.icc |= old.icc;
     }
 
+    pub fn same_size(&self, w: u32, h: u32) -> bool {
+        self.size == (w, h)
+    }
+
     fn missing(&self, now: &Jpeg) -> Vec<Kind> {
         let xmp = now.xmp();
         let info = exif::read(now, xmp.as_deref());
@@ -124,7 +128,7 @@ impl Before {
     /// `now` with the lost metadata put back. The image data and the color profile stay as they are.
     pub fn restore(&self, now: &Jpeg, w: u32, h: u32) -> Result<Jpeg, String> {
         let lost = self.missing(now);
-        let same_size = self.size == (w, h);
+        let same_size = self.same_size(w, h);
         let mut out = now.clone();
         // Without a packet the old one comes back whole; tags for another size stay out of it.
         let mut xmp = now.xmp().or_else(|| match &self.xmp {

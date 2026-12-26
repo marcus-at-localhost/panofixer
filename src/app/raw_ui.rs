@@ -809,6 +809,7 @@ impl App {
         self.doc_id += 1;
         self.prev = None;
         self.rt.versions.clear();
+        self.lost.clear();
         self.profile_compare = None;
         self.profile_pick = None;
         self.balanced_last = balanced::DEFAULT_AMOUNT;

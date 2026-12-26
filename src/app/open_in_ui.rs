@@ -139,6 +139,195 @@ impl App {
             _ => {}
         }
     }
+
+    fn open_handed(&mut self) -> Option<&mut Handed> {
+        let doc = self.doc.as_ref().filter(|d| d.raw.is_none() && !self.handed.is_empty())?;
+        self.handed.get_mut(&hand_key(&doc.path))
+    }
+
+    /// Changes that a reload would discard. Painted marks are not an edit yet, but they are work.
+    fn unsaved_work(&self) -> bool {
+        self.dirty() || !self.rt.strokes.is_empty()
+    }
+
+    /// Saving needs a new file: nothing is saved yet, or another app changed the file since it was opened.
+    pub(super) fn saves_as_new(&self) -> bool {
+        let Some(doc) = &self.doc else { return false };
+        doc.raw.is_some() || (self.handed.contains_key(&hand_key(&doc.path)) && differs_on_disk(&doc.path, &doc.jpeg))
+    }
+
+    /// Pano360 saved this file itself. Called while the edits are still known.
+    pub(super) fn note_own_save(&mut self, path: &Path) {
+        let removed = self.meta == MetaChange::Remove;
+        if let Some(h) = self.handed.get_mut(&hand_key(path)) {
+            h.own_save = Some(removed || h.own_save.unwrap_or(false));
+        }
+    }
+
+    /// Watch the open photo if another app has it, and take over what that app saved.
+    pub(super) fn poll_outside(&mut self, ctx: &egui::Context) {
+        let path = self.open_handed().is_some().then(|| self.doc.as_ref().map(|d| d.path.clone())).flatten();
+        if self.watch.as_ref().map(|w| &w.path) != path.as_ref() {
+            let c = ctx.clone();
+            self.watch = path.map(|p| Watch::start(p, move || c.request_repaint()));
+            self.outside_seen = false;
+        }
+        self.outside_seen |= self.watch.as_ref().is_some_and(|w| w.seen());
+        let asking = self.confirm.is_some() || self.hand_ask.is_some() || self.reload_ask;
+        if !self.outside_seen || self.busy() || self.switch.is_some() || asking {
+            return;
+        }
+        self.outside_seen = false;
+        let (dirty, marks) = (self.dirty(), !self.rt.strokes.is_empty());
+        let Some(doc) = &self.doc else { return };
+        let action = outside(differs_on_disk(&doc.path, &doc.jpeg), dirty, marks);
+        if let Outside::Ignore = action {
+            return;
+        }
+        // What the file had until now, such as tags added here since the handover, can be lost too.
+        let (jpeg, w, h) = (doc.jpeg.clone(), doc.w, doc.h);
+        if let Some(handed) = self.open_handed() {
+            let removed = handed.own_save.take().unwrap_or(false);
+            handed.before.absorb(&jpeg, w, h, removed);
+        }
+        match action {
+            Outside::Ask => self.reload_ask = true,
+            _ => self.reload_outside(ctx),
+        }
+    }
+
+    pub(super) fn reload_outside(&mut self, ctx: &egui::Context) {
+        if let Some(path) = self.doc.as_ref().map(|d| d.path.clone()) {
+            self.reloading = true;
+            self.start_load(ctx, path);
+        }
+    }
+
+    /// A JPEG has just been opened: list what another app dropped from it.
+    pub(super) fn check_handed(&mut self, ctx: &egui::Context) {
+        let reloading = std::mem::take(&mut self.reloading);
+        let Some(doc) = &self.doc else { return };
+        let Some(handed) = self.handed.get_mut(&hand_key(&doc.path)) else { return };
+        if let Some(removed) = handed.own_save.take() {
+            handed.before.absorb(&doc.jpeg, doc.w, doc.h, removed);
+        }
+        self.lost = handed.before.losses(&doc.jpeg, doc.w, doc.h);
+        if !handed.before.same_size(doc.w, doc.h) {
+            self.saved_seams.remove(&doc.path);
+        }
+        if reloading {
+            let text = if self.lost.is_empty() { format!("Reloaded {}", doc.name()) } else { "Reloaded, metadata missing".into() };
+            self.toast(ctx, text, false);
+        }
+    }
+
+    pub(super) fn reload_dialog(&mut self, ctx: &egui::Context) {
+        if !self.reload_ask {
+            return;
+        }
+        let name = self.doc.as_ref().map(|d| d.name()).unwrap_or_default();
+        let mut choice = None;
+        let esc = w::dialog(ctx, "reload", "Reload photo?", 380.0, |ui| {
+            w::text(ui, &format!("{name} was changed in another app. Reloading discards your changes here."));
+            choice = three_buttons(ui, ["Reload", "Save as copy…", "Cancel"]);
+        });
+        if esc || choice.is_some() {
+            self.reload_ask = false;
+        }
+        match choice.filter(|_| !esc) {
+            Some(0) => self.reload_outside(ctx),
+            Some(1) => {
+                self.after_save = self.doc.as_ref().map(|d| Action::Open(d.path.clone()));
+                self.save_as(ctx);
+            }
+            _ => {}
+        }
+    }
+
+    /// In the 360° metadata panel: what the other app dropped, and the way back.
+    pub(super) fn lost_section(&mut self, ui: &mut Ui) {
+        if self.lost.is_empty() {
+            return;
+        }
+        let ctx = ui.ctx().clone();
+        let fixable = self.lost.iter().any(|l| l.fixable);
+        let blocked = self.unsaved_work().then_some("Save or discard your changes first");
+        let blocked = blocked.or((!self.can_write()).then_some("Wait until the current job ends"));
+        let (mut restore, mut dismiss) = (false, false);
+        w::section(ui, Some("Lost in the other app"), |ui| {
+            for l in &self.lost {
+                w::status(ui, w::State::Bad, l.kind.label(), (!l.fixable).then_some("Cannot be restored"));
+            }
+            ui.horizontal(|ui| {
+                restore = fixable && w::button(ui, w::Kind::Secondary, "Restore", 0.0, "The picture stays the same", blocked).clicked();
+                dismiss = w::button(ui, w::Kind::Quiet, "Dismiss", 0.0, "Keep the file as it is", None).clicked();
+            });
+        });
+        if restore {
+            self.restore_lost(&ctx);
+        } else if dismiss {
+            self.dismiss_lost();
+        }
+    }
+
+    pub(super) fn restore_lost(&mut self, ctx: &egui::Context) {
+        let Some(doc) = &self.doc else { return };
+        if differs_on_disk(&doc.path, &doc.jpeg) {
+            // Saved again a moment ago: look at the new file first.
+            self.reload_outside(ctx);
+            return;
+        }
+        let Some(handed) = self.handed.get(&hand_key(&doc.path)) else { return };
+        let path = doc.path.clone();
+        match restore_file(&path, &handed.before, doc.w, doc.h, self.settings.keep_backup) {
+            Ok(()) => {
+                self.toast(ctx, "Metadata restored", false);
+                self.start_load(ctx, path);
+            }
+            Err(e) => self.toast(ctx, e, true),
+        }
+    }
+
+    /// The person wants it that way: the file as it is now counts from here on.
+    fn dismiss_lost(&mut self) {
+        let now = self.doc.as_ref().map(|d| Before::of(&d.jpeg, d.w, d.h));
+        if let (Some(now), Some(handed)) = (now, self.open_handed()) {
+            handed.before = now;
+        }
+        self.lost.clear();
+    }
+}
+
+/// What to do about a photo that may have changed outside Pano360.
+#[derive(Debug)]
+enum Outside {
+    Ignore,
+    Reload,
+    Ask,
+}
+
+fn outside(differs: bool, dirty: bool, marks: bool) -> Outside {
+    match () {
+        _ if !differs => Outside::Ignore,
+        _ if dirty || marks => Outside::Ask,
+        _ => Outside::Reload,
+    }
+}
+
+/// Whether the file no longer is what is open. Pano360's own writes also change the open photo, so they
+/// never differ. A file that is gone or unreadable has nothing to reload or protect.
+fn differs_on_disk(path: &Path, open: &Jpeg) -> bool {
+    std::fs::read(path).ok().and_then(|b| Jpeg::parse(&b).ok()).is_some_and(|j| j != *open)
+}
+
+/// Puts lost metadata back into the file without touching its picture.
+fn restore_file(path: &Path, before: &Before, w: u32, h: u32, backup: bool) -> Result<(), String> {
+    let bytes = std::fs::read(path).map_err(|e| format!("Could not read the file: {e}"))?;
+    let fixed = before.restore(&Jpeg::parse(&bytes)?, w, h)?;
+    if backup {
+        backup_once(path)?;
+    }
+    write_atomic(path, &fixed.to_bytes())
 }
 
 /// The main button first; returns the clicked one.
@@ -153,4 +342,69 @@ fn three_buttons(ui: &mut Ui, texts: [&str; 3]) -> Option<usize> {
         }
     });
     clicked
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A 64 × 32 JPEG in its own folder.
+    fn photo(name: &str, shade: u8) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("pano360-return-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("photo.jpg");
+        picture(&p, shade);
+        p
+    }
+
+    fn picture(p: &Path, shade: u8) {
+        let img = image::RgbImage::from_fn(64, 32, |x, y| image::Rgb([x as u8 * 4, y as u8 * 8, shade]));
+        img.save_with_format(p, image::ImageFormat::Jpeg).unwrap();
+    }
+
+    fn open(p: &Path) -> Jpeg {
+        Jpeg::parse(&std::fs::read(p).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn an_outside_change_never_discards_work() {
+        assert!(matches!(outside(false, true, true), Outside::Ignore));
+        assert!(matches!(outside(true, false, false), Outside::Reload));
+        assert!(matches!(outside(true, true, false), Outside::Ask));
+        assert!(matches!(outside(true, false, true), Outside::Ask)); // painted marks
+    }
+
+    #[test]
+    fn own_writes_do_not_look_like_outside_changes() {
+        let p = photo("own", 40);
+        let mut j = open(&p);
+        assert!(!differs_on_disk(&p, &j));
+        // The Street View marker is written by a worker; the open photo gets the same change.
+        let m = svmark::Marker { photo_id: "id".into(), share_link: "link".into(), published_at: "2026".into() };
+        svmark::write_file(&p, &m, false).unwrap();
+        j.set_xmp(Some(&svmark::write(j.xmp().as_deref(), &m))).unwrap();
+        assert!(!differs_on_disk(&p, &j));
+        picture(&p, 200);
+        assert!(differs_on_disk(&p, &j));
+        std::fs::remove_dir_all(p.parent().unwrap()).unwrap();
+        assert!(!differs_on_disk(&p, &j));
+    }
+
+    #[test]
+    fn restoring_a_file_keeps_its_picture_and_first_backup() {
+        let p = photo("restore", 40);
+        let mut old = open(&p);
+        old.set_exif(exif::build_exif(51.0, 13.7, 120.0, 90.0, "2026-12-01T10:20:30"));
+        old.set_xmp(gpano::write(None, Some(&GPano::suggest(64, 32))).as_deref()).unwrap();
+        let before = Before::of(&old, 64, 32);
+        picture(&p, 200);
+        let outside = std::fs::read(&p).unwrap();
+        assert_eq!(before.losses(&open(&p), 64, 32).len(), 3);
+        restore_file(&p, &before, 64, 32, true).unwrap();
+        assert!(before.losses(&open(&p), 64, 32).is_empty());
+        assert_eq!(open(&p).rest, Jpeg::parse(&outside).unwrap().rest);
+        assert_eq!(std::fs::read(p.with_extension("jpg.bak")).unwrap(), outside);
+        std::fs::remove_dir_all(p.parent().unwrap()).unwrap();
+    }
 }

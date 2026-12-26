@@ -7,7 +7,8 @@ use crate::streetview::{self as sv, Account, Published};
 use crate::exif::{self, PhotoInfo};
 use crate::grade::{self, Grade};
 use crate::{balanced, bluetint, lut, rawengine, rawjob, retouch, svmark, x5};
-use crate::otherapps::{self, OtherApp};
+use crate::metaloss::Loss;
+use crate::otherapps::{self, OtherApp, Watch};
 use crate::theme::{self, ACCENT, CANVAS, DIM, LINE, TEXT};
 use eframe::egui::{
     self, Align, Align2, Color32, ColorImage, CornerRadius, Key, Layout, Margin, Pos2, Rect, Sense,
@@ -491,6 +492,16 @@ pub struct App {
     hand_ask: Option<OtherApp>,
     /// Automated runs: the program and the photo that would have been started.
     launched: Option<(PathBuf, PathBuf)>,
+    /// Watches the open photo while another app has it.
+    watch: Option<Watch>,
+    /// The watch reported a change that is not dealt with yet.
+    outside_seen: bool,
+    /// The photo is loading because another app changed it.
+    reloading: bool,
+    /// "Reload photo?" is open.
+    reload_ask: bool,
+    /// What another app dropped from the open photo.
+    lost: Vec<Loss>,
     allow_close: bool,
     load_error: Option<String>,
     last_title: String,
@@ -720,6 +731,11 @@ impl App {
             hand_to: None,
             hand_ask: None,
             launched: None,
+            watch: None,
+            outside_seen: false,
+            reloading: false,
+            reload_ask: false,
+            lost: Vec::new(),
             allow_close: false,
             load_error: None,
             last_title: String::new(),
@@ -1257,7 +1273,7 @@ impl App {
     }
 
     /// The windows that can be open: name and whether it is.
-    fn windows(&self) -> [(&'static str, bool); 7] {
+    fn windows(&self) -> [(&'static str, bool); 8] {
         [
             ("settings", self.settings_open),
             ("export", self.export.is_some()),
@@ -1266,6 +1282,7 @@ impl App {
             ("publish", self.sv.confirm),
             ("unsaved", self.confirm.is_some()),
             ("handover", self.hand_ask.is_some()),
+            ("reload", self.reload_ask),
         ]
     }
 
@@ -1281,6 +1298,7 @@ impl App {
             "connect" => self.sv_open_setup(),
             "publish" => self.sv.confirm = true,
             "unsaved" => self.confirm = Some(Action::OpenDialog),
+            "reload" => self.reload_ask = true,
             "handover" => self.hand_ask = Some(open_in_ui::sample_app()),
             _ => {}
         }
@@ -1376,12 +1394,14 @@ impl App {
                         self.toast = after_open(self.toast.take());
                         self.reset_edits();
                         self.clear_history();
+                        self.check_handed(ctx);
                         if let Some(app) = self.hand_to.take() {
                             self.hand_over(ctx, app);
                         }
                     }
                     Err(e) => {
                         self.hand_to = None;
+                        self.reloading = false;
                         self.load_error = Some(e.clone());
                         self.toast(ctx, e, true);
                     }
@@ -1400,6 +1420,7 @@ impl App {
                             Some(m) => self.saved_seams.insert(path.clone(), m),
                             None => self.saved_seams.remove(&path),
                         };
+                        self.note_own_save(&path);
                         let after = self.after_save.take();
                         if self.is_raw_doc() && is_jpeg(&path) {
                             // The stitched panorama now exists as a file: continue with it. Only
@@ -2998,6 +3019,7 @@ impl eframe::App for App {
         self.poll_switch(&ctx);
         self.poll_install(&ctx);
         self.sv_poll(&ctx);
+        self.poll_outside(&ctx);
         self.retouch_sync(&ctx);
         self.track_history(&ctx);
         self.handle_global_input(&ctx);
@@ -3024,6 +3046,7 @@ impl eframe::App for App {
         self.sv_confirm_dialog(&ctx);
         self.confirm_dialog(&ctx);
         self.hand_dialog(&ctx);
+        self.reload_dialog(&ctx);
         self.engine_dialog(&ctx);
         self.settings_dialog(&ctx);
         self.update_title(&ctx);
