@@ -26,7 +26,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-/// Bytes at the end of the file that hold the calibration and motion records.
+/// Bytes at the end of a DNG that hold the calibration and motion records.
 pub const TRAILER: usize = 160_000;
 
 // ---- Cameras, file formats and stored layouts -------------------------------------------------------
@@ -160,6 +160,9 @@ pub struct Layout {
     /// Stored minus canonical position of each lens, in stored pixels (storage only; no rotation
     /// or scale).
     lens_shift: [[f64; 2]; 2],
+    /// Pixels the camera cut from each side of a lens's sensor image before enlarging the rest to
+    /// the stored size (0 = the whole sensor image as it is).
+    lens_crop: f64,
     pub leveling: Leveling,
     /// Supported geometries; the first is the default, the rest are the fallback order.
     pub geometries: &'static [GeometryKind],
@@ -178,6 +181,7 @@ pub static ONE_X2: Layout = Layout {
     optics: &ONE_X2_OPTICS,
     record_canvas: (3040, 6080),
     lens_shift: [[0.0, 0.0], [0.0, 0.0]],
+    lens_crop: 0.0,
     leveling: Leveling::AsShot,
     geometries: &[GeometryKind::Factory, GeometryKind::Shared],
     caps: Caps { extended_profiles: false, tuned_preview: false, flow: true },
@@ -195,6 +199,7 @@ pub static X5: Layout = Layout {
     optics: &X5_OPTICS,
     record_canvas: (10752, 5376),
     lens_shift: [[0.0, 0.0], [0.0, 0.0]],
+    lens_crop: 0.0,
     leveling: Leveling::Gravity,
     geometries: &[GeometryKind::Factory, GeometryKind::Classic, GeometryKind::Shared],
     caps: Caps { extended_profiles: true, tuned_preview: true, flow: true },
@@ -215,12 +220,34 @@ pub static ONE_X2_INSP: Layout = Layout {
     optics: &ONE_X2_OPTICS,
     record_canvas: (6080, 3040),
     lens_shift: [[0.0, 0.0], [3040.0, -3040.0]],
+    lens_crop: 0.0,
     leveling: Leveling::AsShot,
     geometries: &[GeometryKind::Factory, GeometryKind::Shared],
     caps: Caps { extended_profiles: false, tuned_preview: false, flow: true },
 };
 
-pub static LAYOUTS: [&Layout; 3] = [&ONE_X2, &X5, &ONE_X2_INSP];
+/// X5 360° photo as the camera's dual-fisheye JPEG: the frame size and records of its DNG, but each
+/// lens image is the calibration's 5376-pixel square (the DNG's without a border of 288 pixels)
+/// enlarged to 5952. The shared model was fitted on the DNG's frame only and is not offered.
+pub static X5_INSP: Layout = Layout {
+    key: "x5-insp-72mp",
+    revision: 1,
+    format: Format::Insp,
+    camera: "Insta360 X5",
+    short: "X5",
+    sensor: (11904, 5952),
+    arrangement: Arrangement::SideBySide,
+    out_w: 11904,
+    optics: &X5_OPTICS,
+    record_canvas: (10752, 5376),
+    lens_shift: [[0.0, 0.0], [0.0, 0.0]],
+    lens_crop: 288.0,
+    leveling: Leveling::Gravity,
+    geometries: &[GeometryKind::Factory, GeometryKind::Classic],
+    caps: Caps { extended_profiles: false, tuned_preview: false, flow: true },
+};
+
+pub static LAYOUTS: [&Layout; 4] = [&ONE_X2, &X5, &ONE_X2_INSP, &X5_INSP];
 
 fn supported_list(format: Format) -> String {
     LAYOUTS.iter().filter(|l| l.format == format).map(|l| format!("{} {} × {}", l.camera, l.sensor.0, l.sensor.1)).collect::<Vec<_>>().join(" and ")
@@ -261,6 +288,10 @@ impl Layout {
             Arrangement::Stacked => self.sensor.0 as f64,
             Arrangement::SideBySide => self.sensor.0 as f64 / 2.0,
         }
+    }
+    /// Enlargement of the lens images after cropping (1 = as on the sensor).
+    fn lens_zoom(&self) -> f64 {
+        self.lens_side() / (self.lens_side() - 2.0 * self.lens_crop)
     }
     /// Binning for the quick preview: about 1500 pixels per lens.
     pub fn preview_bin(&self) -> usize {
@@ -643,7 +674,7 @@ pub fn is_insp(p: &std::path::Path) -> bool {
     p.extension().map(|e| e.eq_ignore_ascii_case("insp")).unwrap_or(false)
 }
 
-/// A validated ONE X2 360° photo in the camera's own JPEG container: the two fisheye images
+/// A validated ONE X2 or X5 360° photo in the camera's own JPEG container: the two fisheye images
 /// side by side and the lens calibration stored after the image data.
 pub struct Insp {
     pub layout: &'static Layout,
@@ -685,11 +716,15 @@ impl Insp {
         }
         // The image ends at its EOI marker (it cannot occur inside the coded data); the records follow.
         let eoi = j.rest.windows(2).position(|w| w == [0xFF, 0xD9]).ok_or("The JPEG data is truncated.")? + 2;
-        let records = &j.rest[eoi..];
-        let records = &records[records.len().saturating_sub(TRAILER)..];
-        Geometry::for_capture(layout, records, StitchChoice::Classic)?;
+        Geometry::for_capture(layout, &j.rest[eoi..], StitchChoice::Classic)?;
         let info = tiff.map(crate::exif::parse_tiff).unwrap_or_default();
         Ok(Insp { layout, make, model, info, icc, eoi: d.len() - j.rest.len() + eoi })
+    }
+
+    /// Everything after the image data. The X5 puts a preview of about 4.9 MB behind the calibration
+    /// and motion records, so a fixed window at the end of the file does not reach them.
+    pub fn records<'a>(&self, d: &'a [u8]) -> &'a [u8] {
+        &d[self.eoi..]
     }
 
     /// Decode the stored frame to RGB (the layout's sensor size).
@@ -906,8 +941,10 @@ pub enum Geometry {
 /// The `x5-72mp-1` geometry.
 #[derive(Clone, Debug)]
 pub struct Classic {
-    /// Optical centers in sensor pixels.
+    /// Optical centers in stored pixels.
     center: [[f32; 2]; 2],
+    /// Radius unit in stored pixels.
+    unit: f32,
     /// World direction → lens coordinates (z = optical axis), including the leveling.
     rot: [Mat3; 2],
     /// Inverse of the fisheye model θ = r·(k1 + r²·(k2 + r²·k3)) per lens.
@@ -922,7 +959,7 @@ const CLASSIC_SLOPE: f32 = 12.0;
 
 impl Classic {
     fn new(center: [[f32; 2]; 2], rot: [Mat3; 2], poly: [[f32; 3]; 2], leveled: bool) -> Classic {
-        Classic { center, rot, inv: [Inverse::new(poly[0]), Inverse::new(poly[1])], leveled }
+        Classic { center, unit: CLASSIC_R, rot, inv: [Inverse::new(poly[0]), Inverse::new(poly[1])], leveled }
     }
     fn from_trailer(layout: &Layout, trailer: &[u8], level: Option<[[f64; 3]; 3]>) -> Option<Classic> {
         // The extended record, fixed coefficients and offsets below belong to the X5 72 MP frame.
@@ -938,13 +975,21 @@ impl Classic {
         let center = [0, 1].map(|i| {
             [(c[i][0] * scale + CLASSIC_R as f64 * shift[i][0]) as f32, (c[i][1] * scale + CLASSIC_R as f64 * shift[i][1]) as f32]
         });
-        Some(Classic::new(center, [to32(&l), to32(&mul64(&back, &l))], [[2.11, -0.45, 0.29], [2.104, -0.42, 0.25]], level.is_some()))
+        let mut c = Classic::new(center, [to32(&l), to32(&mul64(&back, &l))], [[2.11, -0.45, 0.29], [2.104, -0.42, 0.25]], level.is_some());
+        // Sensor pixels → stored pixels.
+        let (crop, zoom) = (layout.lens_crop as f32, layout.lens_zoom() as f32);
+        for (i, p) in c.center.iter_mut().enumerate() {
+            let (x, y, ..) = layout.lens_rect(i);
+            *p = [(p[0] - x - crop) * zoom + x, (p[1] - y - crop) * zoom + y];
+        }
+        c.unit *= zoom;
+        Some(c)
     }
     #[inline]
     fn point(&self, lens: usize, ray: [f32; 3]) -> [f32; 2] {
         let a = crate::render::apply(&self.rot[lens], ray);
         let t = a[2].clamp(-1.0, 1.0).acos();
-        let k = CLASSIC_R * self.inv[lens].radius(t) / t.sin().max(1e-6);
+        let k = self.unit * self.inv[lens].radius(t) / t.sin().max(1e-6);
         [self.center[lens][0] + a[0] * k, self.center[lens][1] + a[1] * k]
     }
 }
@@ -972,7 +1017,7 @@ struct RecordForm {
     canvas: (u32, u32),
     /// Where the distortion terms go in `LensRecord::d`; they start at value 11.
     terms: &'static [usize],
-    /// The stored lens image shows this many pixels more than the calibration's on each side.
+    /// The sensor's lens image shows this many pixels more than the calibration's on each side.
     border: f64,
 }
 
@@ -1082,12 +1127,13 @@ impl FactoryLens {
             m = mul64(&m, &rz(180.0));
         }
         let (x, y, ..) = layout.lens_rect(lens);
-        let border = layout.optics.record.border;
+        // Calibration pixels → stored pixels.
+        let (border, zoom) = (layout.optics.record.border - layout.lens_crop, layout.lens_zoom());
         FactoryLens {
             rot: to32(&mul64(&mul64(&m, &base), &back)),
             xi: p.xi as f32,
-            focal: p.focal.map(|v| v as f32),
-            center: [(p.center[0] + border + x as f64) as f32, (p.center[1] + border + y as f64) as f32],
+            focal: p.focal.map(|v| (v * zoom) as f32),
+            center: [((p.center[0] + border) * zoom + x as f64) as f32, ((p.center[1] + border) * zoom + y as f64) as f32],
             d: p.d.map(|v| v as f32),
         }
     }
@@ -1218,7 +1264,8 @@ impl Shared {
 }
 
 impl Geometry {
-    /// Geometry of one capture from the last 160 kB of its file.
+    /// Geometry of one capture from the records in its file: the last 160 kB of a DNG, everything
+    /// after the image data of an INSP.
     ///
     /// The layout lists the geometries it supports, default first. `choice` moves the chosen one
     /// to the front when the layout supports it; when the file lacks the record a geometry needs,
@@ -1704,7 +1751,8 @@ mod tests {
         assert!(identify(Format::Dng, "Insta360 ONE X2", 6080, 3040).is_err());
         assert!(identify(Format::Insp, "Insta360 ONE X2", 3040, 6080).is_err());
         assert!(identify(Format::Insp, "Insta360 ONE X2", 3040, 3040).unwrap_err().contains("INSP"));
-        assert!(identify(Format::Insp, "Insta360 X5", 5888, 2944).is_err());
+        assert_eq!(identify(Format::Insp, "Insta360 X5", 11904, 5952).unwrap().key, "x5-insp-72mp");
+        assert!(identify(Format::Insp, "Insta360 X5", 5888, 2944).unwrap_err().contains("Insta360 X5 11904 × 5952"));
         for (m, w, h) in [("Insta360 ONE X2", 3040, 3040), ("Insta360 X5", 5888, 2944), ("Insta360 X4", 11904, 5952), ("", 3040, 6080), ("Insta360 X5", 5952, 11904)] {
             let e = identify(Format::Dng, m, w, h).unwrap_err();
             assert!(e.contains(&format!("{w} × {h}")), "{e}");
@@ -2249,6 +2297,47 @@ mod tests {
         assert!(!g.leveled());
     }
 
+    /// An X5 photo without real image data: `Insp::parse` does not decode.
+    fn fake_x5_insp(records: &[&str], after: usize) -> Vec<u8> {
+        let exif = crate::exif::build_exif_for("Arashi Vision", "Insta360 X5", "camera", &PhotoInfo::default());
+        let mut f = vec![0xFF, 0xD8, 0xFF, 0xE1];
+        f.extend_from_slice(&((exif.len() + 2) as u16).to_be_bytes());
+        f.extend_from_slice(&exif);
+        let (h, w) = (5952u16.to_be_bytes(), 11904u16.to_be_bytes());
+        f.extend_from_slice(&[0xFF, 0xC0, 0, 17, 8, h[0], h[1], w[0], w[1], 3, 1, 0x22, 0, 2, 0x11, 1, 3, 0x11, 1]);
+        f.extend_from_slice(&[0xFF, 0xDA, 0, 12, 3, 1, 0, 2, 0x11, 3, 0x11, 0, 63, 0, 1, 2, 3, 0xFF, 0xD9]);
+        f.extend_from_slice(&trailer(records));
+        f.extend(std::iter::repeat_n(0x55u8, after));
+        f
+    }
+
+    #[test]
+    fn x5_insp_calibration_is_found_before_the_large_preview() {
+        // The X5 writes a preview of about 4.9 MB after its calibration records.
+        let f = fake_x5_insp(&[X5_CAL, X5_EXT, X5_FULL], 4_915_240);
+        let insp = Insp::parse(&f).unwrap();
+        assert!(std::ptr::eq(insp.layout, &X5_INSP));
+        for (choice, id) in [(StitchChoice::Camera, "x5-factory-1"), (StitchChoice::Classic, "x5-72mp-1")] {
+            let photo = Geometry::for_capture(&X5_INSP, insp.records(&f), choice).unwrap();
+            let raw = Geometry::for_capture(&X5, &trailer(&[X5_CAL, X5_EXT, X5_FULL]), choice).unwrap();
+            assert_eq!((photo.id(), raw.id()), (id, id));
+            for ray in [[0.0, 0.0, 1.0], [0.6, 0.0, 0.8], [0.0, 1.0, 0.0], [0.0, -0.6, -0.8]] {
+                for lens in 0..2 {
+                    // The photo's lens image is the DNG's without 288 pixels on each side, enlarged.
+                    let x = lens as f32 * 5952.0;
+                    let to_photo = |v: f32| (v - 288.0) * 5952.0 / 5376.0;
+                    let want = raw.lens_point(&X5, lens, ray).map(|p| [to_photo(p[0] - x) + x, to_photo(p[1])]).filter(|&p| inside(&X5_INSP, lens, p));
+                    let got = photo.lens_point(&X5_INSP, lens, ray);
+                    assert_eq!(got.is_some(), want.is_some(), "{id} lens {lens} {ray:?}");
+                    if let (Some(g), Some(w)) = (got, want) {
+                        assert!((g[0] - w[0]).hypot(g[1] - w[1]) < 0.01, "{id} lens {lens} {ray:?}: {g:?} instead of {w:?}");
+                    }
+                }
+            }
+        }
+        assert!(Insp::parse(&fake_x5_insp(&[], 1000)).err().unwrap().contains("no lens calibration"));
+    }
+
     #[test]
     fn duplicate_compact_records_must_agree() {
         assert!(compact_record(&trailer(&[X2_INSP_CAL, X2_INSP_CAL]), &ONE_X2_INSP).is_some());
@@ -2363,6 +2452,7 @@ mod tests {
             optics,
             record_canvas: (6080, 3040),
             lens_shift: [[0.0, 0.0], [3040.0, -3040.0]],
+            lens_crop: 0.0,
             leveling: Leveling::AsShot,
             geometries: &[GeometryKind::Shared],
             caps: Caps { extended_profiles: false, tuned_preview: false, flow: false },

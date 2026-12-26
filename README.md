@@ -3,7 +3,7 @@
 Pano360 is a Windows desktop app for viewing and fixing 360° JPEG panoramas.
 If a photo opens as a stretched rectangle in a 360° viewer, its panorama tags may be missing.
 Pano360 can restore those tags and choose where the viewer looks first without recompressing the image.
-It also turns Insta360 ONE X2 and X5 RAW photos (DNG) into finished panoramas, opens ONE X2 360° photos (INSP)
+It also turns Insta360 ONE X2 and X5 RAW photos (DNG) into finished panoramas, opens their 360° photos (INSP)
 directly, grades colors, exports flat views
 and tiny planets, and publishes panoramas with a GPS position to Google Street View.
 
@@ -209,15 +209,16 @@ on each side, and stays uncovered. When no seam is in view, an arrow at the edge
 Turn, Tilt and Roll and works for DNG and INSP photos and for the JPEG saved from them until you close Pano360. Other
 JPEGs do not say where their seams are, so the icon is hidden for them. The lines are never saved or exported.
 
-## ONE X2 360° photos (INSP)
+## ONE X2 and X5 360° photos (INSP)
 
-Drop an original ONE X2 360° photo (`.insp`) into the window and Pano360 stitches it into an editable
-panorama (6080 × 3040) within a few seconds. No RAW engine or setup is needed and the photo is never
+Drop an original ONE X2 or X5 360° photo (`.insp`) into the window and Pano360 stitches it into an editable
+panorama (ONE X2 6080 × 3040, X5 11904 × 5952) within a few seconds. No RAW engine or setup is needed and the photo is never
 changed: **Save** writes a new file (suggested as `<name>-stitched.jpg`) with 360° tags and
 the photo's capture time, GPS and color profile. Looking around, lenses, flat exports, color grading,
-Recenter & level, the starting view and metadata repair work as with any panorama. The horizon is
-as shot; level it with Recenter & level. Square ONE X2 photos, X5 photos and other modes are refused
-with the reason. Details: [docs/INSP.md](docs/INSP.md).
+Recenter & level, the starting view and metadata repair work as with any panorama. X5 photos
+are leveled automatically; ONE X2 photos stay as shot, level them with Recenter & level. The colors are the
+camera's own: RAW profiles, Balanced and Reduce blue tint need the DNG. Square ONE X2 photos, X5 5888 × 2944
+photos and other modes are refused with the reason. Details: [docs/INSP.md](docs/INSP.md).
 
 ## Publish to Google Street View
 
@@ -255,7 +256,7 @@ Contribute → Photos.
 
 In File Explorer, right-click a JPEG, select **Open with → Choose another app**, and browse to
 `pano360.exe`. You can also drag several JPEGs onto the executable and use Page Up and Page Down
-to move through the selection. ONE X2 360° photos (`.insp`), RAW files and JPEG panoramas can be
+to move through the selection. ONE X2 and X5 360° photos (`.insp`), RAW files and JPEG panoramas can be
 opened the same way.
 
 ## Edit in another app
@@ -352,9 +353,9 @@ show it too (GNU toolchain only; with MSVC the window icon still works).
 
 ## Limits
 
-- JPEG panoramas, ONE X2 360° photos (`.insp`, 6080 × 3040), plus Insta360 ONE X2 (3040 × 6080) and
-  X5 (11904 × 5952) DNG files when RawTherapee is set up. Other RAW cameras and modes, square ONE X2
-  photos and X5 photos are not supported. ONE X2 panoramas are not leveled automatically.
+- JPEG panoramas, 360° photos (`.insp`) of the ONE X2 (6080 × 3040) and X5 (11904 × 5952), plus Insta360 ONE X2
+  (3040 × 6080) and X5 (11904 × 5952) DNG files when RawTherapee is set up. Other cameras and modes, such as
+  square ONE X2 and X5 5888 × 2944 photos, are not supported. ONE X2 panoramas are not leveled automatically.
 - Balanced was measured for Natural with RawTherapee 5.13 on study photos of one X5 and one ONE X2. With another
   engine version or profile it is not offered. It can push some bright blues too far and clip a few saturated
   colors at 100 %; lower the amount if so. Soft, Vivid and Embedded are not offered for the ONE X2 yet.

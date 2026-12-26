@@ -746,27 +746,33 @@
   },
   {
    "source": "src/x5.rs Insp::parse, identify",
-   "name": "ONE X2 photo accepted",
+   "name": "360 photo (INSP) accepted",
    "group": "raw",
-   "value": "Insta360 ONE X2 6080 x 3040, EXIF orientation 1, 3 JPEG components, consistent compact calibration after the image data"
+   "value": "Insta360 ONE X2 6080 x 3040 or X5 11904 x 5952, EXIF orientation 1, 3 JPEG components, valid lens calibration after the image data"
+  },
+  {
+   "source": "src/x5.rs Layout::lens_crop, X5_INSP",
+   "name": "X5 photo lens crop",
+   "group": "raw",
+   "value": "288 px from each side of a lens image, the rest enlarged from 5376 to 5952 px"
   },
   {
    "source": "src/rawjob.rs run_insp, OUTPUT_QUALITY",
-   "name": "ONE X2 photo output",
+   "name": "360 photo (INSP) output",
    "group": "raw",
-   "value": "6080 x 3040, JPEG quality 95, 4:4:4, GPano full sphere, EXIF of the photo, orientation 1"
+   "value": "ONE X2 6080 x 3040, X5 11904 x 5952, JPEG quality 95, 4:4:4, GPano full sphere, EXIF of the photo, orientation 1"
   },
   {
    "source": "src/app.rs App::save_as, App::start_save",
-   "name": "ONE X2 photo save name",
+   "name": "360 photo (INSP) save name",
    "group": "saving",
    "value": "<name>-stitched.jpg next to the photo; the photo is never written"
   },
   {
-   "source": "src/x5.rs ONE_X2_INSP leveling",
-   "name": "ONE X2 photo horizon",
+   "source": "src/x5.rs ONE_X2_INSP, X5_INSP leveling",
+   "name": "360 photo (INSP) horizon",
    "group": "raw",
-   "value": "as shot (no leveling data read)"
+   "value": "X5 from gravity records; ONE X2 as shot (no leveling data read)"
   },
   {
    "name": "retouch brush radius default",

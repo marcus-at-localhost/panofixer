@@ -104,9 +104,10 @@ Full description: docs/GRADING.md.
 | Seam alignment safeguard | at each interval midpoint, including after changes: the two lenses' correlation must rise by 0.05 and stay at 0.05 or more (1 = identical), and the blended edge energy may drop by at most 10 %; remove failed knots, halve neighbors on the first pass, and require lower overall sampled disagreement | `seam::NEED_GAIN`, `seam::NEED_MIN`, `seam::guard` |
 | Seam alignment band | both lenses moved half each within 6° of the seam, fading over 4.3°; blend weights unchanged | `seam::BAND_DEG`, `seam::TAPER_DEG`, `seam::Field::adjust` |
 | Seam alignment fallback | fewer than 8 accepted probes, nothing reliable left after the safeguard, or a layout without the capability: base geometry, reason in File info | `seam::estimate` |
-| ONE X2 photos (INSP) | model `Insta360 ONE X2`, stored 6080 × 3040, orientation 1, 3 JPEG components, consistent compact calibration after the image data; other modes refused with model and size | `x5::Insp::parse`, `x5::identify` |
-| Photo output | stitched like a developed panorama: 6080 × 3040, JPEG quality 95, 4:4:4, GPano full sphere, EXIF of the photo, orientation 1, color profile kept; suggested name `<name>-stitched.jpg`; the photo is never written | `rawjob::run_insp`, `App::save_as` |
-| Leveling | X5: gravity records in the DNG trailer (median); ONE X2: none, as shot | `x5::Geometry::for_capture` |
+| 360° photos (INSP) | `Insta360 ONE X2` 6080 × 3040 or `Insta360 X5` 11904 × 5952, orientation 1, 3 JPEG components, valid lens calibration after the image data; other modes refused with model and size | `x5::Insp::parse`, `x5::identify` |
+| X5 photo lens images | sensor image without 288 px on each side, enlarged from 5376 to 5952 (× 1.107) | `Layout::lens_crop`, `Layout::lens_zoom` |
+| Photo output | stitched like a developed panorama: 6080 × 3040 or 11904 × 5952, JPEG quality 95, 4:4:4, GPano full sphere, EXIF of the photo, orientation 1, color profile kept; suggested name `<name>-stitched.jpg`; the photo is never written | `rawjob::run_insp`, `App::save_as` |
+| Leveling | X5: gravity records in the DNG or INSP (median); ONE X2: none, as shot | `x5::Geometry::for_capture` |
 | Time (test PC) | ONE X2: develop 3–4 s, stitch 0.6–0.7 s, encode 0.6–0.8 s; X5: develop 12–16 s, stitch 1.3–2.7 s, encode 1.3–2.4 s | measured, `--develop` |
 | Default file name | `<name>-<Profile>.jpg` (`-Natural-Balanced` with Balanced) next to the DNG | `App::save_as` |
 

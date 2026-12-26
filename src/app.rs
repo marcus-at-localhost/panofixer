@@ -534,7 +534,7 @@ fn is_jpeg(p: &Path) -> bool {
         .unwrap_or(false)
 }
 
-/// JPEG panoramas, Insta360 ONE X2 / X5 RAW files and ONE X2 360° photos (INSP).
+/// JPEG panoramas, Insta360 ONE X2 / X5 RAW files and 360° photos (INSP).
 fn is_supported(p: &Path) -> bool {
     is_jpeg(p) || rawjob::is_dng(p) || x5::is_insp(p)
 }
@@ -1059,7 +1059,7 @@ impl App {
                     .add_filter("Panoramas (JPEG, Insta360 RAW and 360° photos)", &["jpg", "jpeg", "JPG", "JPEG", "dng", "DNG", "insp", "INSP"])
                     .add_filter("JPEG images", &["jpg", "jpeg", "JPG", "JPEG"])
                     .add_filter("Insta360 ONE X2 / X5 RAW (DNG)", &["dng", "DNG"])
-                    .add_filter("Insta360 ONE X2 360° photo (INSP)", &["insp", "INSP"]);
+                    .add_filter("Insta360 ONE X2 / X5 360° photo (INSP)", &["insp", "INSP"]);
                 let dir = self
                     .doc
                     .as_ref()

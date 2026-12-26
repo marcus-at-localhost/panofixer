@@ -103,7 +103,7 @@ common path, so JPEG users never need the engine.
 
 **Decision:** DNG and INSP files are identified from TIFF model + sensor size + layout + calibration
 records, never from file names or aspect ratio. Only Insta360 ONE X2 (3040 × 6080, top/bottom) and
-X5 (11904 × 5952, side-by-side) DNGs and ONE X2 6080 × 3040 INSP photos are accepted; everything
+X5 (11904 × 5952, side-by-side) DNGs and their INSP photos (ONE X2 6080 × 3040, X5 11904 × 5952) are accepted; everything
 else is refused before any download with the detected model and size.
 **Why:** Guessing on unsupported modes produces broken panoramas. Failing early with a specific
 reason is cheaper for the person than a long failed development. X5 files are leveled once from
@@ -215,7 +215,7 @@ avoids contradictions and stale duplicates; `AGENTS.md` is the only place for pr
 ## D21 – Scope boundaries
 
 **Decision:** Desktop app only (Windows x64, GNU toolchain). No website, web preview, download page
-or visual matching. Supported inputs are limited to JPEG panoramas, ONE X2 INSP photos and the two
+or visual matching. Supported inputs are limited to JPEG panoramas, ONE X2 and X5 INSP photos and the two
 documented Insta360 DNG modes; videos (`.insv`) and other cameras are out of scope.
 **Why:** A focused tool is easier to keep correct; the lossless metadata and quality guarantees only
 hold for formats the app understands completely.

@@ -222,7 +222,7 @@ The items below are implemented and covered by tests and/or the self-test.
   checksum-verified download or existing install), stitched by Pano360, quick preview, progress and
   Cancel, Natural/Embedded/Soft/Vivid profiles, Balanced color rendering, Reduce blue tint (X5), profile switching with
   previous development kept for instant compare, save as new JPEG.
-- **INSP (ONE X2 360° photos):** parsed, decoded and stitched without a RAW engine; save as new
+- **INSP (ONE X2 and X5 360° photos):** parsed, decoded and stitched without a RAW engine; save as new
   JPEG; source never changed.
 - **Optical-flow seam alignment (Classic):** off by default, local safeguard.
 - **Google Street View publishing:** checks, confirmation, OAuth via the person's own Google Cloud
@@ -245,12 +245,12 @@ Feature detail is in [README.md](../README.md), [MECHANICS.md](MECHANICS.md),
   512-pixel tiles (at most nine positions, so extremely large selections still rely on the crop-wide
   fill where no tile fits). One fix covers at most 65° from its center. Fixes are baked pixels: a RAW
   profile change requires undoing them first.
-- **Inputs:** JPEG panoramas, ONE X2 INSP photos (6080 × 3040), ONE X2 DNGs (3040 × 6080) and X5 DNGs
+- **Inputs:** JPEG panoramas, INSP photos of the ONE X2 (6080 × 3040) and X5 (11904 × 5952), ONE X2 DNGs (3040 × 6080) and X5 DNGs
   (11904 × 5952) when RawTherapee is set up. Other RAW cameras and modes, square ONE X2 photos, X5
-  INSP photos and videos (`.insv`) are refused.
+  5888 × 2944 photos and videos (`.insv`) are refused.
 - **RawTherapee is not bundled:** DNG support needs the one-time engine download or an existing
   installation. JPEG and INSP users never need it.
-- **Leveling:** X5 DNGs are leveled from gravity data; ONE X2 DNG and INSP panoramas stay as shot.
+- **Leveling:** X5 DNGs and INSPs are leveled from gravity data; ONE X2 DNG and INSP panoramas stay as shot.
 - **Balanced:** offered only for Natural (`x5-rt-1`) developed with RawTherapee 5.13 on the matching
   camera. It was measured on study photos of one X5 and one ONE X2, can push bright blues too far
   and clip a few saturated colors at 100 %. Soft, Vivid and Embedded are X5-only.

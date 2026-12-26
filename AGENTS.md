@@ -1,7 +1,7 @@
 # Agent notes – Pano360
 
 Pano360 is a standalone Windows desktop app (Rust, eframe/egui) for viewing and fixing 360° JPEG
-panoramas, stitching Insta360 ONE X2 360° photos (INSP), and developing Insta360 ONE X2 / X5 RAW
+panoramas, stitching Insta360 ONE X2 / X5 360° photos (INSP), and developing Insta360 ONE X2 / X5 RAW
 (DNG) photos. Desktop app only: no website, web preview or download page.
 
 ## Where to look

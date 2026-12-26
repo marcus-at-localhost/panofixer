@@ -6,7 +6,7 @@ open-source RAW developer that runs as a separate program. It is **not bundled**
 DNG files; JPEG users never need it. Stitching, leveling and the JPEG output are Pano360's own code. Everything runs
 on this PC; no photos are uploaded.
 
-The ONE X2's own 360° photos (INSP) need no RAW engine: they are described in [INSP.md](INSP.md) and use the same
+The cameras' own 360° photos (INSP) need no RAW engine: they are described in [INSP.md](INSP.md) and use the same
 layout registry, calibration record, alignment stage and stitcher as the DNG files.
 
 ## Supported files
@@ -136,15 +136,16 @@ Every supported input is a `x5::Layout` in the built-in registry (`x5::LAYOUTS`)
 INSP), exact Model, stored frame size and the calibration record it must carry. A file is never recognized by its
 name or aspect ratio. Each layout states, separately:
 
-| Field | ONE X2 DNG | X5 DNG | ONE X2 INSP |
-| --- | --- | --- | --- |
-| key, revision | `one-x2-dng` 1 | `x5-dng-72mp` 1 | `one-x2-insp` 1 |
-| stored frame, arrangement | 3040 × 6080, stacked | 11904 × 5952, side by side | 6080 × 3040, side by side |
-| record canvas | 3040 × 6080 | 10752 × 5376 | 6080 × 3040 |
-| storage offset of lens 1 (stored − canonical) | 0, 0 | 0, 0 | +3040, −3040 |
-| horizon | as shot | gravity (once, when readable) | as shot |
-| geometries (default first) | `x2-factory-1`, `dual-x2-1` | `x5-factory-1`, `x5-72mp-1`, `dual-x5-1` | `x2-factory-1`, `dual-x2-1` |
-| output | 6080 × 3040 | 11904 × 5952 | 6080 × 3040 |
+| Field | ONE X2 DNG | X5 DNG | ONE X2 INSP | X5 INSP |
+| --- | --- | --- | --- | --- |
+| key, revision | `one-x2-dng` 1 | `x5-dng-72mp` 1 | `one-x2-insp` 1 | `x5-insp-72mp` 1 |
+| stored frame, arrangement | 3040 × 6080, stacked | 11904 × 5952, side by side | 6080 × 3040, side by side | 11904 × 5952, side by side |
+| record canvas | 3040 × 6080 | 10752 × 5376 | 6080 × 3040 | 10752 × 5376 |
+| storage offset of lens 1 (stored − canonical) | 0, 0 | 0, 0 | +3040, −3040 | 0, 0 |
+| cut from each side of a lens image, then enlarged | 0 | 0 | 0 | 288 px, × 1.107 ([INSP.md](INSP.md)) |
+| horizon | as shot | gravity (once, when readable) | as shot | gravity (once, when readable) |
+| geometries (default first) | `x2-factory-1`, `dual-x2-1` | `x5-factory-1`, `x5-72mp-1`, `dual-x5-1` | `x2-factory-1`, `dual-x2-1` | `x5-factory-1`, `x5-72mp-1` |
+| output | 6080 × 3040 | 11904 × 5952 | 6080 × 3040 | 11904 × 5952 |
 
 The arrangement only decides the lens rectangles. Calibration, horizon, projection, preview color and profile
 eligibility come from their own fields; a missing or unknown layout never falls back to X5 behavior. The camera's
@@ -214,7 +215,7 @@ weight is `clip(0.5 + 12·z)`. The last valid record counts; implausible values 
 
 The same projection, seam blend and alignment with the ONE X2's own record: version 3, 19 values per lens (ξ, focal
 lengths, center, three angles, three unused, 3 radial and 2 tangential terms, canvas 6080 × 3040, lens type), no border.
-Each lens has its own square in the stored frame, so DNG and INSP use the same values.
+Each lens has its own square in the stored frame, so ONE X2 DNG and INSP use the same values.
 
 - INSP photos carry this record. DNGs carry only the compact one. For them (`x5::one_x2_from_compact`) one camera's full
   record is moved by the difference between the photo's compact record and that camera's. On the measured camera this gives

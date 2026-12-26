@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+### Added
+
+- **X5 360° photos (INSP)**: drop an original X5 `.insp` (11904 × 5952) into the window and Pano360 stitches it with the lens
+  calibration in the photo, aligns the seams and levels the horizon. It takes a few seconds, needs no RAW engine and keeps
+  the camera's own colors. X5 5888 × 2944 photos are still refused.
+
 ## [0.11.0] - 2026-12-26
 
 ### Added

@@ -305,14 +305,14 @@ impl Provenance {
 
     /// The Balanced table for this development, or why there is none.
     pub fn balanced_table(&self) -> Result<balanced::Table, String> {
-        let layout = self.layout.ok_or("Balanced needs a developed DNG.")?;
+        let layout = self.layout.filter(|l| l.format == Format::Dng).ok_or("Balanced needs a developed DNG.")?;
         balanced::select(layout.camera, layout.sensor, self.profile_id, self.profile_revision, &self.engine_version)
     }
 
-    /// Whether this development can use Reduce blue tint: `None` when this camera never can,
+    /// Whether this development can use Reduce blue tint: `None` when this input never can,
     /// otherwise yes or a short reason why not.
     pub fn blue_tint(&self) -> Option<Result<(), &'static str>> {
-        let layout = self.layout.filter(|l| bluetint::for_camera(l.camera, l.sensor))?;
+        let layout = self.layout.filter(|l| l.format == Format::Dng && bluetint::for_camera(l.camera, l.sensor))?;
         Some(bluetint::available(layout.camera, layout.sensor, self.profile_id, self.profile_revision, &self.engine_version))
     }
 }
@@ -655,7 +655,7 @@ pub fn run_insp(path: &Path, opts: Options, cancel: &AtomicBool, send: &(dyn Fn(
     let source = SourceId::from_bytes(&bytes, modified);
     let insp = x5::Insp::parse(&bytes)?;
     let layout = insp.layout;
-    let geo = Geometry::for_capture(layout, &bytes[bytes.len().saturating_sub(x5::TRAILER)..], opts.stitch)?;
+    let geo = Geometry::for_capture(layout, insp.records(&bytes), opts.stitch)?;
     let want = opts.alignment.for_geometry(&geo);
     // A stitched photo: no engine and no RAW profile took part.
     let mut info = Provenance {
@@ -1005,6 +1005,11 @@ mod tests {
     fn balanced_follows_the_development() {
         let mut info = Provenance { engine_version: "5.13".into(), profile_id: "natural", profile_revision: "x5-rt-2", layout: Some(&x5::X5), ..Default::default() };
         assert_eq!(info.balanced_table(), Ok(balanced::Table::X5V1));
+        assert_eq!(info.blue_tint(), Some(Ok(())));
+        // A photo of the same camera and size has the camera's own colors: no RAW corrections.
+        info.layout = Some(&x5::X5_INSP);
+        assert!(info.balanced_table().is_err());
+        assert_eq!(info.blue_tint(), None);
         info.layout = Some(&x5::ONE_X2);
         info.profile_revision = "x5-rt-1";
         assert_eq!(info.balanced_table(), Ok(balanced::Table::X2V1));
