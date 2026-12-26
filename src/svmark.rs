@@ -125,12 +125,7 @@ pub fn write_file(path: &std::path::Path, m: &Marker, backup: bool) -> Result<u6
     jpeg.set_xmp(Some(&xmp))?;
     let out = jpeg.to_bytes();
     if backup {
-        let mut b = path.to_path_buf().into_os_string();
-        b.push(".bak");
-        let b = std::path::PathBuf::from(b);
-        if !b.exists() {
-            std::fs::copy(path, &b).map_err(|e| format!("Could not create the backup: {e}"))?;
-        }
+        crate::app::backup_once(path)?;
     }
     crate::app::write_atomic(path, &out)?;
     Ok(out.len() as u64)

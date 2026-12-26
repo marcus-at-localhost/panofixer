@@ -258,6 +258,7 @@ const SHORTCUTS: [(&str, &[(&str, &str)]); 3] = [
             ("Previous, next", "Page Up, Page Down"),
             ("Save", "Ctrl+S"),
             ("Export", "Ctrl+E"),
+            ("Open in another app", "Ctrl+Shift+E"),
             ("Undo, redo", "Ctrl+Z, Ctrl+Y"),
         ],
     ),
@@ -366,6 +367,9 @@ impl App {
                     }
                 }
             });
+            let wait = (!self.can_write()).then_some("Wait until the current job ends");
+            let open_in = w::bar_icon(ui, ic::ARROW_SQUARE_OUT, "Open in another app (Ctrl+Shift+E)", false, no_doc.or(wait));
+            w::menu(&open_in, 270.0, |ui| self.open_in_menu(ui));
             if w::bar_icon(ui, ic::EXPORT, "Export (Ctrl+E)", false, no_doc.or(busy)).clicked() {
                 self.open_export_dialog();
             }

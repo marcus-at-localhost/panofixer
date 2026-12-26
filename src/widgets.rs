@@ -803,6 +803,24 @@ pub fn text_row(ui: &mut Ui, label: &str, v: &mut String, secret: bool, hint: &s
     });
 }
 
+/// An entry of a list with a name to edit. Returns true when its remove icon was clicked.
+pub fn name_row(ui: &mut Ui, v: &mut String, tip: &str) -> bool {
+    let mut remove = false;
+    ui.horizontal(|ui| {
+        ui.set_min_height(28.0);
+        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            remove = row_icon(ui, ic::TRASH, "Remove").clicked();
+            ui.visuals_mut().extreme_bg_color = FIELD;
+            let r = ui.add(egui::TextEdit::singleline(v).font(theme::body()).desired_width(ui.available_width()));
+            r.widget_info(|| WidgetInfo { label: Some("App name".into()), ..WidgetInfo::text_edit(true, "", v.as_str(), "") });
+            clip::text_menu(&r, v, false);
+            focus_ring(ui, &r);
+            explain(r, tip, None);
+        });
+    });
+    remove
+}
+
 /// Two numbers that belong together, such as width × height.
 pub fn size_row(ui: &mut Ui, label: &str, a: &mut u32, b: &mut u32, range: RangeInclusive<f64>, unit: &str) {
     row(ui, label, |ui| {
@@ -879,7 +897,8 @@ mod tests {
         &[("shell.rs", include_str!("app/shell.rs")), ("retouch_ui.rs", include_str!("app/retouch_ui.rs")),
           ("view_ui.rs", include_str!("app/view_ui.rs")), ("level_ui.rs", include_str!("app/level_ui.rs")), ("color_ui.rs", include_str!("app/color_ui.rs")),
           ("meta_ui.rs", include_str!("app/meta_ui.rs")), ("street_ui.rs", include_str!("app/street_ui.rs")), ("info_ui.rs", include_str!("app/info_ui.rs")),
-          ("export_ui.rs", include_str!("app/export_ui.rs")), ("raw_ui.rs", include_str!("app/raw_ui.rs")), ("stitch_ui.rs", include_str!("app/stitch_ui.rs"))];
+          ("export_ui.rs", include_str!("app/export_ui.rs")), ("raw_ui.rs", include_str!("app/raw_ui.rs")), ("stitch_ui.rs", include_str!("app/stitch_ui.rs")),
+          ("open_in_ui.rs", include_str!("app/open_in_ui.rs"))];
 
     #[test]
     fn converted_files_do_not_style_by_hand() {
@@ -1002,6 +1021,17 @@ mod tests {
         for (name, w, max) in width {
             assert!(w <= max + 0.1, "{name} reaches {w}, the panel ends at {max}");
         }
+    }
+
+    #[test]
+    fn a_name_row_can_be_removed() {
+        let (mut rig, mut name, mut removed) = (Rig::new(), String::from("Editor"), false);
+        let mut ui = |ui: &mut Ui| removed |= name_row(ui, &mut name, "C:\\edit.exe");
+        rig.frame(vec![], &mut ui);
+        rig.rect(accesskit::Role::TextInput, "App name");
+        let at = rig.rect(accesskit::Role::Button, "Remove").center();
+        rig.click(at, 1, &mut ui);
+        assert!(removed);
     }
 
     #[test]

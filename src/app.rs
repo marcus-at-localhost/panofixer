@@ -7,7 +7,7 @@ use crate::streetview::{self as sv, Account, Published};
 use crate::exif::{self, PhotoInfo};
 use crate::grade::{self, Grade};
 use crate::{balanced, bluetint, lut, rawengine, rawjob, retouch, svmark, x5};
-use crate::otherapps::{self, OtherApp, Watch};
+use crate::otherapps::{self, OtherApp};
 use crate::theme::{self, ACCENT, CANVAS, DIM, LINE, TEXT};
 use eframe::egui::{
     self, Align, Align2, Color32, ColorImage, CornerRadius, Key, Layout, Margin, Pos2, Rect, Sense,
@@ -25,6 +25,7 @@ mod export_ui;
 mod info_ui;
 mod level_ui;
 mod meta_ui;
+mod open_in_ui;
 mod raw_ui;
 mod retouch_ui;
 mod shell;
@@ -394,6 +395,8 @@ enum Action {
     Open(PathBuf),
     OpenDialog,
     Quit,
+    /// Open the file that was just saved here and in another app.
+    OpenIn(OtherApp),
 }
 
 enum Job {
@@ -480,6 +483,14 @@ pub struct App {
     toast: Option<Toast>,
     confirm: Option<Action>,
     after_save: Option<Action>,
+    /// Photos that another app got in this session.
+    handed: std::collections::HashMap<PathBuf, open_in_ui::Handed>,
+    /// The app that gets the photo which is loading.
+    hand_to: Option<OtherApp>,
+    /// "Save changes first?" is open for this app.
+    hand_ask: Option<OtherApp>,
+    /// Automated runs: the program and the photo that would have been started.
+    launched: Option<(PathBuf, PathBuf)>,
     allow_close: bool,
     load_error: Option<String>,
     last_title: String,
@@ -612,16 +623,21 @@ fn save(t: SaveTask) -> Result<PathBuf, String> {
     }
     let bytes = jpeg.to_bytes();
     if t.backup && t.target.exists() {
-        let mut b = t.target.clone().into_os_string();
-        b.push(".bak");
-        let b = PathBuf::from(b);
-        // Keep the very first original: never overwrite an existing backup.
-        if !b.exists() {
-            std::fs::copy(&t.target, &b).map_err(|e| format!("Could not create the backup: {e}"))?;
-        }
+        backup_once(&t.target)?;
     }
     write_atomic(&t.target, &bytes)?;
     Ok(t.target)
+}
+
+/// Copies the photo to `<name>.bak`, once: the very first original stays.
+pub(crate) fn backup_once(path: &Path) -> Result<(), String> {
+    let mut b = path.to_path_buf().into_os_string();
+    b.push(".bak");
+    let b = PathBuf::from(b);
+    if !b.exists() {
+        std::fs::copy(path, &b).map_err(|e| format!("Could not create the backup: {e}"))?;
+    }
+    Ok(())
 }
 
 /// Write to a temporary file next to `target`, then replace `target` with it.
@@ -700,6 +716,10 @@ impl App {
             toast: None,
             confirm: None,
             after_save: None,
+            handed: Default::default(),
+            hand_to: None,
+            hand_ask: None,
+            launched: None,
             allow_close: false,
             load_error: None,
             last_title: String::new(),
@@ -1041,6 +1061,13 @@ impl App {
                 self.allow_close = true;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
+            Action::OpenIn(app) => {
+                if let Some(Ok(path)) = self.last_save.clone() {
+                    // The app starts when the file is open here: opening a photo clears older errors.
+                    self.hand_to = Some(app);
+                    self.start_load(ctx, path);
+                }
+            }
         }
     }
 
@@ -1230,7 +1257,7 @@ impl App {
     }
 
     /// The windows that can be open: name and whether it is.
-    fn windows(&self) -> [(&'static str, bool); 6] {
+    fn windows(&self) -> [(&'static str, bool); 7] {
         [
             ("settings", self.settings_open),
             ("export", self.export.is_some()),
@@ -1238,18 +1265,23 @@ impl App {
             ("connect", self.sv.setup.is_some()),
             ("publish", self.sv.confirm),
             ("unsaved", self.confirm.is_some()),
+            ("handover", self.hand_ask.is_some()),
         ]
     }
 
     /// Opens one of `windows` for the self-test and screenshots.
     fn open_window(&mut self, ctx: &egui::Context, name: &str) {
         match name {
-            "settings" => self.settings_open = true,
+            "settings" => {
+                self.settings.other_apps = vec![open_in_ui::sample_app()];
+                self.settings_open = true;
+            }
             "export" => self.open_export_dialog(),
             "engine" => self.open_engine_dialog(ctx),
             "connect" => self.sv_open_setup(),
             "publish" => self.sv.confirm = true,
             "unsaved" => self.confirm = Some(Action::OpenDialog),
+            "handover" => self.hand_ask = Some(open_in_ui::sample_app()),
             _ => {}
         }
     }
@@ -1344,8 +1376,12 @@ impl App {
                         self.toast = after_open(self.toast.take());
                         self.reset_edits();
                         self.clear_history();
+                        if let Some(app) = self.hand_to.take() {
+                            self.hand_over(ctx, app);
+                        }
                     }
                     Err(e) => {
+                        self.hand_to = None;
                         self.load_error = Some(e.clone());
                         self.toast(ctx, e, true);
                     }
@@ -1475,7 +1511,9 @@ impl App {
             if !(self.rt.tool != retouch_ui::Tool::Look && self.rt.pop_stroke()) {
                 self.undo();
             }
-        } else if cmd && e && self.doc.is_some() && self.can_write() {
+        } else if cmd && shift && e && self.can_write() {
+            self.open_in_preferred(ctx);
+        } else if cmd && e && !shift && self.doc.is_some() && self.can_write() {
             self.open_export_dialog();
         } else if !cmd && self.doc.is_some() {
             for (i, k) in [k1, k2, k3, k4].into_iter().enumerate() {
@@ -2985,6 +3023,7 @@ impl eframe::App for App {
         self.sv_setup_dialog(&ctx);
         self.sv_confirm_dialog(&ctx);
         self.confirm_dialog(&ctx);
+        self.hand_dialog(&ctx);
         self.engine_dialog(&ctx);
         self.settings_dialog(&ctx);
         self.update_title(&ctx);
@@ -3130,6 +3169,17 @@ mod tests {
         img.save_with_format(&p, image::ImageFormat::Jpeg).unwrap();
         let _ = std::fs::remove_file(p.with_extension("jpg.bak"));
         p
+    }
+
+    #[test]
+    fn the_first_backup_stays() {
+        let p = temp_copy("backup.jpg");
+        let first = std::fs::read(&p).unwrap();
+        backup_once(&p).unwrap();
+        std::fs::write(&p, b"changed").unwrap();
+        backup_once(&p).unwrap();
+        assert_eq!(std::fs::read(p.with_extension("jpg.bak")).unwrap(), first);
+        assert!(backup_once(&p.with_file_name("missing.jpg")).is_err());
     }
 
     #[test]

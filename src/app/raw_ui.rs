@@ -471,6 +471,11 @@ impl App {
                     }
                 });
                 w::section(ui, Some("AI models"), |ui| self.model_settings(ui));
+                w::section(ui, Some("Other apps"), |ui| {
+                    if self.apps_settings(ui) {
+                        act = Some("app");
+                    }
+                });
                 w::section(ui, Some("Credits"), |ui| {
                     w::credit(ui, "RawTherapee · GPL-3.0 · by the RawTherapee project, not part of Pano360");
                     w::link(ui, "RawTherapee source code", &m.source);
@@ -486,6 +491,7 @@ impl App {
         close |= esc;
         match act {
             Some("install") => self.start_install(ctx, update.unwrap_or(m)),
+            Some("app") => self.add_app(),
             Some("browse") => {
                 self.install_error = None;
                 self.browse_for_cli(ctx);
