@@ -1,6 +1,6 @@
 # Status
 
-_Last updated: 2026-12-26, after opening photos in another app. Update this file after every completed task._
+_Last updated: 2026-12-26, after the 0.11.0 release. Update this file after every completed task._
 
 **Open in another app (0.11.0):** hands the saved JPEG to a registered program, reloads it after that program saves, and
 reports and restores lost metadata (D30, [ARCHITECTURE.md](ARCHITECTURE.md)). Verification on 2026-12-26 (Windows x64 GNU): 190
@@ -180,8 +180,10 @@ are unchanged. The gap to the camera JPEG remains open for a future decision.
 
 ## Snapshot
 
-- **Version:** 0.10.1 is the latest release (2026-12-25). It adds noise reduction and sharpening for X5 RAW photos; 0.10.0 added Reduce blue tint. 0.9.0 brought camera-matched stitching for the X5 and ONE X2, the
-  Stitching panel and the lens seam marker. The published 0.10.1 file passed its checksum and the self-test (18 of 18).
+- **Version:** 0.11.0 is the latest release (2026-12-26). It adds opening the panorama in another app. 0.10.1 added noise
+  reduction and sharpening for X5 RAW photos; 0.10.0 added Reduce blue tint. 0.9.0 brought camera-matched stitching for the X5 and ONE X2, the
+  Stitching panel and the lens seam marker. The published 0.11.0 file passed its checksum and the self-test
+  without a DNG (20 of 20).
 - **Code state:** The redesign changes the interface only. Saving, RAW development, stitching and retouch processing
   work as in 0.7.1.
 - **Verification (2026-12-22, Windows x64 GNU toolchain):**
