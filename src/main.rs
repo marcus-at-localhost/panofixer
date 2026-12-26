@@ -14,6 +14,7 @@ mod grade;
 mod lut;
 mod meadow;
 mod jpeg;
+mod metaloss;
 mod quality;
 mod rawengine;
 mod rawjob;

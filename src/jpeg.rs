@@ -8,7 +8,7 @@ pub const XMP_HEADER: &[u8] = b"http://ns.adobe.com/xap/1.0/\0";
 const EXIF_HEADER: &[u8] = b"Exif\0\0";
 const MAX_SEGMENT_PAYLOAD: usize = 65533;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Segment {
     pub marker: u8,
     /// Payload without marker and length bytes.
@@ -27,9 +27,13 @@ impl Segment {
     fn is_exif(&self) -> bool {
         self.marker == 0xE1 && self.data.starts_with(EXIF_HEADER)
     }
+
+    fn is_icc(&self) -> bool {
+        self.marker == 0xE2 && self.data.starts_with(b"ICC_PROFILE\0")
+    }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Jpeg {
     pub head: Vec<Segment>,
     /// Bytes from the SOS marker to the end of the file.
@@ -139,13 +143,37 @@ impl Jpeg {
         Ok(())
     }
 
+    /// The EXIF segment's payload, if any.
+    pub fn exif(&self) -> Option<&[u8]> {
+        self.head.iter().find(|s| s.is_exif()).map(|s| &s.data[..])
+    }
+
+    /// Replace the EXIF segment, or insert it after the JFIF header.
+    pub fn set_exif(&mut self, data: Vec<u8>) {
+        if let Some(s) = self.head.iter_mut().find(|s| s.is_exif()) {
+            s.data = data;
+        } else {
+            let at = self.head.iter().take_while(|s| s.marker == 0xE0).count();
+            self.head.insert(at, Segment { marker: 0xE1, data });
+        }
+    }
+
+    pub fn has_icc(&self) -> bool {
+        self.head.iter().any(|s| s.is_icc())
+    }
+
+    /// Whether the image data ends properly: a file that is still being written has no end marker yet.
+    pub fn is_complete(&self) -> bool {
+        self.rest.windows(2).rev().any(|b| b == [0xFF, 0xD9])
+    }
+
     /// Copy the EXIF (APP1) and ICC profile (APP2) segments of `src` into this
     /// freshly encoded file, right after its JFIF header. Used for flat exports.
     pub fn copy_exif_and_icc_from(&mut self, src: &Jpeg) {
         let keep: Vec<Segment> = src
             .head
             .iter()
-            .filter(|s| s.is_exif() || (s.marker == 0xE2 && s.data.starts_with(b"ICC_PROFILE\0")))
+            .filter(|s| s.is_exif() || s.is_icc())
             .cloned()
             .collect();
         let at = self.head.iter().take_while(|s| s.marker == 0xE0).count();
@@ -223,6 +251,28 @@ mod tests {
         let mut j3 = j2.clone();
         j3.set_xmp(None).unwrap();
         assert!(j3.xmp().is_none());
+    }
+
+    #[test]
+    fn a_cut_off_file_is_not_complete() {
+        let bytes = sample_jpeg();
+        assert!(Jpeg::parse(&bytes).unwrap().is_complete());
+        let trailer = [&bytes[..], b"trailer"].concat();
+        assert!(Jpeg::parse(&trailer).unwrap().is_complete());
+        let mut cut = Jpeg::parse(&bytes).unwrap();
+        cut.rest.truncate(cut.rest.len() / 2);
+        assert!(!cut.is_complete());
+    }
+
+    #[test]
+    fn exif_is_added_once() {
+        let mut j = Jpeg::parse(&sample_jpeg()).unwrap();
+        assert!(j.exif().is_none());
+        j.set_exif(b"Exif\0\0one".to_vec());
+        j.set_exif(b"Exif\0\0two".to_vec());
+        assert_eq!(j.exif(), Some(&b"Exif\0\0two"[..]));
+        assert_eq!(j.head.iter().filter(|s| s.is_exif()).count(), 1);
+        assert!(image::load_from_memory(&j.to_bytes()).is_ok());
     }
 
     #[test]

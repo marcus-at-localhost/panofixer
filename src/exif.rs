@@ -140,6 +140,17 @@ pub(crate) fn camera_tags(d: &[u8]) -> Option<(String, String, u16)> {
     Some((make, model, orientation))
 }
 
+/// Marks the picture of an EXIF segment payload as upright, if it has an orientation tag.
+pub fn make_upright(exif: &mut [u8]) {
+    let Some(d) = exif.get_mut(6..).filter(|d| d.len() >= 8) else { return };
+    let t = Tiff { d, le: d[..2] == *b"II" };
+    let at = t.u32(4).and_then(|ifd0| t.entries(ifd0 as usize).into_iter().find(|e| e.0 == 0x0112)).map(|e| e.3);
+    let one = if t.le { 1u16.to_le_bytes() } else { 1u16.to_be_bytes() };
+    if let Some(v) = at.and_then(|at| d.get_mut(at..at + 2)) {
+        v.copy_from_slice(&one);
+    }
+}
+
 pub(crate) fn parse_tiff(d: &[u8]) -> PhotoInfo {
     let mut info = PhotoInfo::default();
     if d.len() < 8 {
@@ -439,6 +450,20 @@ mod tests {
         let mut j = Jpeg { head: Vec::new(), rest: Vec::new() };
         j.head.push(Segment { marker: 0xE1, data: bare });
         assert_eq!(read(&j, None), PhotoInfo::default());
+    }
+
+    #[test]
+    fn a_turned_photo_is_marked_upright() {
+        // Little endian, one entry: Orientation (0x0112), SHORT, value 6.
+        let mut seg = b"Exif\0\0II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0\x06\0\0\0\0\0\0\0".to_vec();
+        assert_eq!(camera_tags(&seg[6..]).unwrap().2, 6);
+        make_upright(&mut seg);
+        assert_eq!(camera_tags(&seg[6..]).unwrap().2, 1);
+        let mut without = build_exif(51.0, 13.0, 100.0, 90.0, "2026-12-01T10:20:30");
+        let before = without.clone();
+        make_upright(&mut without);
+        assert_eq!(without, before);
+        make_upright(&mut b"Exif".to_vec());
     }
 
     #[test]
