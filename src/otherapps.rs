@@ -209,6 +209,14 @@ mod tests {
     }
 
     #[test]
+    fn a_program_really_starts() {
+        // A Windows tool that looks for the file and ends.
+        let app = OtherApp { name: "Find".into(), path: r"C:\Windows\System32\where.exe".into() };
+        assert!(app.installed());
+        launch(&app, Path::new("no such photo.jpg")).unwrap();
+    }
+
+    #[test]
     fn the_shortcut_uses_the_last_program_still_listed() {
         let mut l = Vec::new();
         assert!(preferred(&l, None).is_none());

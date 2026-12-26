@@ -1,6 +1,6 @@
 # Open in another app and come back – design
 
-Status: approved on 2026-12-26. Nothing is built yet.
+Status: approved and built on 2026-12-26.
 Plan: [Open in another app](../plans/2026-12-26-open-in-other-app.md)
 
 Items marked **(call)** are proposals by the author of this document. The person has not decided them
@@ -76,7 +76,7 @@ What happens after a program is picked:
 | DNG or INSP | The normal Save as window with the suggested name |
 
 - Saving uses the existing save path, quality settings and backup rule. A new DNG or INSP panorama is a
-  JPEG with quality 95 and full color detail (19 MB for the X5 panorama that was checked).
+  JPEG with quality 95 and full color detail (about 36 MB for an X5 photo with the current Natural profile).
 - After `Save as copy…`, Pano360 switches to the copy, so the open photo is always the one handed over.
 - Canceling any save cancels the handover.
 - **Backup (call):** with "Keep .bak backup" on, a JPEG that existed before this handover gets its

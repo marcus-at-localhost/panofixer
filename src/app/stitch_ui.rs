@@ -186,6 +186,8 @@ impl App {
                 if insp {
                     let _ = std::fs::create_dir_all(&a.work_dir);
                     self.last_save = None;
+                    // Saved for another app: it gets the new JPEG, never the camera's photo.
+                    self.after_save = Some(Action::OpenIn(open_in_ui::sample_app()));
                     self.start_save(ctx, a.work_dir.join("selftest-insp.jpg"));
                     a.phase = 32;
                     a.phase_frame = 0;

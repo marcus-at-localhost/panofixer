@@ -2116,6 +2116,11 @@ impl App {
                             a.phase = 1;
                             self.toast(ctx, "Could not save holiday.jpg: Access is denied. (os error 5)", true);
                         }
+                        ("lost", _) => {
+                            a.phase = 1;
+                            self.open_panel(PanelId::Metadata);
+                            self.lost = open_in_ui::sample_losses();
+                        }
                         ("busy", _) => {
                             a.phase = 1;
                             self.job = Some(Job::Save(channel().1));
@@ -2775,11 +2780,13 @@ impl App {
                     a.record("color lut", res.is_ok(), res.unwrap_or_else(|e| e));
                     self.reset_edits();
                     self.clear_history();
-                    // Retouch: remove the demo's tripod spot, clone, undo, save.
-                    a.phase = 40;
+                    // Another app edits a copy of the photo; the retouch check (40) follows.
+                    a.phase = 70;
                     a.phase_frame = 0;
                 }
             }
+            70..=75 => self.self_test_open_in(ctx, a),
+            // Retouch: remove the demo's tripod spot, clone, undo, save.
             40..=53 => self.self_test_retouch(ctx, a),
             19 => {
                 let Some((p, _, _)) = a.raw.clone() else { a.finished = true; return };
@@ -2957,10 +2964,13 @@ impl App {
                             if !reopened || self.developed_from.is_some() {
                                 return Err("after saving, the JPEG did not open as a normal photo".into());
                             }
+                            if self.launched.take() != Some((open_in_ui::sample_app().path, out.clone())) {
+                                return Err("the other app did not get the saved JPEG".into());
+                            }
                             if !self.settings.show_seams || self.seam_frame().is_none() {
                                 return Err("S did not mark the lens seams, or the saved JPEG lost them".into());
                             }
-                            Ok(format!("photo checked, stitched and saved as a 6080 × 3040 JPEG with 360° tags and camera EXIF without a RAW engine; photo unchanged; the saved JPEG reopened as a normal photo; S marks the lens seams, also in the saved JPEG"))
+                            Ok(format!("photo checked, stitched and saved as a 6080 × 3040 JPEG with 360° tags and camera EXIF without a RAW engine; photo unchanged; the saved JPEG reopened as a normal photo and went to another app; S marks the lens seams, also in the saved JPEG"))
                         })(),
                         Some(Err(e)) => Err(e),
                         None => Err("no result".into()),

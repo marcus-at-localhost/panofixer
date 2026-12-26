@@ -73,7 +73,7 @@
 
 Labels, exact: `360° tags`, `Location`, `Date taken`, `Camera`, `Street View link`, `Other XMP data`, `Color profile`.
 
-- [ ] **Step 1: Write the failing tests** in `src/metaloss.rs`. Helper `full()` builds a 64 × 32 JPEG with `build_exif_for("Insta360", "X5", …)` including GPS and date, XMP with `xmp:Rating="4"`, GPano tags, a marker, and an `ICC_PROFILE\0` segment. `bare()` is a different 64 × 32 picture without metadata.
+- [x] **Step 1: Write the failing tests** in `src/metaloss.rs`. Helper `full()` builds a 64 × 32 JPEG with `build_exif_for("Insta360", "X5", …)` including GPS and date, XMP with `xmp:Rating="4"`, GPano tags, a marker, and an `ICC_PROFILE\0` segment. `bare()` is a different 64 × 32 picture without metadata.
 
 ```rust
 fn kinds(l: &[Loss]) -> Vec<Kind> { l.iter().map(|x| x.kind).collect() }
@@ -136,10 +136,10 @@ fn tags_added_or_removed_here_later_move_the_baseline() {
 
 In `src/jpeg.rs`: `is_complete` is true for `sample_jpeg()`, true with `b"trailer"` appended, false when `rest` is cut to half. In `src/exif.rs`: a TIFF with orientation 6 reads 1 through `camera_tags` after `make_upright`, and data without the tag stays unchanged.
 
-- [ ] **Step 2: Run** `cargo test metaloss` – expected: does not compile, the items are missing.
-- [ ] **Step 3: Implement** the interfaces above. `set_exif` replaces the EXIF segment or inserts one after the JFIF header.
-- [ ] **Step 4: Run** `cargo test` – expected: all pass.
-- [ ] **Step 5: Commit** `Compare and restore JPEG metadata after an outside edit`
+- [x] **Step 2: Run** `cargo test metaloss` – expected: does not compile, the items are missing.
+- [x] **Step 3: Implement** the interfaces above. `set_exif` replaces the EXIF segment or inserts one after the JFIF header.
+- [x] **Step 4: Run** `cargo test` – expected: all pass.
+- [x] **Step 5: Commit** `Compare and restore JPEG metadata after an outside edit`
 
 ---
 
@@ -166,7 +166,7 @@ In `src/jpeg.rs`: `is_complete` is true for `sample_jpeg()`, true with `b"traile
 - The debouncing is a plain struct so that it can be tested without time: `Settle::check(&mut self, now: Option<Stamp>) -> bool` with `Stamp { len: u64, modified: SystemTime }` returns true when `now` is present, equals the check before, and was not marked handled; `Settle::handled(&mut self, Stamp)`.
 - The worker marks a stamp handled and reports it only if the file parses and `is_complete`. Otherwise it tries again at the next check. It starts with nothing handled, so it always reports once; Task 4 drops that report because the content is equal.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```rust
 #[test]
@@ -218,10 +218,10 @@ fn an_unfinished_jpeg_is_not_reported() {
 
 Also test `preferred` (last listed, last removed, empty list), and extend `settings_from_0_6_1_still_load` in `src/app/shell.rs` with `s.other_apps.is_empty() && s.last_app.is_none()`.
 
-- [ ] **Step 2: Run** `cargo test otherapps` – expected: does not compile.
-- [ ] **Step 3: Implement** the interfaces above.
-- [ ] **Step 4: Run** `cargo test` – expected: all pass.
-- [ ] **Step 5: Commit** `Add the list of other apps, starting them and watching a file`
+- [x] **Step 2: Run** `cargo test otherapps` – expected: does not compile.
+- [x] **Step 3: Implement** the interfaces above.
+- [x] **Step 4: Run** `cargo test` – expected: all pass.
+- [x] **Step 5: Commit** `Add the list of other apps, starting them and watching a file`
 
 ---
 
@@ -263,12 +263,12 @@ open_in ── raw photo ──► after_save = OpenIn(app); save_as ─┐
 - `add_app` opens a file window with the filter `Programs` (`exe`), and only adds.
 - `SHORTCUTS`, group File, after Export: `("Open in another app", "Ctrl+Shift+E")`. Test `cmd && shift && e` before `cmd && e`. Without a program it calls `add_app`.
 
-- [ ] **Step 1: Write the failing tests:** in `src/app.rs`, `backup_once` creates `x.jpg.bak`, and a second call after the photo changed leaves the first backup as it is. In `src/widgets.rs`, use the `Rig`: `name_row` exposes `App name` and `Remove`, and a click on `Remove` returns true. Add `open_in_ui.rs` to `CONVERTED`.
-- [ ] **Step 2: Run** `cargo test` – expected: does not compile.
-- [ ] **Step 3: Implement** the backup helper, `name_row`, the flow and the interface.
-- [ ] **Step 4: Run** `cargo test`, then `cargo build` – expected: all pass, no warnings.
-- [ ] **Step 5: Look at it:** `PANO360_SCREENSHOT_SCENE=handover` and `=settings` with `--screenshot shots\handover.png` / `shots\settings.png`. Check the top bar for overlap at the minimum width of 960 with `Save as…` showing.
-- [ ] **Step 6: Commit** `Open the current panorama in another app`
+- [x] **Step 1: Write the failing tests:** in `src/app.rs`, `backup_once` creates `x.jpg.bak`, and a second call after the photo changed leaves the first backup as it is. In `src/widgets.rs`, use the `Rig`: `name_row` exposes `App name` and `Remove`, and a click on `Remove` returns true. Add `open_in_ui.rs` to `CONVERTED`.
+- [x] **Step 2: Run** `cargo test` – expected: does not compile.
+- [x] **Step 3: Implement** the backup helper, `name_row`, the flow and the interface.
+- [x] **Step 4: Run** `cargo test`, then `cargo build` – expected: all pass, no warnings.
+- [x] **Step 5: Look at it:** `PANO360_SCREENSHOT_SCENE=handover` and `=settings` with `--screenshot shots\handover.png` / `shots\settings.png`. Check the top bar for overlap at the minimum width of 960 with `Save as…` showing.
+- [x] **Step 6: Commit** `Open the current panorama in another app`
 
 ---
 
@@ -298,7 +298,7 @@ open_in ── raw photo ──► after_save = OpenIn(app); save_as ─┐
 - `Restore` calls `restore_file` (fresh read from disk, `backup_once` if set, `write_atomic`), then `start_load`. `Dismiss` replaces `before` with `Before::of` the open photo and clears `lost`.
 - `dot`: Metadata with `lost` returns `Dot::Missing` before every other rule.
 
-- [ ] **Step 1: Write the failing tests**
+- [x] **Step 1: Write the failing tests**
 
 ```rust
 #[test]
@@ -324,10 +324,10 @@ fn restoring_a_file_keeps_its_picture_and_first_backup() {
 
 In `src/app/shell.rs`, extend `dots_show_missing_and_changed`: `Marks { lost: true, meta_edited: true, meta: Status::Ok, .. }` gives `Dot::Missing`.
 
-- [ ] **Step 2: Run** `cargo test` – expected: does not compile.
-- [ ] **Step 3: Implement** the behavior above.
-- [ ] **Step 4: Run** `cargo test`, then `cargo build` – expected: all pass, no warnings.
-- [ ] **Step 5: Commit** `Reload photos changed in another app and restore lost metadata`
+- [x] **Step 2: Run** `cargo test` – expected: does not compile.
+- [x] **Step 3: Implement** the behavior above.
+- [x] **Step 4: Run** `cargo test`, then `cargo build` – expected: all pass, no warnings.
+- [x] **Step 5: Commit** `Reload photos changed in another app and restore lost metadata`
 
 ---
 
@@ -340,7 +340,7 @@ In `src/app/shell.rs`, extend `dots_show_missing_and_changed`: `Marks { lost: tr
 - Consumes: `App::{open_in, launched, lost, reload_ask, reload_outside, saves_as_new}`.
 - Produces: `App::self_test_open_in(&mut self, ctx, a: &mut Auto)` for phases 60 to 65; steps `other app` and `other app, unsaved`.
 
-- [ ] **Step 1: Add the phases.** Phase 18 goes to 60 instead of 40; phase 65 opens the photo in `a.back` again and goes to 40. Work only on a copy, `work.join("selftest-open-in.jpg")`. A phase that waits gives up after 900 frames and records a failed step.
+- [x] **Step 1: Add the phases.** Phase 18 goes to 60 instead of 40; phase 65 opens the photo in `a.back` again and goes to 40. Work only on a copy, `work.join("selftest-open-in.jpg")`. A phase that waits gives up after 900 frames and records a failed step.
 
 | Phase | Does | Passes when |
 | --- | --- | --- |
@@ -351,13 +351,13 @@ In `src/app/shell.rs`, extend `dots_show_missing_and_changed`: `Marks { lost: tr
 | 64 | Wait for `reload_ask` | the turn is still there and `saves_as_new()` is true; after `reload_outside` the third picture is open |
 | 65 | Back to the first photo | – |
 
-- [ ] **Step 2: Run** `target\debug\pano360.exe --self-test shots\selftest.json` after `cargo build` – expected: every step has `"passed": true`, including both new ones.
-- [ ] **Step 3: Update the documents.**
+- [x] **Step 2: Run** `target\debug\pano360.exe --self-test shots\selftest.json` after `cargo build` – expected: every step has `"passed": true`, including both new ones.
+- [x] **Step 3: Update the documents.**
   - `README.md`: section `Edit in another app` after `Open photos from Windows` with the steps, Restore, and the three limits from the spec; the shortcut under Keys.
   - `CHANGELOG.md`: `### Added` under Unreleased.
   - `DECISIONS.md`: `D30 – Other apps get the saved file, not a temporary copy`, with approaches B and C and why not.
   - `MECHANICS.md` and `mechanics.json`: outside change check, 1 s, two equal checks, `otherapps::POLL`; the shortcut.
   - `ARCHITECTURE.md`: source map and data flow. `DESIGN.md`: top bar and the 360° metadata panel. `ROADMAP.md`: remove 5b. `STATUS.md`: state and the check results.
-- [ ] **Step 4: Refresh the screenshot:** `target\debug\pano360.exe --screenshot docs\pano360.png`, look at it, and go through the checklist in `DESIGN.md`.
+- [x] **Step 4: Refresh the screenshot:** `target\debug\pano360.exe --screenshot docs\pano360.png`, look at it, and go through the checklist in `DESIGN.md`.
 - [ ] **Step 5: One round trip by hand** with a program the person uses, for a JPEG copy and a DNG. Ask the person to do it if no program is available, and record the result in `STATUS.md`. Do not claim it before it is done.
-- [ ] **Step 6: Run** `cargo test`, then commit `Check and document editing in another app`. Offer the person a release; do not publish.
+- [x] **Step 6: Run** `cargo test`, then commit `Check and document editing in another app`. Offer the person a release; do not publish.

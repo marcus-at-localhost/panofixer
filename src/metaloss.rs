@@ -70,14 +70,11 @@ impl Before {
     /// lost before and stays known, except 360° tags that the person removed.
     pub fn absorb(&mut self, saved: &Jpeg, w: u32, h: u32, tags_removed: bool) {
         let old = std::mem::replace(self, Before::of(saved, w, h));
-        if tags_removed {
-            self.xmp = self.xmp.take().or(old.xmp.and_then(|x| gpano::write(Some(&x), None)));
-        } else {
-            self.xmp = self.xmp.take().or(old.xmp);
-            if self.tags.is_none() && old.size == self.size {
-                self.tags = old.tags;
-            }
-        }
+        // 360° tags for another size never come back, not even as part of the old packet.
+        let keep_tags = !tags_removed && old.size == self.size;
+        let old_xmp = if keep_tags { old.xmp } else { old.xmp.and_then(|x| gpano::write(Some(&x), None)) };
+        self.xmp = self.xmp.take().or(old_xmp);
+        self.tags = self.tags.take().or(old.tags.filter(|_| keep_tags));
         // EXIF is one block: the one with the lost values stays the one to restore.
         let lost = [
             old.info.gps.is_some() && self.info.gps.is_none(),
@@ -254,6 +251,15 @@ mod tests {
         let l = b.losses(&bare(), 32, 16);
         assert!(l.iter().any(|x| x.kind == Kind::Tags360 && !x.fixable));
         assert!(!gpano::read(b.restore(&bare(), 32, 16).unwrap().xmp().as_deref()).any());
+    }
+
+    #[test]
+    fn old_360_tags_stay_away_after_a_second_save_in_the_new_size() {
+        let mut b = Before::of(&full(), 64, 32);
+        b.absorb(&bare(), 32, 16, false);
+        let x = b.restore(&bare(), 32, 16).unwrap().xmp().unwrap();
+        assert!(!gpano::read(Some(&x)).any());
+        assert!(x.contains(r#"xmp:Rating="4""#));
     }
 
     #[test]

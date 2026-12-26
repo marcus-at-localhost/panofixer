@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+### Added
+
+- **Edit in another app:** Add your other programs once and open the current panorama in them from the top bar or with
+  Ctrl+Shift+E. Unsaved changes, DNG and INSP photos are saved as a JPEG first. When the other program saves, Pano360 reloads
+  the photo by itself. It lists 360° tags, location, date and other metadata that got lost, and **Restore** puts them back
+  without touching the picture.
+
 ## [0.10.1] - 2026-12-25
 
 ### Changed

@@ -81,7 +81,7 @@ A note is allowed only for:
 ```
 
 - The **icon strip** picks the tool. One panel is open at a time; clicking the active icon closes it.
-- **Undo, redo, Save and Export** live in the top bar only. The arrow beside Save opens its options:
+- **Undo, redo, Save, Export and Open in another app** live in the top bar only. The arrow beside Save opens its options:
   JPEG quality, the backup, Save as copy and Discard changes.
 - The **footer** shows state, never instructions: heading, tilt, field of view and the save state.
 - **The two save modes stay distinct.** While there are unsaved changes, the footer says
@@ -98,7 +98,7 @@ A note is allowed only for:
 | Color | RAW profile, Reduce blue tint (X5) and Balanced (RAW only, first), preset, Enhance, Adjust, Look |
 | Recenter & level | Turn, Tilt, Roll, Center on current view |
 | Retouch | Tools, brush size, tripod, removal method, result comparison |
-| 360° metadata | Tag state, add or repair, starting view, all tags |
+| 360° metadata | Tag state, add or repair, what another app dropped, starting view, all tags |
 | Street View | Problems, location, account, publish |
 | File info | Name, size, shape, quality, camera, how it was stitched |
 

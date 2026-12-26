@@ -481,6 +481,12 @@
    "source": "src/app.rs App::handle_global_input"
   },
   {
+   "name": "open in another app key",
+   "group": "controls",
+   "value": "Ctrl+Shift+E",
+   "source": "src/app.rs App::handle_global_input"
+  },
+  {
    "name": "full screen key",
    "group": "controls",
    "value": "F11",
@@ -1045,6 +1051,13 @@
    "group": "controls",
    "value": "Clear marks button under the tools, or Delete / Backspace",
    "source": "src/app/retouch_ui.rs App::retouch_panel, src/app.rs keys"
+  },
+  {
+   "name": "outside change check",
+   "group": "saving",
+   "value": 1,
+   "unit": "s",
+   "source": "src/otherapps.rs POLL"
   },
   {
    "name": "retouch save mode",

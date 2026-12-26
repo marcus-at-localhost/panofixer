@@ -340,3 +340,16 @@ strongest of three settings won 9, the others 9 together and the old Natural 1. 
 difference of reduced panoramas at most 1 level), so the color corrections stay valid. A gentle sharpening of our own had
 been rejected before as barely visible.
 **Cost:** Development takes about 10 to 20 seconds longer. Stronger settings were not tried.
+
+## D30 – Other apps get the saved file, not a temporary copy
+
+**Decision:** "Open in another app" hands over the real JPEG after a normal save. Pano360 watches it, reloads it, compares the
+metadata with what it had before, and restores on request without touching the image data. An outside change is recognized
+by content: the file differs from the open `Doc::jpeg`. Pano360's own writes change both, so they never count.
+**Why:** The person sees and names the one file that is edited. A copy for every handover would leave an extra file each
+time. A hidden temporary file merged back into the open photo would keep the edits adjustable, but the other app would show
+the wrong colors, and a new RAW profile would discard its edit. A 16-bit TIFF (about 400 MB for the X5) would add nothing,
+because the stitched panorama has 8 bits per color.
+**Cost:** Edits made before the handover are baked in, and the other app encodes the JPEG once more. Changed EXIF is not
+merged: Restore replaces the whole EXIF block. The end of the other program says nothing, because many programs pass the file
+to a window that is already open; so the file is checked once per second.

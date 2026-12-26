@@ -1,7 +1,7 @@
 //! Opening the photo in another app, and taking it back when that app has saved.
 
 use super::*;
-use crate::metaloss::Before;
+use crate::metaloss::{Before, Kind};
 use crate::widgets as w;
 
 /// A photo that another app got in this session.
@@ -21,6 +21,11 @@ fn hand_key(p: &Path) -> PathBuf {
 /// A made-up program for the self-test and screenshots.
 pub(super) fn sample_app() -> OtherApp {
     OtherApp { name: "Photo editor".into(), path: r"C:\Apps\editor.exe".into() }
+}
+
+/// A report for screenshots.
+pub(super) fn sample_losses() -> Vec<Loss> {
+    [(Kind::Tags360, true), (Kind::Location, true), (Kind::Profile, false)].map(|(kind, fixable)| Loss { kind, fixable }).into()
 }
 
 impl App {
@@ -285,6 +290,114 @@ impl App {
                 self.start_load(ctx, path);
             }
             Err(e) => self.toast(ctx, e, true),
+        }
+    }
+
+    /// Phases 70 to 75: hand a copy over, change it like another app would, and take it back.
+    pub(super) fn self_test_open_in(&mut self, ctx: &egui::Context, a: &mut Auto) {
+        const YAW: f32 = 33.0;
+        let copy = a.work_dir.join("selftest-open-in.jpg");
+        let now = ctx.input(|i| i.time) as f32;
+        let step = if a.phase < 73 { "other app" } else { "other app, unsaved" };
+        // What another app would leave: a new picture without any metadata.
+        let overwrite = |shade: u8| -> Result<Vec<u8>, String> {
+            let img = image::RgbImage::from_fn(1024, 512, |x, y| image::Rgb([(x / 4) as u8, (y / 2) as u8, shade]));
+            img.save_with_format(&copy, image::ImageFormat::Jpeg).map_err(|e| e.to_string())?;
+            std::fs::read(&copy).map_err(|e| e.to_string())
+        };
+        let res = match a.phase {
+            70 => (|| {
+                let doc = self.doc.as_ref().ok_or("no photo")?;
+                a.path = Some(doc.path.clone());
+                let mut j = Jpeg::parse(&std::fs::read(&doc.path).map_err(|e| e.to_string())?)?;
+                j.set_xmp(gpano::write(j.xmp().as_deref(), Some(&GPano::suggest(1024, 512))).as_deref())?;
+                let small = image::RgbImage::from_fn(1024, 512, |x, y| image::Rgb([(x / 4) as u8, (y / 2) as u8, 20]));
+                let mut buf = Vec::new();
+                small.write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Jpeg).map_err(|e| e.to_string())?;
+                std::fs::create_dir_all(&a.work_dir).map_err(|e| e.to_string())?;
+                let _ = std::fs::remove_file(copy.with_extension("jpg.bak"));
+                std::fs::write(&copy, j.with_new_image_data(&Jpeg::parse(&buf)?).to_bytes()).map_err(|e| e.to_string())?;
+                self.start_load(ctx, copy.clone());
+                Ok(true)
+            })(),
+            _ if self.busy() => return,
+            71 => (|| {
+                self.yaw = YAW;
+                let original = std::fs::read(&copy).map_err(|e| e.to_string())?;
+                self.open_in(ctx, sample_app());
+                if self.launched.as_ref() != Some(&(sample_app().path, copy.clone())) {
+                    return Err(format!("started {:?} instead of the app with the photo", self.launched));
+                }
+                if std::fs::read(copy.with_extension("jpg.bak")).ok().as_ref() != Some(&original) {
+                    return Err("no backup before the other app got the photo".into());
+                }
+                a.scratch = overwrite(200)?;
+                Ok(true)
+            })(),
+            72 if self.lost.is_empty() => Ok(false),
+            72 => (|| {
+                let kinds: Vec<_> = self.lost.iter().map(|l| l.kind.label()).collect();
+                if !["360° tags", "Location", "Date taken", "Other XMP data"].iter().all(|k| kinds.contains(k)) {
+                    return Err(format!("reported as lost: {}", kinds.join(", ")));
+                }
+                if self.yaw != YAW {
+                    return Err("the view direction changed".into());
+                }
+                self.restore_lost(ctx);
+                Ok(true)
+            })(),
+            73 => (|| {
+                let doc = self.doc.as_ref().ok_or("no photo")?;
+                if !self.lost.is_empty() || doc.status() != Status::Ok || doc.photo.gps.is_none() {
+                    return Err("Restore did not bring the metadata back".into());
+                }
+                if doc.jpeg.rest != Jpeg::parse(&a.scratch)?.rest {
+                    return Err("Restore changed the picture".into());
+                }
+                a.record("other app", true, "photo handed over with a backup; the change reloaded by itself with the same view; lost tags, location and date reported and restored without touching the picture");
+                self.e_yaw = 10.0;
+                a.scratch = overwrite(90)?;
+                Ok(true)
+            })(),
+            74 if !self.reload_ask => Ok(false),
+            74 => (|| {
+                if self.e_yaw != 10.0 || !self.saves_as_new() {
+                    return Err("the unsaved turn was dropped, or Save would overwrite the other app's change".into());
+                }
+                self.reload_ask = false;
+                self.reload_outside(ctx);
+                Ok(true)
+            })(),
+            _ => (|| {
+                let third = self.doc.as_ref().is_some_and(|d| Jpeg::parse(&a.scratch).is_ok_and(|j| j == d.jpeg));
+                if step == "other app, unsaved" && a.mark >= 0.0 {
+                    a.record(step, third, if third { "asked before reloading; Save would write a new file; Reload opened the other app's version" } else { "Reload did not open the other app's version" });
+                }
+                self.lost.clear();
+                self.handed.clear();
+                self.reload_ask = false;
+                self.launched = None;
+                self.settings = Settings::default();
+                self.reset_view();
+                self.start_load(ctx, a.path.take().ok_or("no photo")?);
+                Ok(true)
+            })(),
+        };
+        match res {
+            Ok(false) if now - a.mark < 20.0 => {}
+            Ok(true) if a.phase == 75 => {
+                a.phase = 40;
+                a.phase_frame = 0;
+            }
+            Ok(true) => {
+                a.mark = now;
+                a.next_phase();
+            }
+            res => {
+                a.record(step, false, res.err().unwrap_or_else(|| "the change was not noticed in 20 seconds".into()));
+                // Back to the first photo, without a second result.
+                (a.mark, a.phase, a.phase_frame) = (-1.0, 75, 0);
+            }
         }
     }
 

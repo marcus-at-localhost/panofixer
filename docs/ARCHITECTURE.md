@@ -54,6 +54,7 @@ never change the person's settings.
 | `src/app/shell.rs` | The frame around the picture: icon strip and its dots, panel host, top bar, save menu, footer, shortcuts list. `PanelId` lists the panels. |
 | `src/app/view_ui.rs`, `stitch_ui.rs`, `level_ui.rs`, `color_ui.rs`, `meta_ui.rs`, `info_ui.rs` | One panel each: View, Stitching (with its self-test phases), Recenter & level, Color (with the RAW section and the look files), 360° metadata with the starting view, File info. |
 | `src/app/street_ui.rs` | Street View panel, its checks, the account and publish windows, background polling. |
+| `src/app/open_in_ui.rs` | Open in another app: menu, dialogs, Settings list, reload, the section with lost metadata, self-test phases 70 to 75. |
 | `src/app/export_ui.rs` | Export window. |
 | `src/widgets.rs` | Every control, window, message and status line of the interface, with names for screen readers. A test keeps hand-made styling out of the panels. |
 | `src/app/retouch_ui.rs` | Retouch panel, brush input and marks overlay in the 360° view, background fixes and rebuilds, retouch self-test phases. |
@@ -75,6 +76,8 @@ never change the person's settings.
 | `src/rawjob.rs` | Off-UI RAW jobs: DNG read, stitching an open photo again from its kept lens image (`restitch`), quick preview, RawTherapee run, stitch, 16-bit output, INSP decode/stitch, profile definitions (`PROFILES`). |
 | `src/rawengine.rs` | Optional RawTherapee engine: approved version list (`assets/raw/engines.json`), download, SHA-256 check, extraction, portable/installed discovery, state file, Job Object cleanup. |
 | `src/streetview.rs` | Street View Publish API: OAuth 2.0 for desktop apps with PKCE and a loopback redirect listener, token storage in `%APPDATA%\Pano360`, upload request and response parsing. |
+| `src/otherapps.rs` | Other programs: their list (`OtherApp`), starting one with the photo, and `Watch`, which reports when a file has a new, complete state. |
+| `src/metaloss.rs` | Metadata before and after another app (`Before`): what is lost, and restoring it with the image data untouched. |
 | `src/svmark.rs` | Writes/reads Pano360's Street View marker (`Pano360SV:*` XMP namespace) into the photo losslessly; history fallback file. |
 | `src/clip.rs` | Right-click clipboard menus for text and number fields (Cut/Copy/Paste/Select all, Copy/Paste value). |
 | `src/theme.rs` | Colors, fonts and sizes as named constants, egui style. |
@@ -137,6 +140,11 @@ Balanced table and Reduce blue tint first (RAW only) and the view/export/save pa
 changes, sign-in, existing marker). Publishing asks for confirmation, uploads in the background, then
 `svmark::write_file` writes the returned photo ID/link/time as a metadata-only XMP change with the
 normal backup rule.
+
+**Another app.** `App::open_in` saves first when needed (`Action::OpenIn` runs after the save) and `hand_over` starts the
+program once the saved JPEG is open. `App::handed` remembers the metadata of these files for the session. `poll_outside` watches
+the open one: a file that differs from `Doc::jpeg` is reloaded, or `reload_dialog` asks when there is unsaved work, and
+`save_now` then saves to a new file. `check_handed` fills `App::lost`; `restore_lost` writes the metadata back.
 
 **RAW profile switching.** `App::start_profile_switch` keeps the current panorama visible and
 editable, runs a new development of the same DNG, and on completion keeps the previous development

@@ -258,6 +258,24 @@ In File Explorer, right-click a JPEG, select **Open with → Choose another app*
 to move through the selection. ONE X2 360° photos (`.insp`), RAW files and JPEG panoramas can be
 opened the same way.
 
+## Edit in another app
+
+1. Click **Open in another app** in the top bar, then **Add app…**, and choose the program (`.exe`) once. **Settings → Other
+   apps** renames or removes entries.
+2. Choose the program from the same menu, or press Ctrl+Shift+E for the one used last. It gets the whole flat 2:1 panorama.
+   A JPEG without changes opens directly. Unsaved changes are saved first, and a DNG or INSP photo is saved as a new JPEG.
+3. Edit the photo there and save it **to the same JPEG file**. Pano360 reloads it by itself and keeps the view. If you also
+   have unsaved changes in Pano360, it asks first.
+
+If the other app dropped the 360° tags, location, date, camera or other XMP data, the 360° metadata panel lists it. **Restore**
+puts it back without touching the picture; **Dismiss** keeps the file as it is. A lost color profile is only reported. Restoring
+location, date or camera brings back the original EXIF block, so EXIF values added by the other app are replaced.
+
+- With **Keep .bak backup** on, the original JPEG is copied to `name.jpg.bak` before the other app gets it.
+- Every save in the other app encodes the JPEG again, so use its highest quality.
+- Edits made in Pano360 before that can no longer be changed one by one. A DNG can always be opened again.
+- Files saved under another name or in another format are not picked up.
+
 ## Keys
 
 | Key | Action |
@@ -274,6 +292,7 @@ opened the same way.
 | Ctrl+Z / Ctrl+Y (or Ctrl+Shift+Z) | Undo / Redo edits (tags, starting view, Turn/Tilt/Roll – up to 100 steps per photo) |
 | Ctrl+C / Ctrl+X / Ctrl+V / Ctrl+A | Copy, cut, paste, select all in any input field (also on right-click) |
 | Ctrl+E | Export (flat photo of the view, or 360° copy) |
+| Ctrl+Shift+E | Open in the other app used last |
 | Retouch: left mouse / Move / Space+drag or right-drag / Alt+click | Paint marks or clone / look around / look around while painting / pick clone source |
 | Retouch: Ctrl+Z | Take back the last brush stroke (with marks pending), else undo the last fix |
 | Retouch: Delete / Backspace | Clear all pending marks |
@@ -341,7 +360,7 @@ show it too (GNU toolchain only; with MSVC the window icon still works).
   colors at 100 %; lower the amount if so. Soft, Vivid and Embedded are not offered for the ONE X2 yet.
 - Reduce blue tint was tested on Natural photos of one X5. It cannot tell a blue cast from an object that really is
   pale blue, and strong blue light next to a window stays.
-- After Tilt or Roll, the embedded EXIF thumbnail can still show the old framing.
+- After Tilt or Roll, or after Restore, the embedded EXIF thumbnail can still show the old picture.
 - Tilt/Roll need a full 360 × 180° image. Partial panoramas can be viewed and tagged, and turned when they cover
   the full 360° horizontally.
 - Main XMP packets larger than 64 KB (rare) can't be rewritten. Extended XMP segments are kept as they are.

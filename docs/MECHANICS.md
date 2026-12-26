@@ -154,6 +154,7 @@ Full description: docs/RAW.md.
 | Huffman tables | optimized (smaller file, no quality cost) | `quality::encode` |
 | Quality estimate shown | closest libjpeg 1–100 scale for the file's tables | `quality::estimate_quality` |
 | Backup | `name.jpg.bak` before the first overwrite, on by default, never replaced | `save` |
+| Outside change check | once per second while another app has the open photo; counts after two equal checks and a complete JPEG | `otherapps::POLL`, `otherapps::Settle` |
 | Largest XMP packet | 65 533 bytes; padding is trimmed first if needed | `Jpeg::set_xmp` in src/jpeg.rs |
 
 ## Street View publishing
@@ -177,6 +178,7 @@ Full description: docs/RAW.md.
 | `1`–`4` | lens presets |
 | `F` | 360° ↔ flat |
 | Ctrl+E | export |
+| Ctrl+Shift+E | open in the other app used last |
 | Retouch: left mouse / Move / Space+drag or right-drag / Alt+click / Esc | paint or clone / look around / look around while painting / clone source / end brush |
 | F11 | full screen |
 | `G` | horizon guides |
