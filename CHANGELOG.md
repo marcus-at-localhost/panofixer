@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.12.0] - 2026-12-27
+
 ### Added
 
 - **X5 360° photos (INSP)**: drop an original X5 `.insp` (11904 × 5952) into the window and Pano360 stitches it with the lens
