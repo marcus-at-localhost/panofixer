@@ -359,5 +359,5 @@ In `src/app/shell.rs`, extend `dots_show_missing_and_changed`: `Marks { lost: tr
   - `MECHANICS.md` and `mechanics.json`: outside change check, 1 s, two equal checks, `otherapps::POLL`; the shortcut.
   - `ARCHITECTURE.md`: source map and data flow. `DESIGN.md`: top bar and the 360° metadata panel. `ROADMAP.md`: remove 5b. `STATUS.md`: state and the check results.
 - [x] **Step 4: Refresh the screenshot:** `target\debug\pano360.exe --screenshot docs\pano360.png`, look at it, and go through the checklist in `DESIGN.md`.
-- [ ] **Step 5: One round trip by hand** with a program the person uses, for a JPEG copy and a DNG. Ask the person to do it if no program is available, and record the result in `STATUS.md`. Do not claim it before it is done.
+- [x] **Step 5: One round trip by hand** with a program the person uses, for a JPEG copy and a DNG. Ask the person to do it if no program is available, and record the result in `STATUS.md`. Do not claim it before it is done.
 - [x] **Step 6: Run** `cargo test`, then commit `Check and document editing in another app`. Offer the person a release; do not publish.

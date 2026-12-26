@@ -2,11 +2,11 @@
 
 _Last updated: 2026-12-26, after opening photos in another app. Update this file after every completed task._
 
-**Open in another app (unreleased):** hands the saved JPEG to a registered program, reloads it after that program saves, and
+**Open in another app (0.11.0):** hands the saved JPEG to a registered program, reloads it after that program saves, and
 reports and restores lost metadata (D30, [ARCHITECTURE.md](ARCHITECTURE.md)). Verification on 2026-12-26 (Windows x64 GNU): 190
 unit tests passed, 4 ignored; the self-test passed without a DNG (20 of 20 steps) and with a real X5 DNG (24 of 24). The new
-steps change the file like another app would, but do not start one; a unit test starts a real process.
-- Not tested: a round trip by hand with a real photo editor, for a JPEG and for a DNG.
+steps change the file like another app would, but do not start one; a unit test starts a real process. A round trip by hand
+with a photo editor worked on 2026-12-26.
 - Known limits: single XMP values that another app drops from a packet it keeps (such as a rating) are not reported. After
   Cancel in "Reload photo?" and discarding the changes, the old picture stays until the photo is opened or handed over again.
   "Save as copy…" there does not include painted marks that were not removed yet.
