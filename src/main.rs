@@ -15,6 +15,7 @@ mod lut;
 mod meadow;
 mod jpeg;
 mod metaloss;
+mod otherapps;
 mod quality;
 mod rawengine;
 mod rawjob;

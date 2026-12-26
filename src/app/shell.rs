@@ -518,6 +518,7 @@ mod tests {
         let old = r#"{"keep_backup":false,"quality":88,"show_panel":true,"folds":{"file":true,"color":false}}"#;
         let s: Settings = serde_json::from_str(old).unwrap();
         assert!(!s.keep_backup && s.quality == 88 && s.show_panel && s.panel == PanelId::View);
+        assert!(s.other_apps.is_empty() && s.last_app.is_none());
     }
 
     /// Settings from before the camera-matched method: the old choice does not carry over.

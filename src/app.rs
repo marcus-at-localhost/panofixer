@@ -7,6 +7,7 @@ use crate::streetview::{self as sv, Account, Published};
 use crate::exif::{self, PhotoInfo};
 use crate::grade::{self, Grade};
 use crate::{balanced, bluetint, lut, rawengine, rawjob, retouch, svmark, x5};
+use crate::otherapps::{self, OtherApp, Watch};
 use crate::theme::{self, ACCENT, CANVAS, DIM, LINE, TEXT};
 use eframe::egui::{
     self, Align, Align2, Color32, ColorImage, CornerRadius, Key, Layout, Margin, Pos2, Rect, Sense,
@@ -67,6 +68,9 @@ struct Settings {
     retouch_ai: bool,
     /// Retouch: the preferred AI model is the small one (else LaMa).
     retouch_ai_small: bool,
+    /// Programs the person opens photos in, and the one used last.
+    other_apps: Vec<OtherApp>,
+    last_app: Option<PathBuf>,
 }
 
 impl Default for Settings {
@@ -90,6 +94,8 @@ impl Default for Settings {
             seam_flow: false,
             retouch_ai: false,
             retouch_ai_small: false,
+            other_apps: Vec::new(),
+            last_app: None,
         }
     }
 }
