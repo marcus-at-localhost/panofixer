@@ -1,6 +1,13 @@
 # Status
 
-_Last updated: 2026-12-26, after the 0.11.0 release. Update this file after every completed task._
+_Last updated: 2026-12-27, after X5 INSP support. Update this file after every completed task._
+
+**X5 360° photos (unreleased):** X5 INSPs (11904 × 5952) open, stitch and level ([INSP.md](INSP.md), D31); X5 DNGs with a long
+motion record are level too. Verification on 2026-12-27 (Windows x64 GNU): 192 unit tests passed, 4 ignored; the self-test passed
+with a real X5 DNG that used to be tilted (24 of 24). All 11 X5 INSPs at hand were stitched. Two compared at full size with
+their DNGs match to about 0.1 px. Two ONE X2 INSPs are pixel-identical to 0.11.0. Stitching takes about 7 to 8 s.
+- Not tested: a second X5 body, INSPs from other firmware than 1.14.21. X5 5888 × 2944 photos stay refused.
+- Color check of ten pairs: [RESEARCH.md](RESEARCH.md). Open: gray overcast skies and blue window light in dim rooms.
 
 **Open in another app (0.11.0):** hands the saved JPEG to a registered program, reloads it after that program saves, and
 reports and restores lost metadata (D30, [ARCHITECTURE.md](ARCHITECTURE.md)). Verification on 2026-12-26 (Windows x64 GNU): 190

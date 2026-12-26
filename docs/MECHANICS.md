@@ -107,7 +107,7 @@ Full description: docs/GRADING.md.
 | 360° photos (INSP) | `Insta360 ONE X2` 6080 × 3040 or `Insta360 X5` 11904 × 5952, orientation 1, 3 JPEG components, valid lens calibration after the image data; other modes refused with model and size | `x5::Insp::parse`, `x5::identify` |
 | X5 photo lens images | sensor image without 288 px on each side, enlarged from 5376 to 5952 (× 1.107) | `Layout::lens_crop`, `Layout::lens_zoom` |
 | Photo output | stitched like a developed panorama: 6080 × 3040 or 11904 × 5952, JPEG quality 95, 4:4:4, GPano full sphere, EXIF of the photo, orientation 1, color profile kept; suggested name `<name>-stitched.jpg`; the photo is never written | `rawjob::run_insp`, `App::save_as` |
-| Leveling | X5: gravity records in the DNG or INSP (median); ONE X2: none, as shot | `x5::Geometry::for_capture` |
+| Leveling | X5: gravity samples within 0.05 s of the capture in the DNG or INSP (median); ONE X2: none, as shot | `x5::Geometry::for_capture` |
 | Time (test PC) | ONE X2: develop 3–4 s, stitch 0.6–0.7 s, encode 0.6–0.8 s; X5: develop 12–16 s, stitch 1.3–2.7 s, encode 1.3–2.4 s | measured, `--develop` |
 | Default file name | `<name>-<Profile>.jpg` (`-Natural-Balanced` with Balanced) next to the DNG | `App::save_as` |
 

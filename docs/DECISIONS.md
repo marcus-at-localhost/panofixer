@@ -353,3 +353,12 @@ because the stitched panorama has 8 bits per color.
 **Cost:** Edits made before the handover are baked in, and the other app encodes the JPEG once more. Changed EXIF is not
 merged: Restore replaces the whole EXIF block. The end of the other program says nothing, because many programs pass the file
 to a window that is already open; so the file is checked once per second.
+
+## D31 – X5 photos (INSP) keep the camera's colors and use the DNG's calibration
+
+**Decision:** X5 INSPs (11904 × 5952) use the lens calibration of the DNG with a crop of 288 px and an enlargement of 1.107
+(`Layout::lens_crop`). RAW profiles, Balanced and Reduce blue tint stay DNG-only. Leveling uses only motion samples around the
+capture time, for DNGs too.
+**Why:** The first version assumed the DNG's lens frame because size and records are the same; it ghosted at the seam. Comparing
+pairs showed the crop, and then a match to about 0.1 px. The color corrections were measured on Natural developments only. Long
+motion records left 4 of 64 DNGs unleveled (outside the window read) and tilted 2 of 11 INSPs in the first version.

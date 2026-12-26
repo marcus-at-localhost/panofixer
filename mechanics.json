@@ -612,7 +612,7 @@
   {
    "name": "RAW leveling",
    "group": "raw",
-   "value": "X5 from gravity records; ONE X2 none (manual)",
+   "value": "X5 from gravity samples within 0.05 s of the capture; ONE X2 none (manual)",
    "source": "src/x5.rs Geometry::for_capture"
   },
   {

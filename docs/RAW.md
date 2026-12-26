@@ -173,7 +173,7 @@ time from outside the executable.
 
 Port of `project` and `render_dual` from the study's `dual_render.py`:
 
-- The compact calibration record in the last 160 kB, `2_<12 numbers>_<canvas w>_<canvas h>_`, gives per lens radial
+- The compact calibration record at the end of the file (last 1 MB), `2_<12 numbers>_<canvas w>_<canvas h>_`, gives per lens radial
   scale, center x, center y, two angles of unknown meaning and roll. The first three are scaled by sensor width /
   canvas width (ONE X2 canvas 3040 × 6080, X5 10752 × 5376). The record must start at a field boundary and is
   validated: 12 finite numbers, the right canvas, radius 0.40–0.60 of a lens square, each center within 10 % of its
@@ -199,7 +199,9 @@ Ported from the study's `x5.py`:
 - Lens centers from the extended calibration record (fields 2/3 and 18/19, scaled 11904 / 10752, each checked to lie
   in its own lens half) plus fixed offsets. Lens 1 is lens 0 rotated by `diag(−1, 1, −1)` and a small rotation
   vector (−0.0024, 0.0027, 0.0078).
-- Leveling from the gravity records (type 3) in the trailer: median of the samples.
+- Leveling from the gravity records (type 3) in the trailer: median of the samples within 0.05 s of the capture. Its time is
+  field 24 of the metadata record (type 1), in microseconds on the same clock. Usually the record covers just that span; some
+  photos (often the first after switching on) hold 7 to 10 s, in which the camera is still being moved.
 - Seam blend weight `clip(0.5 + 12·z)`.
 
 ### Camera-matched X5 geometry (`x5-factory-1`, the default)

@@ -8,6 +8,11 @@
   calibration in the photo, aligns the seams and levels the horizon. It takes a few seconds, needs no RAW engine and keeps
   the camera's own colors. X5 5888 × 2944 photos are still refused.
 
+### Fixed
+
+- **Tilted X5 RAW photos:** Some X5 DNGs, often the first photo after switching the camera on, opened with a tilted horizon.
+  They are level now. Open the DNG again to use it; saved files do not change.
+
 ## [0.11.0] - 2026-12-26
 
 ### Added

@@ -27,7 +27,8 @@ use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// Bytes at the end of a DNG that hold the calibration and motion records.
-pub const TRAILER: usize = 160_000;
+/// Usually about 60 kB; with 10 s of motion samples (often the first photo after switching on) about 200 kB.
+pub const TRAILER: usize = 1_000_000;
 
 // ---- Cameras, file formats and stored layouts -------------------------------------------------------
 //
@@ -823,41 +824,94 @@ fn calibration(trailer: &[u8]) -> Option<[[f64; 2]; 2]> {
     ok.then_some(c)
 }
 
-/// Rotation that levels the horizon, from the camera's gravity samples (record type 3:
-/// 20-byte samples, gravity axes in camera order). `None` if no plausible reading exists.
-fn gravity_level(trailer: &[u8]) -> Option<[[f64; 3]; 3]> {
-    let mut end = trailer.len().checked_sub(72)?;
-    for _ in 0..16 {
-        if end < 6 {
-            break;
-        }
-        let kind = trailer[end - 5];
-        let len = u32::from_le_bytes(trailer[end - 4..end].try_into().ok()?) as usize;
+/// The camera's trailing records, last one first, as (kind, data): each is followed by its version, kind
+/// and length, and the file ends with 72 other bytes.
+fn trailing_records(trailer: &[u8]) -> Vec<(u8, &[u8])> {
+    let mut out = Vec::new();
+    let Some(mut end) = trailer.len().checked_sub(72) else { return out };
+    while out.len() < 16 && end >= 6 {
+        let len = u32::from_le_bytes([trailer[end - 4], trailer[end - 3], trailer[end - 2], trailer[end - 1]]) as usize;
         let Some(start) = (end - 6).checked_sub(len) else { break };
-        if kind == 3 && len % 20 == 0 && len > 0 {
-            let n = len / 20;
-            let mut cols = [Vec::with_capacity(n), Vec::with_capacity(n), Vec::with_capacity(n)];
-            for i in 0..n {
-                for (c, col) in cols.iter_mut().enumerate() {
-                    let o = start + i * 20 + (4 + c) * 2;
-                    col.push(u16::from_le_bytes([trailer[o], trailer[o + 1]]) as f64);
-                }
-            }
-            let g: Vec<f64> = cols.iter_mut().map(|c| median(c) - 32768.0).collect();
-            let norm = (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]).sqrt();
-            if (850.0..1200.0).contains(&norm) {
-                let down = [g[2] / norm, -g[0] / norm, g[1] / norm];
-                // axis = (0, 1, 0) × down
-                let axis = [down[2], 0.0, -down[0]];
-                let an = (axis[0] * axis[0] + axis[2] * axis[2]).sqrt();
-                if an < 1e-6 {
-                    return Some([[1.0, 0.0, 0.0], [0.0, down[1], 0.0], [0.0, 0.0, down[1]]]);
-                }
-                let ang = down[1].clamp(-1.0, 1.0).acos() / an;
-                return Some(rotvec([axis[0] * ang, axis[1] * ang, axis[2] * ang]));
+        out.push((trailer[end - 5], &trailer[start..end - 6]));
+        end = start;
+    }
+    out
+}
+
+/// Capture time in microseconds from the metadata record (kind 1, protocol buffer field 24), on the
+/// clock of the motion samples.
+fn capture_time(meta: &[u8]) -> Option<u64> {
+    let mut i = 0;
+    let varint = |i: &mut usize| -> Option<u64> {
+        let mut v = 0u64;
+        for shift in (0..64).step_by(7) {
+            let b = *meta.get(*i)?;
+            *i += 1;
+            v |= ((b & 127) as u64) << shift;
+            if b < 128 {
+                return Some(v);
             }
         }
-        end = start;
+        None
+    };
+    while i < meta.len() {
+        let tag = varint(&mut i)?;
+        match tag & 7 {
+            0 => {
+                let v = varint(&mut i)?;
+                if tag >> 3 == 24 {
+                    return Some(v);
+                }
+            }
+            1 => i += 8,
+            2 => {
+                let n = varint(&mut i)?;
+                i = i.checked_add(usize::try_from(n).ok()?)?;
+            }
+            5 => i += 4,
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// Motion samples this close to the capture count for leveling, in microseconds. The usual record
+/// covers exactly this span.
+const LEVEL_SPAN: u64 = 50_000;
+
+/// Rotation that levels the horizon, from the camera's gravity samples (record type 3: 20-byte
+/// samples, a time and gravity axes in camera order) around the capture. Some photos hold several
+/// seconds of motion, in which the camera was still being moved. `None` if no plausible reading exists.
+fn gravity_level(trailer: &[u8]) -> Option<[[f64; 3]; 3]> {
+    let records = trailing_records(trailer);
+    let capture = records.iter().filter(|r| r.0 == 1).find_map(|r| capture_time(r.1));
+    for (_, rec) in records.iter().filter(|r| r.0 == 3 && !r.1.is_empty() && r.1.len() % 20 == 0) {
+        let time = |s: &[u8]| u64::from_le_bytes([s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]]);
+        let mut samples: Vec<&[u8]> = rec.chunks_exact(20).collect();
+        let span = time(samples[samples.len() - 1]).saturating_sub(time(samples[0]));
+        if span > 2 * LEVEL_SPAN {
+            let Some(t) = capture else { continue };
+            samples.retain(|s| time(s).abs_diff(t) <= LEVEL_SPAN);
+            if samples.is_empty() {
+                continue;
+            }
+        }
+        let g: [f64; 3] = std::array::from_fn(|c| {
+            let mut v: Vec<f64> = samples.iter().map(|s| u16::from_le_bytes([s[8 + 2 * c], s[9 + 2 * c]]) as f64).collect();
+            median(&mut v) - 32768.0
+        });
+        let norm = (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]).sqrt();
+        if (850.0..1200.0).contains(&norm) {
+            let down = [g[2] / norm, -g[0] / norm, g[1] / norm];
+            // axis = (0, 1, 0) × down
+            let axis = [down[2], 0.0, -down[0]];
+            let an = (axis[0] * axis[0] + axis[2] * axis[2]).sqrt();
+            if an < 1e-6 {
+                return Some([[1.0, 0.0, 0.0], [0.0, down[1], 0.0], [0.0, 0.0, down[1]]]);
+            }
+            let ang = down[1].clamp(-1.0, 1.0).acos() / an;
+            return Some(rotvec([axis[0] * ang, axis[1] * ang, axis[2] * ang]));
+        }
     }
     None
 }
@@ -1264,7 +1318,7 @@ impl Shared {
 }
 
 impl Geometry {
-    /// Geometry of one capture from the records in its file: the last 160 kB of a DNG, everything
+    /// Geometry of one capture from the records in its file: the last 1 MB of a DNG, everything
     /// after the image data of an INSP.
     ///
     /// The layout lists the geometries it supports, default first. `choice` moves the chosen one
@@ -1977,6 +2031,56 @@ mod tests {
                 assert!((l[i][j] - e).abs() < 1e-9, "{l:?}");
             }
         }
+    }
+
+    /// Trailing records as the camera writes them: data, version, kind, length; then 72 bytes.
+    fn motion_file(capture: Option<u64>, samples: impl Iterator<Item = (u64, [i32; 3])>) -> Vec<u8> {
+        let mut motion = Vec::new();
+        for (t, g) in samples {
+            motion.extend_from_slice(&t.to_le_bytes());
+            for v in g.into_iter().chain([0; 3]) {
+                motion.extend_from_slice(&((v + 32768) as u16).to_le_bytes());
+            }
+        }
+        // Metadata: a text field, a 64-bit field and the capture time (field 24, a varint).
+        let mut meta = vec![0x0A, 3, b'a', b'b', b'c', 0xC9, 0x01];
+        meta.extend_from_slice(&1.5f64.to_le_bytes());
+        if let Some(mut t) = capture {
+            meta.extend_from_slice(&[0xC0, 0x01]);
+            while t > 127 {
+                meta.push(t as u8 | 128);
+                t >>= 7;
+            }
+            meta.push(t as u8);
+        }
+        let mut f = Vec::new();
+        for (kind, data) in [(3u8, motion), (1, meta)] {
+            f.extend_from_slice(&data);
+            f.extend_from_slice(&[0, kind]);
+            f.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        }
+        f.extend(std::iter::repeat_n(0u8, 72));
+        f
+    }
+
+    #[test]
+    fn leveling_uses_the_moment_of_the_capture() {
+        // Ten seconds of motion; the camera is upright only around the capture at 0.9 s.
+        let long = |capture| {
+            motion_file(capture, (0..10_000u64).map(|i| (9_000_000 + i * 1000, if (800..1000).contains(&i) { [-1000, 0, 0] } else { [0, -1000, 0] })))
+        };
+        let upright = gravity_level(&long(Some(9_900_000))).unwrap();
+        assert!((upright[0][0] - 1.0).abs() < 1e-9 && (upright[1][1] - 1.0).abs() < 1e-9, "{upright:?}");
+        // Without a usable time, a long record says nothing about the capture.
+        assert!(gravity_level(&long(None)).is_none());
+        assert!(gravity_level(&long(Some(1))).is_none());
+        // The usual record of 0.1 s around the capture works either way.
+        let short = |capture| motion_file(capture, (0..100u64).map(|i| (512_814_250 + i * 1000, [-836, -567, 165])));
+        let a = gravity_level(&short(Some(512_864_250))).unwrap();
+        assert_eq!(Some(a), gravity_level(&short(None)));
+        assert!((a[1][1] - 836.0 / 1023.5).abs() < 1e-3, "{a:?}");
+        // The window for a DNG reaches past the longest record seen (10 s, 200 kB).
+        assert!(TRAILER > 2 * long(None).len());
     }
 
     #[test]

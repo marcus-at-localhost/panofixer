@@ -39,6 +39,21 @@ The JPEG is a preference reference, not a measured color target.
   (28 of 31 photos closer), ONE X2 4.94° to 3.61° (30 of 37). At 50 %: 2.68° and 4.09°.
 - Weak spots: deep blue and bright blue get worse on X5 (2.84° to 3.91°). No color chart, no second body.
 
+## X5 DNG look against the camera's INSP colors (2026-12-27)
+
+Ten X5 pairs of the same shot (firmware 1.14.21), stitched the same way: the DNG as it opens (Natural, Reduce blue tint 60 %)
+against the INSP. CIE Lab, one camera, no color chart. Nothing was changed because of it.
+
+- **Works:** neutral surfaces are closer to neutral than the camera's on six photos (b* -0.1 to -0.7, camera -0.7 to -2.9).
+  Orange wood agrees within 2 degrees of hue on three photos.
+- **Darker:** by 8 to 12 L* on the four daylight photos, 2 to 6 in rooms, equal in an exhibition with spotlights.
+- **Yellow** is 8 to 14 degrees greener than the camera's, green mostly 7 to 10. For the apple-green wall that is the right
+  direction.
+- **Weak spot, overcast sky:** Reduce blue tint takes a pale blue sky from b* -13.8 to -5.7 (camera -12.5); it looks gray.
+- **Weak spot, dim rooms with window light:** a white window recess stays blue (Natural -23, reduced -13, camera -9) and a
+  white ceiling turns cool (Natural -4, reduced -3, camera +8). One amount for the whole photo cannot fix this without taking
+  more color from the sky.
+
 ## RAW profiles
 
 - The X5 DNG carries a small hue/saturation map (the same in all 64 files); ONE X2 files have none. Using the

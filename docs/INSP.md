@@ -33,7 +33,7 @@ and leaves nothing behind. The result opens as a new panorama, as a developed RA
 - After saving, the saved JPEG opens as an ordinary photo. Metadata-only saves from then on keep
   the image data byte for byte, like for any panorama JPEG.
 
-X5 photos are leveled from the camera's gravity record; ONE X2 photos stay as shot.
+X5 photos are leveled from the camera's gravity record at the time of the capture; ONE X2 photos stay as shot.
 
 RAW-only controls are not shown for these panoramas: the RAW section in Color (profiles, Reduce blue tint and
 Balanced), the engine setup and the link back to the DNG. **Align seams**
