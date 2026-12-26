@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.11.0] - 2026-12-26
+
 ### Added
 
 - **Edit in another app:** Add your other programs once and open the current panorama in them from the top bar or with
