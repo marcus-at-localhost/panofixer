@@ -2,7 +2,7 @@
 
 _Last updated: 2026-12-27, after the aspect ratio returned to the footer. Update this file after every completed task._
 
-**Aspect ratio in the footer (unreleased):** the redesign (0.8.0) had left it only in the View panel and Export, labeled
+**Aspect ratio in the footer (0.12.1):** the redesign (0.8.0) had left it only in the View panel and Export, labeled
 *Frame*; it is now also in the footer and called *Aspect ratio* everywhere. The list shows a check mark and the shape of each choice. In a narrow window the footer drops the field of view
 while there are unsaved changes. Checked at 1920 × 1009 and 960 × 600; 193 unit tests and the self-test (20 of 20) passed.
 
@@ -191,7 +191,8 @@ are unchanged. The gap to the camera JPEG remains open for a future decision.
 
 ## Snapshot
 
-- **Version:** 0.12.0 is the latest release (2026-12-27). It adds X5 INSP photos and levels X5 DNGs with a long motion
+- **Version:** 0.12.1 is the latest release (2026-12-27). It puts the aspect ratio back in the footer; its published
+  file is not yet downloaded or checked. 0.12.0 added X5 INSP photos and levels X5 DNGs with a long motion
   record. 0.11.0 added opening the panorama in another app. 0.10.1 added noise
   reduction and sharpening for X5 RAW photos; 0.10.0 added Reduce blue tint. 0.9.0 brought camera-matched stitching for the X5 and ONE X2, the
   Stitching panel and the lens seam marker. The published 0.12.0 file passed its checksum and the self-test
