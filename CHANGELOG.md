@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.12.1] - 2026-12-27
+
 ### Changed
 
 - **Aspect ratio is back beside the picture:** Choose Free, 1:1, 9:16, 16:9, 4:3, 3:4 or 2.35:1 in the footer, with any
