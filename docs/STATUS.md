@@ -3,7 +3,7 @@
 _Last updated: 2026-12-27, after the aspect ratio returned to the footer. Update this file after every completed task._
 
 **Aspect ratio in the footer (unreleased):** the redesign (0.8.0) had left it only in the View panel and Export, labeled
-*Frame*; it is now also in the footer and called *Aspect ratio* everywhere. In a narrow window the footer drops the field of view
+*Frame*; it is now also in the footer and called *Aspect ratio* everywhere. The list shows a check mark and the shape of each choice. In a narrow window the footer drops the field of view
 while there are unsaved changes. Checked at 1920 × 1009 and 960 × 600; 193 unit tests and the self-test (20 of 20) passed.
 
 **X5 360° photos (0.12.0):** X5 INSPs (11904 × 5952) open, stitch and level ([INSP.md](INSP.md), D31); X5 DNGs with a long

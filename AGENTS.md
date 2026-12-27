@@ -88,6 +88,9 @@ target\debug\pano360.exe --screenshot shots\now.png
 
 - **Use debug builds for everyday checks**, including the self-test and screenshots. They are optimized too and
   rebuild in seconds; a release build takes minutes.
+- **Always leave a current debug build for the person.** End every code change with `cargo build`, so that
+  `target\debug\pano360.exe` has the change, and name that file in the reply. `publish.ps1` deletes the debug build:
+  build again after a release. If the file is locked, ask the person to close the program.
 - **Build release versions locally only for speed tests.** GitHub Actions builds the published executable.
 - **`dist\` holds only the published GitHub build**, which the person uses for their own work. Never copy a local
   build there. After a release, when the GitHub build has finished, download `pano360.exe` and

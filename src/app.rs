@@ -130,8 +130,8 @@ enum Aspect {
 }
 
 impl Aspect {
-    fn choices() -> [w::Choice<'static, Aspect>; 7] {
-        Self::ALL.map(|a| w::Choice { value: a, label: a.label(), icon: "", tip: "", blocked: None })
+    fn choices() -> [w::Ratio<Aspect>; 7] {
+        Self::ALL.map(|a| w::Ratio { value: a, label: a.label(), ratio: a.ratio() })
     }
 
     const ALL: [Aspect; 7] = [Aspect::Free, Aspect::R1x1, Aspect::R9x16, Aspect::R16x9, Aspect::R4x3, Aspect::R3x4, Aspect::R235x1];

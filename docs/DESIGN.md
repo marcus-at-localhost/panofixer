@@ -127,7 +127,7 @@ is missing, add it to `src/widgets.rs`. A test there fails when a panel styles a
 | A number | **Slider row**: label left, value right, full-width track below |
 | 2 to 4 modes with short names | **Segmented control** |
 | 2 to 4 tools or looks that an icon explains | **Tiles**: icon over label |
-| 5 or more choices, or long names | **Drop-down**; in the footer an icon with the value |
+| 5 or more choices, or long names | **Drop-down**; the aspect ratio list also shows each shape |
 | On or off | **Checkbox**; an icon toggle in a toolbar |
 | A fact | **Value row**: label left, value right |
 

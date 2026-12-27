@@ -6,7 +6,7 @@
 
 - **Aspect ratio is back beside the picture:** Choose Free, 1:1, 9:16, 16:9, 4:3, 3:4 or 2.35:1 in the footer, with any
   panel open. Since 0.8.0 it was only in the View panel and in Export, where it was called *Frame*. It is now called *Aspect ratio* everywhere,
-  and the list shows all choices without scrolling.
+  and the list shows every choice with its shape.
 
 ## [0.12.0] - 2026-12-27
 

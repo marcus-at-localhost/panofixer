@@ -303,9 +303,13 @@ pub fn tiles<T: Copy + PartialEq>(ui: &mut Ui, value: Option<T>, items: &[Choice
 
 /// Label left, current choice right; the list opens below. Returns the clicked entry.
 pub fn dropdown<T: Copy + PartialEq>(ui: &mut Ui, label: &str, value: T, items: &[Choice<T>]) -> Option<T> {
+    let current = items.iter().find(|i| i.value == value).map(|i| i.label).unwrap_or("Custom");
+    dropdown_row(ui, label, current, |ui| entries(ui, value, items))
+}
+
+fn dropdown_row<T>(ui: &mut Ui, label: &str, current: &str, list: impl FnOnce(&mut Ui) -> Option<T>) -> Option<T> {
     let mut picked = None;
     row(ui, label, |ui| {
-        let current = items.iter().find(|i| i.value == value).map(|i| i.label).unwrap_or("Custom");
         ui.visuals_mut().widgets.inactive.weak_bg_fill = FIELD;
         ui.visuals_mut().widgets.inactive.bg_stroke = Stroke::new(1.0, EDGE);
         ui.visuals_mut().widgets.hovered.bg_stroke = Stroke::new(1.0, EDGE);
@@ -314,7 +318,7 @@ pub fn dropdown<T: Copy + PartialEq>(ui: &mut Ui, label: &str, value: T, items: 
             .height(LIST_MAX)
             .truncate()
             .selected_text(RichText::new(current).font(theme::body()))
-            .show_ui(ui, |ui| picked = entries(ui, value, items));
+            .show_ui(ui, |ui| picked = list(ui));
         shown.response.widget_info(|| WidgetInfo { current_text_value: Some(current.into()), ..WidgetInfo::labeled(Role::ComboBox, true, label) });
         focus_ring(ui, &shown.response);
     });
@@ -339,29 +343,82 @@ fn entries<T: Copy + PartialEq>(ui: &mut Ui, value: T, items: &[Choice<T>]) -> O
     picked
 }
 
-/// Drop-down in the footer: an icon and the current value. The tooltip is its name.
-pub fn bar_dropdown<T: Copy + PartialEq>(ui: &mut Ui, icon: &str, tip: &str, value: T, items: &[Choice<T>], blocked: Option<&str>) -> Option<T> {
+/// One aspect ratio to choose. `ratio` is width / height; `None` follows the window.
+#[derive(Clone, Copy)]
+pub struct Ratio<T> {
+    pub value: T,
+    pub label: &'static str,
+    pub ratio: Option<f32>,
+}
+
+/// Space for the outline of an aspect ratio.
+const SHAPE: Vec2 = Vec2::new(16.0, 14.0);
+
+/// Outline with the proportions of `ratio`; dashed when it follows the window.
+fn ratio_shape(ui: &Ui, center: Pos2, ratio: Option<f32>, color: Color32) {
+    let r = ratio.unwrap_or(SHAPE.x / 11.0);
+    let w = SHAPE.x.min(SHAPE.y * r);
+    let rect = Rect::from_center_size(center, Vec2::new(w, w / r));
+    let stroke = Stroke::new(1.3, color);
+    if ratio.is_some() {
+        ui.painter().rect_stroke(rect, CornerRadius::same(2), stroke, StrokeKind::Inside);
+    } else {
+        let corners = [rect.left_top(), rect.right_top(), rect.right_bottom(), rect.left_bottom(), rect.left_top()];
+        ui.painter().extend(egui::Shape::dashed_line(&corners, stroke, 3.0, 2.0));
+    }
+}
+
+/// The list of aspect ratios: check mark, name and shape in each row. Returns the clicked entry.
+fn ratio_entries<T: Copy + PartialEq>(ui: &mut Ui, value: T, items: &[Ratio<T>]) -> Option<T> {
     let mut picked = None;
-    let current = items.iter().find(|i| i.value == value).map(|i| i.label).unwrap_or("Custom");
-    ui.scope(|ui| {
-        if blocked.is_some() {
-            ui.disable();
+    for item in items {
+        let on = item.value == value;
+        let r = pressable(ui, Vec2::new(ui.available_width(), 28.0), Sense::click(), None);
+        r.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, item.label));
+        if on || r.hovered() {
+            ui.painter().rect_filled(r.rect, CornerRadius::same(R_CONTROL), HOVER);
         }
-        let v = &mut ui.visuals_mut().widgets;
-        v.inactive.weak_bg_fill = Color32::TRANSPARENT;
-        v.inactive.bg_stroke = Stroke::NONE;
-        v.hovered.bg_stroke = Stroke::NONE;
-        ui.spacing_mut().combo_width = 0.0;
-        let color = if blocked.is_some() { OFF } else { LABEL };
-        let shown = egui::ComboBox::from_id_salt(("bar", tip))
-            .height(LIST_MAX)
-            .selected_text(RichText::new(format!("{icon}  {current}")).font(theme::body()).color(color))
-            .show_ui(ui, |ui| picked = entries(ui, value, items));
-        let r = shown.response;
-        r.widget_info(|| WidgetInfo { current_text_value: Some(current.into()), ..WidgetInfo::labeled(Role::ComboBox, blocked.is_none(), name_of(tip)) });
+        let (left, right) = (r.rect.left_center(), r.rect.right_center());
+        if on {
+            ui.painter().text(left + Vec2::new(16.0, 0.0), Align2::CENTER_CENTER, ic::CHECK, theme::icon(14.0), TEXT);
+        }
+        ui.painter().text(left + Vec2::new(32.0, 0.0), Align2::LEFT_CENTER, item.label, theme::body(), TEXT);
+        ratio_shape(ui, right - Vec2::new(18.0, 0.0), item.ratio, LABEL);
         focus_ring(ui, &r);
+        if r.clicked() {
+            picked = Some(item.value);
+            ui.close();
+        }
+    }
+    picked
+}
+
+/// Drop-down row for the aspect ratio.
+pub fn ratio_dropdown<T: Copy + PartialEq>(ui: &mut Ui, label: &str, value: T, items: &[Ratio<T>]) -> Option<T> {
+    let current = items.iter().find(|i| i.value == value).map(|i| i.label).unwrap_or_default();
+    dropdown_row(ui, label, current, |ui| ratio_entries(ui, value, items))
+}
+
+/// Aspect ratio in the footer: the current shape and its name. The tooltip is the control's name.
+pub fn bar_ratio<T: Copy + PartialEq>(ui: &mut Ui, tip: &str, value: T, items: &[Ratio<T>], blocked: Option<&str>) -> Option<T> {
+    let current = items.iter().find(|i| i.value == value)?;
+    let color = if blocked.is_some() { OFF } else { LABEL };
+    let text = ui.painter().layout_no_wrap(current.label.into(), theme::body(), color);
+    let r = pressable(ui, Vec2::new(text.size().x + 54.0, 32.0), Sense::click(), blocked);
+    r.widget_info(|| WidgetInfo { current_text_value: Some(current.label.into()), ..WidgetInfo::labeled(Role::ComboBox, blocked.is_none(), name_of(tip)) });
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&r));
+    if (r.hovered() || open) && blocked.is_none() {
+        ui.painter().rect_filled(r.rect, CornerRadius::same(R_CONTROL), HOVER);
+    }
+    ratio_shape(ui, r.rect.left_center() + Vec2::new(16.0, 0.0), current.ratio, color);
+    ui.painter().galley(Pos2::new(r.rect.left() + 30.0, r.rect.center().y - text.size().y / 2.0), text, color);
+    ui.painter().text(r.rect.right_center() - Vec2::new(12.0, 0.0), Align2::CENTER_CENTER, ic::CARET_DOWN, theme::icon(11.0), color);
+    focus_ring(ui, &r);
+    let mut picked = None;
+    popup(&r, egui::RectAlign::TOP_END, 140.0, 6, |ui| picked = ratio_entries(ui, value, items));
+    if !open {
         explain(r, tip, blocked);
-    });
+    }
     picked
 }
 
@@ -537,14 +594,18 @@ pub fn bar_line(ui: &mut Ui) {
 
 /// Popup below a button. Esc or a click outside closes it.
 pub fn menu(button: &Response, width: f32, add: impl FnOnce(&mut Ui)) {
+    popup(button, egui::RectAlign::BOTTOM_END, width, 14, add);
+}
+
+fn popup(button: &Response, align: egui::RectAlign, width: f32, margin: i8, add: impl FnOnce(&mut Ui)) {
     egui::Popup::menu(button)
-        .align(egui::RectAlign::BOTTOM_END)
+        .align(align)
         .gap(6.0)
         .width(width)
         .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .frame(egui::Frame::new().fill(theme::CHROME).stroke(Stroke::new(1.0, EDGE)).corner_radius(theme::R_POPUP).inner_margin(14))
+        .frame(egui::Frame::new().fill(theme::CHROME).stroke(Stroke::new(1.0, EDGE)).corner_radius(theme::R_POPUP).inner_margin(margin))
         .show(|ui| {
-            ui.set_width(width - 28.0);
+            ui.set_width(width - 2.0 * margin as f32);
             ui.spacing_mut().item_spacing.y = 4.0;
             add(ui);
         });
@@ -1151,16 +1212,16 @@ mod tests {
 
     #[test]
     fn a_choice_in_the_footer_drop_down_is_returned() {
-        let items = ["Free", "1:1", "16:9"].map(|label| Choice { value: label, label, icon: "", tip: "", blocked: None });
+        let items = [("Free", None), ("1:1", Some(1.0)), ("16:9", Some(16.0 / 9.0))].map(|(label, ratio)| Ratio { value: label, label, ratio });
         for (blocked, expected) in [(None, Some("16:9")), (Some("Why"), None)] {
             let (mut rig, mut got) = (Rig::new(), None);
-            let mut ui = |ui: &mut Ui| got = bar_dropdown(ui, ic::CROP, "Aspect ratio", "Free", &items, blocked).or(got);
+            let mut ui = |ui: &mut Ui| got = bar_ratio(ui, "Aspect ratio", "Free", &items, blocked).or(got);
             rig.frame(vec![], &mut ui);
             let at = rig.rect(accesskit::Role::ComboBox, "Aspect ratio").center();
             rig.click(at, 1, &mut ui);
             rig.frame(vec![], &mut ui);
             if blocked.is_none() {
-                let at = rig.rect(accesskit::Role::Button, "16:9").center();
+                let at = rig.rect(accesskit::Role::RadioButton, "16:9").center();
                 rig.click(at, 1, &mut ui);
             }
             assert_eq!(got, expected);

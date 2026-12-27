@@ -30,14 +30,14 @@ impl App {
 
     /// Aspect ratio of the view and of exported photos.
     pub(super) fn aspect_choice(&mut self, ui: &mut Ui) {
-        if let Some(a) = w::dropdown(ui, "Aspect ratio", self.settings.aspect, &Aspect::choices()) {
+        if let Some(a) = w::ratio_dropdown(ui, "Aspect ratio", self.settings.aspect, &Aspect::choices()) {
             self.settings.aspect = a;
         }
     }
 
     /// The same choice in the footer, always in reach. Only the 360° view has a frame, so a choice shows it.
     pub(super) fn aspect_in_footer(&mut self, ui: &mut Ui, blocked: Option<&str>) {
-        if let Some(a) = w::bar_dropdown(ui, ic::CROP, "Aspect ratio", self.settings.aspect, &Aspect::choices(), blocked) {
+        if let Some(a) = w::bar_ratio(ui, "Aspect ratio", self.settings.aspect, &Aspect::choices(), blocked) {
             self.settings.aspect = a;
             self.mode = Mode::Sphere;
         }
