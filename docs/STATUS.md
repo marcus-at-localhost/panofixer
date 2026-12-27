@@ -191,11 +191,11 @@ are unchanged. The gap to the camera JPEG remains open for a future decision.
 
 ## Snapshot
 
-- **Version:** 0.12.1 is the latest release (2026-12-27). It puts the aspect ratio back in the footer; its published
-  file is not yet downloaded or checked. 0.12.0 added X5 INSP photos and levels X5 DNGs with a long motion
+- **Version:** 0.12.1 is the latest release (2026-12-27). It puts the aspect ratio back in the footer. 0.12.0 added X5 INSP
+  photos and levels X5 DNGs with a long motion
   record. 0.11.0 added opening the panorama in another app. 0.10.1 added noise
   reduction and sharpening for X5 RAW photos; 0.10.0 added Reduce blue tint. 0.9.0 brought camera-matched stitching for the X5 and ONE X2, the
-  Stitching panel and the lens seam marker. The published 0.12.0 file passed its checksum and the self-test
+  Stitching panel and the lens seam marker. The published 0.12.1 file passed its checksum and the self-test
   without a DNG (20 of 20).
 - **Code state:** The redesign changes the interface only. Saving, RAW development, stitching and retouch processing
   work as in 0.7.1.
