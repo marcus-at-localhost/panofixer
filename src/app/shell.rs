@@ -221,6 +221,9 @@ pub(super) enum SaveKind {
     Pixels,
 }
 
+/// Footer width that fits every readout beside every view tool.
+const FOOTER_ROOMY: f32 = 700.0;
+
 pub(super) fn save_text(k: SaveKind) -> &'static str {
     match k {
         SaveKind::Nothing => "",
@@ -425,6 +428,7 @@ impl App {
     pub(super) fn footer(&mut self, ui: &mut Ui) {
         let ctx = ui.ctx().clone();
         let has = self.doc.is_some();
+        let full = ui.available_width();
         ui.horizontal_centered(|ui| {
             if has {
                 ui.add_space(6.0);
@@ -432,9 +436,13 @@ impl App {
                 let heading = wrap360(self.yaw as f64).round() % 360.0;
                 w::bar_text(ui, &format!("Heading {heading:.0}°"));
                 w::bar_text(ui, &format!("Tilt {}", w::format_value(self.pitch as f64, 0, "°", true)));
-                w::bar_text(ui, &format!("View {:.0}°", self.fov));
+                let save = save_text(self.save_kind());
+                // In a small window the save state matters more than the field of view.
+                if save.is_empty() || full >= FOOTER_ROOMY {
+                    w::bar_text(ui, &format!("View {:.0}°", self.fov));
+                }
                 self.hud.view_readout = true;
-                w::bar_text(ui, save_text(self.save_kind()));
+                w::bar_text(ui, save);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 4.0;
@@ -453,6 +461,7 @@ impl App {
                 if self.seam_frame().is_some() && w::bar_icon(ui, ic::INTERSECT, "Lens seams (S)", self.settings.show_seams, None).clicked() {
                     self.settings.show_seams = !self.settings.show_seams;
                 }
+                self.aspect_in_footer(ui, no_doc);
             });
         });
     }

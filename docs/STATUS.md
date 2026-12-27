@@ -1,8 +1,12 @@
 # Status
 
-_Last updated: 2026-12-27, after X5 INSP support. Update this file after every completed task._
+_Last updated: 2026-12-27, after the aspect ratio returned to the footer. Update this file after every completed task._
 
-**X5 360° photos (unreleased):** X5 INSPs (11904 × 5952) open, stitch and level ([INSP.md](INSP.md), D31); X5 DNGs with a long
+**Aspect ratio in the footer (unreleased):** the redesign (0.8.0) had left it only in the View panel and Export, labeled
+*Frame*; it is now also in the footer and called *Aspect ratio* everywhere. In a narrow window the footer drops the field of view
+while there are unsaved changes. Checked at 1920 × 1009 and 960 × 600; 193 unit tests and the self-test (20 of 20) passed.
+
+**X5 360° photos (0.12.0):** X5 INSPs (11904 × 5952) open, stitch and level ([INSP.md](INSP.md), D31); X5 DNGs with a long
 motion record are level too. Verification on 2026-12-27 (Windows x64 GNU): 192 unit tests passed, 4 ignored; the self-test passed
 with a real X5 DNG that used to be tilted (24 of 24). All 11 X5 INSPs at hand were stitched. Two compared at full size with
 their DNGs match to about 0.1 px. Two ONE X2 INSPs are pixel-identical to 0.11.0. Stitching takes about 7 to 8 s.
@@ -206,7 +210,7 @@ The items below are implemented and covered by tests and/or the self-test.
 
 - **JPEG panorama viewer:** 360° view with drag/arrow look, wheel/`+`/`-` zoom, inertia, image
   pyramid, flat view, four lens presets (Dewarp, Wide, Fisheye, Tiny planet) plus free field of view
-  and distortion, rotation, aspect frames, horizon guides, full screen, icon strip with one panel at a time.
+  and distortion, rotation, aspect ratio (View panel and footer), horizon guides, full screen, icon strip with one panel at a time.
 - **360° metadata:** GPano repair and editing, touching only GPano tags; EXIF, other XMP, ICC and
   image data stay untouched; status/problems list; optional `.bak` backup; atomic save.
 - **Starting view (lossless):** "Use current view" writes the GPano initial-view tags without

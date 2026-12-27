@@ -130,6 +130,10 @@ enum Aspect {
 }
 
 impl Aspect {
+    fn choices() -> [w::Choice<'static, Aspect>; 7] {
+        Self::ALL.map(|a| w::Choice { value: a, label: a.label(), icon: "", tip: "", blocked: None })
+    }
+
     const ALL: [Aspect; 7] = [Aspect::Free, Aspect::R1x1, Aspect::R9x16, Aspect::R16x9, Aspect::R4x3, Aspect::R3x4, Aspect::R235x1];
 
     /// Width / height, `None` = follows the window.

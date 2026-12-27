@@ -84,6 +84,7 @@ A note is allowed only for:
 - **Undo, redo, Save, Export and Open in another app** live in the top bar only. The arrow beside Save opens its options:
   JPEG quality, the backup, Save as copy and Discard changes.
 - The **footer** shows state, never instructions: heading, tilt, field of view and the save state.
+  Its view tools on the right stay in reach with every panel: aspect ratio, lens seams, horizon guides, reset, full screen.
 - **The two save modes stay distinct.** While there are unsaved changes, the footer says
   `Unsaved: metadata only, lossless` or `Unsaved: re-encodes JPEG`. A photo developed from RAW or
   stitched from INSP says `Unsaved: writes a new JPEG`.
@@ -93,7 +94,7 @@ A note is allowed only for:
 
 | Panel | Holds |
 | --- | --- |
-| View | Lens, field of view, distortion, direction, frame |
+| View | Lens, field of view, distortion, direction, aspect ratio |
 | Stitching | X5 method, Align seams, hold to compare with the stitching before |
 | Color | RAW profile, Reduce blue tint (X5) and Balanced (RAW only, first), preset, Enhance, Adjust, Look |
 | Recenter & level | Turn, Tilt, Roll, Center on current view |
@@ -126,7 +127,7 @@ is missing, add it to `src/widgets.rs`. A test there fails when a panel styles a
 | A number | **Slider row**: label left, value right, full-width track below |
 | 2 to 4 modes with short names | **Segmented control** |
 | 2 to 4 tools or looks that an icon explains | **Tiles**: icon over label |
-| 5 or more choices, or long names | **Drop-down** |
+| 5 or more choices, or long names | **Drop-down**; in the footer an icon with the value |
 | On or off | **Checkbox**; an icon toggle in a toolbar |
 | A fact | **Value row**: label left, value right |
 

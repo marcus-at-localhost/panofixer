@@ -31,7 +31,7 @@ returns a failure status when no INSP files are found, a file is refused or the 
   dot something that is missing.
 - **Top bar**: open and browse, 360° or flat view, undo and redo, export, shortcuts, settings and **Save**. The arrow
   beside Save holds the JPEG quality, the `.bak` backup, **Save as copy…** and **Discard changes**.
-- **Footer**: where you look, what saving will do, horizon guides, lens seams (stitched photos only),
+- **Footer**: where you look, what saving will do, aspect ratio, horizon guides, lens seams (stitched photos only),
   reset view and full screen.
 - Double-click a slider to reset it, or click its value to type a number. Every icon has a tooltip.
 - Everything except painting works from the keyboard: Tab moves between controls, Enter or Space presses them, the
@@ -45,7 +45,7 @@ returns a failure status when no INSP files are found, a file is refused or the 
 | Move the seam or level the horizon | Turn, Tilt, Roll | Re-encodes the panorama. Even **Same as original** involves JPEG compression. |
 | Change colors and light | Color: Preset, Enhance, Adjust, Look | Re-encodes the panorama on save, like Turn. With every slider at zero, saving stays lossless. |
 | Remove the tripod or other objects | Retouch: Brush and Remove, Mark tripod, or Clone | Re-encodes the panorama on save. Pixels outside the fixed areas keep their values before encoding. |
-| Make a regular picture from the scene | Choose a lens and frame, then press Ctrl+E | Exports a separate flat JPEG without 360° tags. |
+| Make a regular picture from the scene | Choose a lens and aspect ratio, then press Ctrl+E | Exports a separate flat JPEG without 360° tags. |
 
 <details>
 <summary>Lens presets, metadata and JPEG settings</summary>
@@ -53,13 +53,13 @@ returns a failure status when no INSP files are found, a file is refused or the 
 - **Lens and framing** (the *View* panel):
   - Lens presets *Dewarp* (straight lines), *Wide*, *Fisheye* and *Planet* (keys `1`–`4`; Planet uses
     150° / 0.95 – a small planet with sky around it, scroll to resize). The lens model is checked against reference
-    proportions of common 360° editors. For a tiny planet choose the frame *1:1*; tilt all the way up for a rabbit
+    proportions of common 360° editors. For a tiny planet choose the aspect ratio *1:1*; tilt all the way up for a rabbit
     hole. *Field of view* (10–170°) and *Distortion* (0 = straight lines, 1 = stereographic / tiny planet, up to
     1.5 = crystal ball) are free. Zooming out past 120° keeps going by adding distortion; zooming in straightens the
     lens first.
   - *Pan*, *Tilt* and *Rotate* (turns the picture around the viewing axis, view only) as exact values.
-  - *Frame*: Free, 1:1, 9:16, 16:9, 4:3, 3:4, 2.35:1 – the viewer shows exactly that shape.
-- **Export** (`Ctrl+E`): a *flat photo* of the current view in the chosen frame, at any size up to 8000 px
+  - *Aspect ratio* (also in the footer): Free, 1:1, 9:16, 16:9, 4:3, 3:4, 2.35:1 – the viewer shows exactly that shape.
+- **Export** (`Ctrl+E`): a *flat photo* of the current view in the chosen aspect ratio, at any size up to 8000 px
   (HD, 4K and "Sharpest" = one panorama pixel per photo pixel), JPEG quality 50–100, keeping EXIF and the color
   profile but no 360° tags; or a *360° panorama* copy with the current edits (same as Save as copy).
 - **Add or repair 360° metadata**: writes the Google Photo Sphere XMP tags (`GPano:*`, see

@@ -78,7 +78,7 @@ impl App {
     /// Frame and size of a flat photo. Width and height stay linked to the frame.
     fn view_size(&mut self, ui: &mut Ui, d: &mut ExportDialog) {
         let before = self.settings.aspect;
-        self.frame_choice(ui);
+        self.aspect_choice(ui);
         let ratio = self.export_ratio(d.free_ratio);
         let other = |v: u32, by: f32| ((v as f32 * by).round() as u32).clamp(16, LONG_MAX);
         if self.settings.aspect != before {

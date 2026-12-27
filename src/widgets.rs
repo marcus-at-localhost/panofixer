@@ -311,19 +311,56 @@ pub fn dropdown<T: Copy + PartialEq>(ui: &mut Ui, label: &str, value: T, items: 
         ui.visuals_mut().widgets.hovered.bg_stroke = Stroke::new(1.0, EDGE);
         let shown = egui::ComboBox::from_id_salt(label)
             .width(150.0)
+            .height(LIST_MAX)
             .truncate()
             .selected_text(RichText::new(current).font(theme::body()))
-            .show_ui(ui, |ui| {
-                for item in items {
-                    let entry = egui::Button::selectable(item.value == value, RichText::new(item.label).font(theme::body()));
-                    let r = ui.add_enabled(item.blocked.is_none(), entry);
-                    if explain(r, item.tip, item.blocked).clicked() {
-                        picked = Some(item.value);
-                    }
-                }
-            });
+            .show_ui(ui, |ui| picked = entries(ui, value, items));
         shown.response.widget_info(|| WidgetInfo { current_text_value: Some(current.into()), ..WidgetInfo::labeled(Role::ComboBox, true, label) });
         focus_ring(ui, &shown.response);
+    });
+    picked
+}
+
+/// Highest list of a drop-down before it scrolls.
+const LIST_MAX: f32 = 320.0;
+
+/// The open list of a drop-down. Returns the clicked entry.
+fn entries<T: Copy + PartialEq>(ui: &mut Ui, value: T, items: &[Choice<T>]) -> Option<T> {
+    let mut picked = None;
+    for item in items {
+        let entry = egui::Button::selectable(item.value == value, RichText::new(item.label).font(theme::body()));
+        let r = ui.add_enabled(item.blocked.is_none(), entry);
+        if explain(r, item.tip, item.blocked).clicked() {
+            picked = Some(item.value);
+            // A keyboard choice does not close the list by itself.
+            ui.close();
+        }
+    }
+    picked
+}
+
+/// Drop-down in the footer: an icon and the current value. The tooltip is its name.
+pub fn bar_dropdown<T: Copy + PartialEq>(ui: &mut Ui, icon: &str, tip: &str, value: T, items: &[Choice<T>], blocked: Option<&str>) -> Option<T> {
+    let mut picked = None;
+    let current = items.iter().find(|i| i.value == value).map(|i| i.label).unwrap_or("Custom");
+    ui.scope(|ui| {
+        if blocked.is_some() {
+            ui.disable();
+        }
+        let v = &mut ui.visuals_mut().widgets;
+        v.inactive.weak_bg_fill = Color32::TRANSPARENT;
+        v.inactive.bg_stroke = Stroke::NONE;
+        v.hovered.bg_stroke = Stroke::NONE;
+        ui.spacing_mut().combo_width = 0.0;
+        let color = if blocked.is_some() { OFF } else { LABEL };
+        let shown = egui::ComboBox::from_id_salt(("bar", tip))
+            .height(LIST_MAX)
+            .selected_text(RichText::new(format!("{icon}  {current}")).font(theme::body()).color(color))
+            .show_ui(ui, |ui| picked = entries(ui, value, items));
+        let r = shown.response;
+        r.widget_info(|| WidgetInfo { current_text_value: Some(current.into()), ..WidgetInfo::labeled(Role::ComboBox, blocked.is_none(), name_of(tip)) });
+        focus_ring(ui, &r);
+        explain(r, tip, blocked);
     });
     picked
 }
@@ -1109,6 +1146,24 @@ mod tests {
             let at = rig.rect(accesskit::Role::RadioButton, name).center();
             rig.click(at, 1, &mut ui);
             assert_eq!(got, expected, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_choice_in_the_footer_drop_down_is_returned() {
+        let items = ["Free", "1:1", "16:9"].map(|label| Choice { value: label, label, icon: "", tip: "", blocked: None });
+        for (blocked, expected) in [(None, Some("16:9")), (Some("Why"), None)] {
+            let (mut rig, mut got) = (Rig::new(), None);
+            let mut ui = |ui: &mut Ui| got = bar_dropdown(ui, ic::CROP, "Aspect ratio", "Free", &items, blocked).or(got);
+            rig.frame(vec![], &mut ui);
+            let at = rig.rect(accesskit::Role::ComboBox, "Aspect ratio").center();
+            rig.click(at, 1, &mut ui);
+            rig.frame(vec![], &mut ui);
+            if blocked.is_none() {
+                let at = rig.rect(accesskit::Role::Button, "16:9").center();
+                rig.click(at, 1, &mut ui);
+            }
+            assert_eq!(got, expected);
         }
     }
 

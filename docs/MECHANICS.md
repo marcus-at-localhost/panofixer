@@ -38,7 +38,7 @@ editing and saving. There is no external original to measure: every value comes 
 | Outside the sphere | black | `render::BACKGROUND` |
 | Detail level | per pixel from the angle between neighboring rays, two pyramid levels blended | `Pano::render_perspective` |
 | Drag speed with distortion | fov ÷ frame width × (1 + distortion) | `App::viewer` |
-| Frames | Free, 1:1, 9:16, 16:9, 4:3, 3:4, 2.35:1 | `Aspect` |
+| Aspect ratios | Free, 1:1, 9:16, 16:9, 4:3, 3:4, 2.35:1 | `Aspect` |
 | Export resolution | 16–8000 px per side; HD = short side 1080, 4K = short side 2160 | `App::export_dialog` |
 | Export "Sharpest" | width = panorama width × 2·tan(fov/2) × (1 + distortion) / 2π | `App::open_export_dialog` |
 | Export JPEG quality | default 92, 50–100, 4:4:4 | `Settings::default` |

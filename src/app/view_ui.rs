@@ -1,4 +1,4 @@
-//! View panel: lens, direction and frame of the 360° view.
+//! View panel: lens, direction and aspect ratio of the 360° view.
 
 use super::*;
 use crate::widgets as w;
@@ -20,7 +20,7 @@ impl App {
             w::SliderRow::new("Tilt", -89.9..=89.9).unit("°").decimals(1).show(ui, &mut self.pitch);
             w::SliderRow::new("Rotate", -180.0..=180.0).unit("°").decimals(1).tip("Only turns the view, not the saved picture").show(ui, &mut self.view_roll);
         });
-        w::section(ui, None, |ui| self.frame_choice(ui));
+        w::section(ui, None, |ui| self.aspect_choice(ui));
         if before != (self.yaw, self.pitch, self.view_roll, self.fov, self.dist, self.settings.aspect) {
             self.mode = Mode::Sphere;
             self.velocity = Vec2::ZERO;
@@ -28,11 +28,18 @@ impl App {
         }
     }
 
-    /// Frame shape of the view and of exported photos.
-    pub(super) fn frame_choice(&mut self, ui: &mut Ui) {
-        let frames = Aspect::ALL.map(|a| w::Choice { value: a, label: a.label(), icon: "", tip: "", blocked: None });
-        if let Some(a) = w::dropdown(ui, "Frame", self.settings.aspect, &frames) {
+    /// Aspect ratio of the view and of exported photos.
+    pub(super) fn aspect_choice(&mut self, ui: &mut Ui) {
+        if let Some(a) = w::dropdown(ui, "Aspect ratio", self.settings.aspect, &Aspect::choices()) {
             self.settings.aspect = a;
+        }
+    }
+
+    /// The same choice in the footer, always in reach. Only the 360° view has a frame, so a choice shows it.
+    pub(super) fn aspect_in_footer(&mut self, ui: &mut Ui, blocked: Option<&str>) {
+        if let Some(a) = w::bar_dropdown(ui, ic::CROP, "Aspect ratio", self.settings.aspect, &Aspect::choices(), blocked) {
+            self.settings.aspect = a;
+            self.mode = Mode::Sphere;
         }
     }
 }
