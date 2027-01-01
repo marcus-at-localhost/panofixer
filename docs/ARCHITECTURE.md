@@ -72,7 +72,7 @@ never change the person's settings.
 | `src/balanced.rs` | Camera-specific Balanced tables for developed RAW panoramas and eligibility rules (camera, profile, engine version). |
 | `src/bluetint.rs` | Reduce blue tint for developed X5 panoramas: color range, starting amount and eligibility rules. |
 | `src/x5.rs` | Insta360 ONE X2 / X5 support: identify files, parse DNG and INSP containers, lens calibration, geometry registry (`assets/raw/geometry/*.json`), preview/full stitching, output JPEG assembly, `--develop` / `--stitch` checks. |
-| `src/seam.rs` | Seam alignment: one shift per angle for the camera-matched geometries (`seam-shift-2`), sparse optical flow for the others (`seam-flow-2`) with patch matching, consensus, smoothing and local safeguard. |
+| `src/seam.rs` | Seam alignment: one shift per angle for the camera-matched geometries (`seam-shift-3`), sparse optical flow for the others (`seam-flow-2`) with patch matching, consensus, smoothing and local safeguard. |
 | `src/rawjob.rs` | Off-UI RAW jobs: DNG read, stitching an open photo again from its kept lens image (`restitch`), quick preview, RawTherapee run, stitch, 16-bit output, INSP decode/stitch, profile definitions (`PROFILES`). |
 | `src/rawengine.rs` | Optional RawTherapee engine: approved version list (`assets/raw/engines.json`), download, SHA-256 check, extraction, portable/installed discovery, state file, Job Object cleanup. |
 | `src/streetview.rs` | Street View Publish API: OAuth 2.0 for desktop apps with PKCE and a loopback redirect listener, token storage in `%APPDATA%\Pano360`, upload request and response parsing. |

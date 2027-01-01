@@ -6,6 +6,8 @@
 
 - **Bent boards at the lens seam:** Floor boards, grills and other evenly spaced lines no longer bulge where the two lenses
   meet in camera-matched X5 and ONE X2 photos. Open the original photo again to use it; saved files do not change.
+- **Broken or doubled objects close to the camera:** Window posts, mirrors and other very near things that cross the lens seam,
+  for example in a car, are now joined where the camera's own housing does not block the view.
 
 ## [0.12.1] - 2026-12-27
 

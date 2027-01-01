@@ -673,9 +673,9 @@
   },
   {
    "name": "Seam shift alignment (x5-factory-1, x2-factory-1)",
-   "value": "seam-shift-2: half shift -0.3 (ONE X2 -1.2) to 2.4 degrees, window 66 x 97 of 11904 ring positions, one shift every 16; change between neighbors costs 0.14 per position, at most 3",
+   "value": "seam-shift-3: half shift -0.3 (ONE X2 -1.2) to 4 degrees (2.4 within 45 degrees of the camera's bottom), window 66 x 97 of 11904 ring positions, one shift every 16; change between neighbors costs 0.14 per position, at most 3",
    "group": "raw",
-   "source": "src/seam.rs SHIFT_MAX_DEG, SHIFT_HALF, SHIFT_ROWS, SHIFT_STEP, SHIFT_BEND, SHIFT_JUMP"
+   "source": "src/seam.rs SHIFT_MAX_DEG, SHIFT_HALF, SHIFT_ROWS, SHIFT_STEP, SHIFT_BEND, SHIFT_JUMP, SHIFT_BODY_DEG, BODY_DEG"
   },
   {
    "name": "Seam shift alignment fade",

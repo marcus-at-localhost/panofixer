@@ -148,6 +148,10 @@ VCurve=0;
   with `seam-shift-2` (D32). Of 120 INSPs (X5 and ONE X2), 20 had a round trip of more than 0.5° before, 2 after. Seen in
   crops: grills in rooms became straight; a car door trim (152) and the end of a hand-held stick (181) got slightly
   worse, and one grill (155) still bends a little. Scripts: `research/seam-jump-test`.
+- **Very near objects (2027-01-01):** `seam-shift-3` (D33) changes 6 of 120 INSPs and none of 27 X5 DNGs with a camera JPEG. Similarity to
+  the maker's export within 3° of the seam: photo 152 0.353 to 0.480, photo 159 0.947 before and after. The agreement of the two lenses
+  is a misleading measure here: it called matches between the two halves of the housing an improvement. Above 4° more false
+  matches appear. The maker's export tears the grill about as much in photos 154 and 155 (seen in flat exports, not measured).
 - The maker's software uses dense optical flow from coarse to fine on the unrolled seam, judging by its module names.
 - **Before that:** one projection with pooled per-model corrections worked on both cameras. Fitting each photo on its
   own was unreliable near close walls.

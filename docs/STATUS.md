@@ -1,11 +1,12 @@
 # Status
 
-_Last updated: 2027-01-01, after the fix for bent boards at the seam. Update this file after every completed task._
+_Last updated: 2027-01-01, after larger seam shifts for very near objects. Update this file after every completed task._
 
-**Bent boards at the lens seam (unreleased):** `seam-shift-2` jumps to another match only for a clear gain (D32). 195 unit tests
-and the self-test (20 of 20) passed; 12 changed places in INSPs were compared by eye. Known limits are in
-[RESEARCH.md](RESEARCH.md): a car door trim and a stick end got slightly worse. X5 RAW photos were checked through the
-recorded lens strips, not as finished exports.
+**Lens seam (unreleased):** `seam-shift-3` jumps to another match only for a clear gain (D32) and reaches very near objects away
+from the camera's housing (D33). 196 unit tests and the self-test (20 of 20) passed; the changed places in INSPs were compared
+by eye. X5 DNGs: 27 checked through their lens strips, one exported in full. Known limits are in [RESEARCH.md](RESEARCH.md):
+striped things right in front of the camera still bend or tear, a wooden post in photo 154 bends more than before, and the end
+of a hand-held stick (181) got slightly worse.
 
 **Aspect ratio in the footer (0.12.1):** the redesign (0.8.0) had left it only in the View panel and Export, labeled
 *Frame*; it is now also in the footer and called *Aspect ratio* everywhere. The list shows a check mark and the shape of each choice. In a narrow window the footer drops the field of view

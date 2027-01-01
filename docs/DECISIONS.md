@@ -372,3 +372,15 @@ little better over 5° of the seam, so the path went one floor board over and ba
 seam, every shift fits, and the path drifted by up to 0.6°. The camera maker's picture of the same photo has one smooth curve.
 **Alternatives measured:** no limit leaves near objects narrower than about 5° doubled; 0.2 and more ignores some too;
 treating nearly equal matches as equal helped photo 159 only. Numbers: [RESEARCH.md](RESEARCH.md).
+
+## D33 – Larger seam shifts where the housing is out of view, no local corrections
+
+**Decision:** `seam-shift-3` searches half shifts up to 4° instead of 2.4°. Within 45° of the camera's bottom the limit stays 2.4°.
+One shift per angle remains; local corrections (one shift per small cell across the seam) were measured and left out.
+**Why:** In a car (photo 152) the window post and the mirror need about 3°, so the right match was not in the table and both
+broke at the seam. Around the bottom, one lens sees the camera's housing from 2° to 3° beyond the seam in every photo of both
+cameras. With 4° everywhere the two housings matched: dark strips in hands and bent grill bars.
+**Local corrections:** free ones added holes and broken patterns. Small, smooth ones looked the same as one shift per angle
+and moved the similarity to the maker's picture by −0.002 (152) and +0.007 (159).
+**Cost:** photo 154 has a false match at 3.5° that bends a wooden post more than before. No extra cost for large shifts
+removed it without breaking the mirror in 152 again. Numbers: [RESEARCH.md](RESEARCH.md).

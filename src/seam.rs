@@ -1,6 +1,6 @@
 //! Seam alignment along the join of the two lenses. Two methods, picked by the geometry:
 //!
-//! - **`seam-shift-2`** for the camera-matched geometry (`estimate_shift`): with exact lenses, near
+//! - **`seam-shift-3`** for the camera-matched geometry (`estimate_shift`): with exact lenses, near
 //!   objects only move across the seam. One shift per angle around it, half per lens, fading out 15°
 //!   from the seam. This is how the camera's own pictures are joined.
 //! - **`seam-flow-2`** for the other geometries: sparse optical flow, described below.
@@ -34,7 +34,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 pub const ALGORITHM: &str = "seam-flow-2";
 
 /// The same for the shift alignment of the camera-matched geometry.
-pub const SHIFT_ALGORITHM: &str = "seam-shift-2";
+pub const SHIFT_ALGORITHM: &str = "seam-shift-3";
 
 /// Matching rows are this many strip pixels apart.
 const STEP: usize = 8;
@@ -50,8 +50,13 @@ const RING_TARGET: usize = 6080;
 
 /// Shift alignment: the correction fades out over this many degrees on each side of the seam.
 const RAMP_DEG: f32 = 15.0;
-/// Largest half shift tried, degrees (very near objects). `Optics::shift_min` is the smallest.
-const SHIFT_MAX_DEG: f32 = 2.4;
+/// Largest half shift tried, degrees (very near objects, such as the posts of a car). More finds false
+/// matches. `Optics::shift_min` is the smallest.
+const SHIFT_MAX_DEG: f32 = 4.0;
+/// Within 45° of the camera's bottom (90° around the seam) the lenses see its own housing from 2° to 3° beyond the
+/// seam, and the housings would match each other: smaller limit.
+const SHIFT_BODY_DEG: f32 = 2.4;
+const BODY_DEG: f32 = 45.0;
 /// Compared window: half-width across the seam (1°) and length along it (2.9°), strip pixels of the
 /// X5's 11904-pixel ring.
 const SHIFT_HALF: usize = 33;
@@ -795,6 +800,10 @@ fn best_shifts(s: &Strip, min_deg: f32, cancel: &AtomicBool) -> Option<(Vec<f32>
                 })
                 .collect();
             let cost = |k: usize| {
+                let body = ((k as f32 + 0.5) * 360.0 / len as f32 - 90.0).abs() < BODY_DEG;
+                if body && h > px(SHIFT_BODY_DEG) {
+                    return f32::INFINITY;
+                }
                 let c = k * SHIFT_STEP + SHIFT_STEP / 2 + n - SHIFT_ROWS / 2;
                 let t = (0..SHIFT_ROWS).map(|i| rows[(c + i) % n]).fold([0.0f32; 3], |t, r| [t[0] + r[0], t[1] + r[1], t[2] + r[2]]);
                 let t = t.map(|v| v / (SHIFT_ROWS * 2 * SHIFT_HALF) as f32);
@@ -1237,5 +1246,18 @@ mod tests {
         let h = with_far_match(1.0);
         assert!(h[550..570].iter().all(|v| (v - 34.0).abs() < 3.0), "{:?}", &h[540..580]);
         assert!((h[300] - 2.0).abs() < 1.0 && (h[800] - 2.0).abs() < 1.0);
+    }
+
+    #[test]
+    fn very_near_objects_are_within_reach_except_at_the_housing() {
+        // Such as a window post beside the camera in a car: 3.5 degrees per lens.
+        let pitch = TAU / RING_TARGET as f32;
+        let dx = -2.0 * (3.5f32.to_radians() / pitch).round();
+        let s = textured_with(1024, dx, 0.0, 1.0, false, 0.0, 6.0);
+        let (h, _) = best_shifts(&s, -0.3, &AtomicBool::new(false)).unwrap();
+        // Rows 128 to 384 are 45 to 135 degrees around the ring; the curve is smoothed near the ends.
+        assert!(h[520..1000].iter().all(|v| (v + dx / 2.0).abs() < 0.6), "{:?}", &h[520..530]);
+        assert!(h[140..370].iter().all(|v| *v < 3.2f32.to_radians() / pitch));
+        assert!(h[240..270].iter().all(|v| *v <= (SHIFT_BODY_DEG.to_radians() / pitch).round() + 1e-3));
     }
 }
