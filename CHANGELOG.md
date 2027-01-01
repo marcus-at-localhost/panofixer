@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+## [0.12.2] - 2027-01-01
+
 ### Fixed
 
 - **Bent boards at the lens seam:** Floor boards, grills and other evenly spaced lines no longer bulge where the two lenses
