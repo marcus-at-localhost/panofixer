@@ -362,3 +362,13 @@ capture time, for DNGs too.
 **Why:** The first version assumed the DNG's lens frame because size and records are the same; it ghosted at the seam. Comparing
 pairs showed the crop, and then a match to about 0.1 px. The color corrections were measured on Natural developments only. Long
 motion records left 4 of 64 DNGs unleveled (outside the window read) and tilted 2 of 11 INSPs in the first version.
+
+## D32 – A seam shift may only jump for a clear gain
+
+**Decision:** `seam-shift-2` charges 0.14 per position for a change of the shift between neighbors, at most 3, instead of
+0.02 and at most 1. Everything else stays as in `seam-shift-1` (D26).
+**Why:** Evenly spaced lines along the seam match almost as well one line further. On photo 159 that wrong match was a
+little better over 5° of the seam, so the path went one floor board over and back, and the boards bulged. Where beams cross the
+seam, every shift fits, and the path drifted by up to 0.6°. The camera maker's picture of the same photo has one smooth curve.
+**Alternatives measured:** no limit leaves near objects narrower than about 5° doubled; 0.2 and more ignores some too;
+treating nearly equal matches as equal helped photo 159 only. Numbers: [RESEARCH.md](RESEARCH.md).

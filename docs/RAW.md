@@ -116,7 +116,7 @@ with illuminant 21 (D65). ONE X2 files have no map, so Embedded is not offered t
 | Preview | 2 × 2 color quads (ONE X2 unbinned, X5 binned 2 × 2: about 1500 px per lens), black per CFA position, scaled by the white level, color matrix ÷ as-shot white balance (X5: the study's daylight matrix with blue × 0.92; ONE X2: from ColorMatrix1), scale to the 98th percentile, tone `1.12·L/(0.73+L)`, stitched to 2048 wide with the final geometry | `x5::preview_source` |
 | Develop | `rawtherapee-cli -o out.tif -t -b16 -Y -p <profile>.pp3 -c photo.dng` into a private work folder | `rawjob::develop` |
 | Read | 16-bit RGB TIFF; size, strip bounds and dimensions checked against the sensor before use | `rawjob::read_tiff16` |
-| Align (optional) | only when **Align seams** is on (camera-matched X5 geometry: see `seam-shift-1` below): the two lenses' pictures are compared along the whole seam on the fresh 16-bit data (or the decoded INSP) and a displacement field is estimated; canceled or not supported leaves the base geometry | `seam::estimate`, `rawjob::align` |
+| Align (optional) | only when **Align seams** is on (camera-matched X5 geometry: see `seam-shift-2` below): the two lenses' pictures are compared along the whole seam on the fresh 16-bit data (or the decoded INSP) and a displacement field is estimated; canceled or not supported leaves the base geometry | `seam::estimate`, `rawjob::align` |
 | Stitch | full resolution from the 16-bit data, both lenses, all cores, the alignment field moving both lenses' sampling directions when one was accepted; one rounding to 8 bits at the end | `x5::stitch` |
 | Output | JPEG quality 95, 4:4:4, GPano full-sphere XMP, EXIF (camera, date with offset, GPS, `Software` = Pano360 + engine + profile + stitch geometry, plus Balanced and Reduce blue tint with their amounts when saved with them) | `rawjob::output_jpeg`, `exif::build_exif_for` |
 
@@ -225,7 +225,7 @@ Each lens has its own square in the stored frame, so ONE X2 DNG and INSP use the
   distortion terms are that camera's, not its own.
 - The two lenses of the measured camera have moved against each other since calibration: over 27 photos from April 2025 to
   September 2026 they differ across the seam by a wave of about ±1.2° around the ring. The maker's export has the
-  calibrated angles (within 0.1°) and hides the difference at the seam, half per lens. `seam-shift-1` does the same, so it searches
+  calibrated angles (within 0.1°) and hides the difference at the seam, half per lens. `seam-shift-2` does the same, so it searches
   half shifts from −1.2° here (`Optics::shift_min`). Without **Align seams** the difference stays visible.
 
 Measured on photos 498 and 499 against two exports of the maker's software (`research/x2-factory-test`): similarity within 3° of
@@ -249,19 +249,19 @@ Retouch fixes are patches of the old picture. Each keeps what was marked and how
 follow. The version for each picture is kept while the photo is open, so going back gives the same fix. If an AI model
 is gone, the built-in fill is used and a message says so.
 
-### Seam alignment of the camera-matched geometry (`seam-shift-1`)
+### Seam alignment of the camera-matched geometry (`seam-shift-2`)
 
 1. Both lenses are unrolled along the seam at full resolution (11904 positions around it) and reduced to fine detail
    (Gaussian σ 1.5 minus σ 12).
 2. For the half shifts from −0.3° (ONE X2 −1.2°) to 2.4°, each window (2° across, 2.9° along the seam) gets a dissimilarity:
    1 − normalized correlation, with a constant that keeps sky noise from counting.
-3. The best smooth path around the ring picks one shift every 0.5°; jumps cost 0.02 per pixel, at most 1. The path is
-   smoothed over 13 positions. Plain areas follow their neighbors.
+3. The best smooth path around the ring picks one shift every 0.5°; a change costs 0.14 per pixel, at most 3
+   (D32). The path is smoothed over 13 positions. Plain areas follow their neighbors.
 4. Each lens moves by half the distance, across the seam only: nothing up to 75° from its axis, then linearly more, all of
    it at the seam and beyond. Near objects that both lenses see therefore meet, and nothing changes elsewhere.
 5. With detail on less than 2 % of the seam, or if the lenses do not agree better afterwards, nothing is moved.
 
-Measured on six X5 photos (083, 087, 102, 103, 135, 140) against the camera's own JPEG: similarity within 3° of the seam
+Measured with `seam-shift-1` on six X5 photos (083, 087, 102, 103, 135, 140) against the camera's own JPEG: similarity within 3° of the seam
 0.900, 0.903, 0.915, 0.900, 0.944, 0.877 (Classic with `seam-flow-2`: 0.567, 0.475, 0.610, 0.468, 0.618, 0.655); direction
 error of matched points over the whole picture 0.015–0.019° in the median, 0.034–0.044° at the 90th percentile.
 Estimation takes about 1 s.

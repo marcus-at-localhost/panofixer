@@ -143,6 +143,12 @@ VCurve=0;
   alignment 0.47–0.66). Blend widths from 0.5° to 8° changed it by at most 0.02 (D26).
 - **ONE X2:** INSP files carry the full record, DNGs only the compact one. Median direction error against the maker's
   software fell from about 0.5° to 0.1°. A wave of about 1.2° between the lenses appeared in 27 photos over 17 months (D27).
+- **Jumps of the shift (2027-01-01):** the shift curve can be read back from a finished reference picture to about 0.1 px. On 27
+  X5 photos with a reference, the mean error fell from 0.83 to 0.71 px and positions off by more than 8 px from 1.6 % to 0.8 %
+  with `seam-shift-2` (D32). Of 120 INSPs (X5 and ONE X2), 20 had a round trip of more than 0.5° before, 2 after. Seen in
+  crops: grills in rooms became straight; a car door trim (152) and the end of a hand-held stick (181) got slightly
+  worse, and one grill (155) still bends a little. Scripts: `research/seam-jump-test`.
+- The maker's software uses dense optical flow from coarse to fine on the unrolled seam, judging by its module names.
 - **Before that:** one projection with pooled per-model corrections worked on both cameras. Fitting each photo on its
   own was unreliable near close walls.
 - **Optical flow:** reduced lens disagreement by about 40 % in the diagnostic strips but only 13–15 % in finished

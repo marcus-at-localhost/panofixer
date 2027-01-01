@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+### Fixed
+
+- **Bent boards at the lens seam:** Floor boards, grills and other evenly spaced lines no longer bulge where the two lenses
+  meet in camera-matched X5 and ONE X2 photos. Open the original photo again to use it; saved files do not change.
+
 ## [0.12.1] - 2026-12-27
 
 ### Changed

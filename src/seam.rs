@@ -1,6 +1,6 @@
 //! Seam alignment along the join of the two lenses. Two methods, picked by the geometry:
 //!
-//! - **`seam-shift-1`** for the camera-matched geometry (`estimate_shift`): with exact lenses, near
+//! - **`seam-shift-2`** for the camera-matched geometry (`estimate_shift`): with exact lenses, near
 //!   objects only move across the seam. One shift per angle around it, half per lens, fading out 15°
 //!   from the seam. This is how the camera's own pictures are joined.
 //! - **`seam-flow-2`** for the other geometries: sparse optical flow, described below.
@@ -34,7 +34,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 pub const ALGORITHM: &str = "seam-flow-2";
 
 /// The same for the shift alignment of the camera-matched geometry.
-pub const SHIFT_ALGORITHM: &str = "seam-shift-1";
+pub const SHIFT_ALGORITHM: &str = "seam-shift-2";
 
 /// Matching rows are this many strip pixels apart.
 const STEP: usize = 8;
@@ -58,6 +58,12 @@ const SHIFT_HALF: usize = 33;
 const SHIFT_ROWS: usize = 97;
 /// One shift every this many ring positions, then a smooth curve through them.
 const SHIFT_STEP: usize = 16;
+/// Cost of changing the half shift from one knot to the next: per strip pixel, and at most (a knot where
+/// nothing matches costs 1). Too low, and an even pattern such as floor boards pulls the seam one board
+/// over and back on a short stretch, which bends the boards. Without the limit, narrow near objects
+/// would stay doubled.
+const SHIFT_BEND: f32 = 0.14;
+const SHIFT_JUMP: f32 = 3.0;
 
 /// Requested seam alignment.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -801,7 +807,7 @@ fn best_shifts(s: &Strip, min_deg: f32, cancel: &AtomicBool) -> Option<(Vec<f32>
     let cost = |k: usize, j: usize| columns[j][k % len];
     // Shortest path over three laps; the middle one is free of the ends.
     let m = shifts.len();
-    let step = |i: usize, j: usize| (0.02 * i.abs_diff(j) as f32).min(1.0);
+    let step = |i: usize, j: usize| (SHIFT_BEND * i.abs_diff(j) as f32).min(SHIFT_JUMP);
     let mut total: Vec<f32> = (0..m).map(|j| cost(0, j)).collect();
     let mut back: Vec<Vec<usize>> = vec![vec![0; m]];
     for k in 1..3 * len {
@@ -1206,5 +1212,30 @@ mod tests {
         let (h, _) = best_shifts(&s, -0.3, &none).unwrap();
         assert!(h.iter().all(|v| (v - 5.0).abs() < 1.5), "{:?}", &h[400..600]);
         assert!(best_shifts(&s, -0.3, &AtomicBool::new(true)).is_none());
+    }
+
+    /// Half shifts for a texture that lies 4 px apart, with rows 480 to 640 (10 knots) mixed from that
+    /// match and one 64 px further: `far` is the share of the further one.
+    fn with_far_match(far: f32) -> Vec<f32> {
+        let mut s = textured_with(1024, -4.0, 0.0, 1.0, false, 0.0, 6.0);
+        let other = textured_with(1024, -68.0, 0.0, 1.0, false, 0.0, 6.0);
+        for i in 480 * STRIP_W..640 * STRIP_W {
+            s.b.p[i] = (1.0 - far) * s.b.p[i] + far * other.b.p[i];
+        }
+        best_shifts(&s, -0.3, &AtomicBool::new(false)).unwrap().0
+    }
+
+    #[test]
+    fn a_slightly_better_match_far_away_does_not_bend_the_seam() {
+        // Like floor boards: one board further matches a little better on a short stretch.
+        let h = with_far_match(0.62);
+        assert!(h.iter().all(|v| (v - 2.0).abs() < 1.5), "{:?}", &h[540..580]);
+    }
+
+    #[test]
+    fn a_near_object_keeps_its_own_shift() {
+        let h = with_far_match(1.0);
+        assert!(h[550..570].iter().all(|v| (v - 34.0).abs() < 3.0), "{:?}", &h[540..580]);
+        assert!((h[300] - 2.0).abs() < 1.0 && (h[800] - 2.0).abs() < 1.0);
     }
 }
