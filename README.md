@@ -1,19 +1,25 @@
 # Pano360
 
-Pano360 is a Windows desktop app for viewing and fixing 360° JPEG panoramas.
-If a photo opens as a stretched rectangle in a 360° viewer, its panorama tags may be missing.
-Pano360 can restore those tags and choose where the viewer looks first without recompressing the image.
-It also turns Insta360 ONE X2 and X5 RAW photos (DNG) into finished panoramas, opens their 360° photos (INSP)
-directly, grades colors, exports flat views
-and tiny planets, and publishes panoramas with a GPS position to Google Street View.
+Pano360 is a Windows desktop app for finishing 360° panoramas that are already stitched (equirectangular JPEGs).
+Its main jobs are:
+
+- **Recenter and level:** choose what is in the middle of the panorama and straighten the horizon.
+- **Retouch the ground:** remove the tripod under the camera, or other small things.
+- **Fix colors:** light, contrast, white balance and looks.
+- **Add missing 360° tags (GPano XMP):** if a photo opens as a stretched rectangle in a 360° viewer, these tags may be
+  missing. Adding them and choosing the opening view does not recompress the image.
+- **Publish to Google Street View:** for panoramas with a GPS position.
+
+It also exports flat views and tiny planets.
+
+> **Experimental:** Pano360 can also develop RAW photos (DNG) and stitch 360° photos (INSP) from the Insta360 ONE X2 and X5.
+> This is an extra, not the main purpose. Things close to the camera can bend, tear or look doubled where the two lenses
+> meet, and results can change between versions. For important photos, stitch them with the camera maker's software and
+> open the finished JPEG in Pano360.
 
 **[Download Pano360 for Windows x64](https://github.com/marcus-at-localhost/panofixer/releases/latest/download/pano360.exe)** · [Release notes and checksums](https://github.com/marcus-at-localhost/panofixer/releases) · [Changelog](CHANGELOG.md)
 
 ![Pano360 showing a meadow panorama in the 360° view, with the icon strip and the View panel on the right](docs/pano360.png)
-
-Command-line exports with `--develop` and `--stitch` require new filenames for both the JPEG and its
-`.jpg.json` report. Use a fresh report path with `--stitch ... --check` as well. A folder check
-returns a failure status when no INSP files are found, a file is refused or the scan fails.
 
 ## Fix your first panorama
 
@@ -146,7 +152,39 @@ Amount slider, and **Save…** exports the whole grade as a `.cube` file for oth
 available yet. Details, processing order and a calibration tool:
 [docs/GRADING.md](docs/GRADING.md).
 
-## Insta360 ONE X2 and X5 RAW photos (DNG)
+## Publish to Google Street View
+
+Photos with GPS can be published to Google Maps from the **Street View** panel. It lists what is
+missing for the upload: 360° tags, a GPS position (from EXIF or XMP), the compass heading (`PoseHeadingDegrees`, else the
+EXIF camera direction), the capture date, at least 7.5 megapixels and no unsaved changes. Red items block the
+upload, amber items are warnings, and items that are fine are not listed. Publishing asks for confirmation first, because the photo becomes public.
+
+Pano360 uploads through **your own** free Google Cloud project. One-time setup (the app shows these steps with links
+under **Connect Google account…**):
+
+1. Create a project in the [Google Cloud console](https://console.cloud.google.com/projectcreate).
+2. Turn on the [Street View Publish API](https://console.cloud.google.com/apis/library/streetviewpublish.googleapis.com).
+3. Set up the [OAuth consent screen](https://console.cloud.google.com/apis/credentials/consent): External, an app
+   name, your email, and add your own Google account under **Test users**.
+4. [Create an OAuth client ID](https://console.cloud.google.com/apis/credentials/oauthclient) of type **Desktop app**
+   and download its JSON.
+5. In Pano360 choose **Load the JSON file…** (or paste the Client ID and secret) and **Sign in**. Your browser
+   opens Google's sign-in; allow access and return to Pano360.
+
+The client and the sign-in are stored only on your PC in `%APPDATA%\Pano360\google-account.json`; **Sign out**
+deletes the sign-in there and revokes it at Google.
+
+After a successful upload Pano360 writes the Street View photo ID into the photo itself, as a metadata-only
+change (image data byte for byte, `.bak` backup per the save setting). The values live in the XMP packet next to the
+360° tags, namespace `http://ns.pano360.app/streetview/1.0/` (`Pano360SV:PhotoId`, `Pano360SV:ShareLink`,
+`Pano360SV:PublishedAt` in UTC); EXIF has no field for an external photo ID. Any XMP metadata viewer shows them.
+When such a photo is opened, the Street View panel shows that it is published, with the
+Google Maps link and warns before a second upload. Uploads are also listed in
+`%APPDATA%\Pano360\streetview-history.json` as a fallback. Google
+reviews new photos, so they can take a while to appear on the map; remove them in Google Maps under
+Contribute → Photos.
+
+## Experimental: Insta360 ONE X2 and X5 RAW photos (DNG)
 
 Drop an original ONE X2 or X5 `.dng` into the window and Pano360 develops and stitches it into a full panorama
 (ONE X2 6080 × 3040, X5 11904 × 5952). A quick preview appears within a second, the full image a few seconds
@@ -209,7 +247,7 @@ on each side, and stays uncovered. When no seam is in view, an arrow at the edge
 Turn, Tilt and Roll and works for DNG and INSP photos and for the JPEG saved from them until you close Pano360. Other
 JPEGs do not say where their seams are, so the icon is hidden for them. The lines are never saved or exported.
 
-## ONE X2 and X5 360° photos (INSP)
+## Experimental: ONE X2 and X5 360° photos (INSP)
 
 Drop an original ONE X2 or X5 360° photo (`.insp`) into the window and Pano360 stitches it into an editable
 panorama (ONE X2 6080 × 3040, X5 11904 × 5952) within a few seconds. No RAW engine or setup is needed and the photo is never
@@ -220,37 +258,11 @@ are leveled automatically; ONE X2 photos stay as shot, level them with Recenter 
 camera's own: RAW profiles, Balanced and Reduce blue tint need the DNG. Square ONE X2 photos, X5 5888 × 2944
 photos and other modes are refused with the reason. Details: [docs/INSP.md](docs/INSP.md).
 
-## Publish to Google Street View
+## Experimental: command-line exports
 
-Photos with GPS can be published to Google Maps from the **Street View** panel. It lists what is
-missing for the upload: 360° tags, a GPS position (from EXIF or XMP), the compass heading (`PoseHeadingDegrees`, else the
-EXIF camera direction), the capture date, at least 7.5 megapixels and no unsaved changes. Red items block the
-upload, amber items are warnings, and items that are fine are not listed. Publishing asks for confirmation first, because the photo becomes public.
-
-Pano360 uploads through **your own** free Google Cloud project. One-time setup (the app shows these steps with links
-under **Connect Google account…**):
-
-1. Create a project in the [Google Cloud console](https://console.cloud.google.com/projectcreate).
-2. Turn on the [Street View Publish API](https://console.cloud.google.com/apis/library/streetviewpublish.googleapis.com).
-3. Set up the [OAuth consent screen](https://console.cloud.google.com/apis/credentials/consent): External, an app
-   name, your email, and add your own Google account under **Test users**.
-4. [Create an OAuth client ID](https://console.cloud.google.com/apis/credentials/oauthclient) of type **Desktop app**
-   and download its JSON.
-5. In Pano360 choose **Load the JSON file…** (or paste the Client ID and secret) and **Sign in**. Your browser
-   opens Google's sign-in; allow access and return to Pano360.
-
-The client and the sign-in are stored only on your PC in `%APPDATA%\Pano360\google-account.json`; **Sign out**
-deletes the sign-in there and revokes it at Google.
-
-After a successful upload Pano360 writes the Street View photo ID into the photo itself, as a metadata-only
-change (image data byte for byte, `.bak` backup per the save setting). The values live in the XMP packet next to the
-360° tags, namespace `http://ns.pano360.app/streetview/1.0/` (`Pano360SV:PhotoId`, `Pano360SV:ShareLink`,
-`Pano360SV:PublishedAt` in UTC); EXIF has no field for an external photo ID. Any XMP metadata viewer shows them.
-When such a photo is opened, the Street View panel shows that it is published, with the
-Google Maps link and warns before a second upload. Uploads are also listed in
-`%APPDATA%\Pano360\streetview-history.json` as a fallback. Google
-reviews new photos, so they can take a while to appear on the map; remove them in Google Maps under
-Contribute → Photos.
+Command-line exports with `--develop` and `--stitch` require new filenames for both the JPEG and its
+`.jpg.json` report. Use a fresh report path with `--stitch ... --check` as well. A folder check
+returns a failure status when no INSP files are found, a file is refused or the scan fails.
 
 ## Open photos from Windows
 
@@ -353,6 +365,7 @@ show it too (GNU toolchain only; with MSVC the window icon still works).
 
 ## Limits
 
+- RAW development and stitching are experimental. Striped or very near things at the lens seam can still bend or tear.
 - JPEG panoramas, 360° photos (`.insp`) of the ONE X2 (6080 × 3040) and X5 (11904 × 5952), plus Insta360 ONE X2
   (3040 × 6080) and X5 (11904 × 5952) DNG files when RawTherapee is set up. Other cameras and modes, such as
   square ONE X2 and X5 5888 × 2944 photos, are not supported. ONE X2 panoramas are not leveled automatically.
